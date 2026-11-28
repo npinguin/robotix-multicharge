@@ -11,6 +11,8 @@ from datetime import datetime, time, timedelta, timezone
 from functools import cached_property
 from zoneinfo import ZoneInfo
 from math import isfinite
+from time import perf_counter
+from types import SimpleNamespace
 
 from .configuration import forecast_tariff_source
 
@@ -275,9 +277,13 @@ def _observed_runs(states, first, last, now):
     stale spans, source boundaries and window edges never become STOP proof.
     """
     last = min(last, now)
-    samples = _power_samples(states)
+    samples, stamps = _power_index(states)
     if first >= last or not samples:
         return []
+    # Keep the immediate predecessor for exact zero-to-positive continuity,
+    # but do not revisit a day's samples before each binding epoch.
+    start_index = max(0, bisect_left(stamps, first)-1)
+    end_index = bisect_right(stamps, last)
     result = []
     run = None
     previous = None
@@ -290,9 +296,8 @@ def _observed_runs(states, first, last, now):
             result.append(run)
         run = None
 
-    for i, (stamp, value) in enumerate(samples):
-        if stamp > last:
-            break
+    for i in range(start_index, end_index):
+        stamp, value = samples[i]
         if stamp < first and i+1 < len(samples) and samples[i+1][0] <= first:
             previous = (stamp, value)
             continue
@@ -972,10 +977,10 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
     attributed. Fully covered power intervals retain the existing estimate.
     """
     blocks = []
-    for epoch in meter_epochs:
-        entity = epoch["entity"]
-        if not entity:
-            continue
+    price_edges = [row[0] for row in price_spans]
+    # A source reused in several binding epochs needs only one indexed scan;
+    # the exact whole-interval epoch check below still rejects remaps.
+    for entity in dict.fromkeys(epoch["entity"] for epoch in meter_epochs if epoch["entity"]):
         if entity not in cache:
             samples, stamps, unique = _energy_index(historical.get(entity, ()))
             # Duplicate stamps, including conflicting readings, cannot bound
@@ -997,7 +1002,9 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
             delta = final-initial
             if observed >= (b-a).total_seconds() or known > delta+0.00001:
                 continue  # preserve complete power evidence or expose conflict
-            prices = [p for left, right, p in price_spans if left < b and right > a]
+            prices = [p for left, right, p in price_spans[
+                max(0, bisect_right(price_edges, a)-1):bisect_left(price_edges, b)
+            ] if left < b and right > a]
             signatures = {(p.currency, p.basis, p.effective_price_per_kwh)
                           for p in prices if p is not None}
             price = (prices[0] if prices and all(p is not None for p in prices)
@@ -1213,7 +1220,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
             for a, b, energy, price, asset in blocks:
                 bucket["observed_seconds"] += (b-a).total_seconds()
                 record_energy(bucket, energy, price, asset, uid, a, b)
-            for left, right, power in spans[index:]:
+            for span_index in range(index, len(spans)):
+                left, right, power = spans[span_index]
                 if left >= end:
                     break
                 a, b = max(left, start), min(right, end)
@@ -1456,7 +1464,8 @@ async def read_actual_history(hass, configuration, start, end, *,
                               include_observed_sessions=False, active_sessions=None,
                               tariff_entity=None, energy_bindings=None, tariff_bindings=None,
                               financial_days=None, as_of=None, include_quarters=True,
-                              read_samples=None, include_retired_chargers=False, include_session_partition=False):
+                              read_samples=None, include_retired_chargers=False, include_session_partition=False,
+                              record_performance=None):
     """Query native Recorder once; background finance need not build graph rows."""
     now = as_of or datetime.now(timezone.utc)
     first, last = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
@@ -1491,19 +1500,31 @@ async def read_actual_history(hass, configuration, start, end, *,
         and receipt_overlaps(row, history_first, history_end)
     ]
 
+    async def project(operation, function, *args):
+        started = perf_counter()
+        try:
+            return await hass.async_add_executor_job(function, *args)
+        finally:
+            if record_performance is not None:
+                record_performance(operation, started)
+
     async def reply(rows, quality, historical=None):
         if not include_valuations and not include_observed_sessions and financial_days is None:
             return rows, quality
         quotes = price_slots
-        if historical is not None and tariff_bindings is not None:
-            quotes = _quotes_at_binding(
-                hass, historical, tariff_bindings.get("site", ()), tariff_entity,
-                price_slots, history_first, history_end,
-            )
-        elif historical is not None and tariff_entity:
-            quotes = _historical_reference_quotes(
-                hass, historical, tariff_entity, price_slots, history_first, history_end,
-            )
+        # Tariff normalization may parse a full native day at every recorded
+        # price update. Keep it off the HA event loop just like meter history.
+        # The parser only needs the site's timezone, not live HA state.
+        if historical is not None and (tariff_bindings is not None or tariff_entity):
+            context = SimpleNamespace(config=SimpleNamespace(
+                time_zone=getattr(hass.config, "time_zone", None)))
+            if tariff_bindings is not None:
+                quotes = await project("history_tariff_projection", _quotes_at_binding,
+                    context, historical, tariff_bindings.get("site", ()), tariff_entity,
+                    price_slots, history_first, history_end)
+            else:
+                quotes = await project("history_tariff_projection", _historical_reference_quotes,
+                    context, historical, tariff_entity, price_slots, history_first, history_end)
         day_projection = None
         if financial_days is not None:
             # Computation is independent of physical control and off the HA
@@ -1518,7 +1539,7 @@ async def read_actual_history(hass, configuration, start, end, *,
                     for day, (a, b) in financial_days.items()
                     if history_first <= a <= b <= history_end
                 }
-            day_projection = await hass.async_add_executor_job(project_days)
+            day_projection = await project("history_day_projection", project_days)
             if not include_valuations and not include_observed_sessions:
                 return rows, quality, day_projection
         def project_sessions():
@@ -1573,7 +1594,7 @@ async def read_actual_history(hass, configuration, start, end, *,
             if include_session_partition:
                 result += (None,)
         else:
-            result = await hass.async_add_executor_job(project_sessions)
+            result = await project("history_session_projection", project_sessions)
         return (*result, day_projection) if financial_days is not None else result
     if not selected:
         return await reply([], "NO_MATCHING_CHARGER")
@@ -1636,7 +1657,7 @@ async def read_actual_history(hass, configuration, start, end, *,
         return await reply([], quality, historical)
     # The same bounded Recorder evidence feeds both measured and exact
     # energy-reconciled quarters, off the HA event loop.
-    result = await hass.async_add_executor_job(
+    result = await project("history_quarter_projection",
         reconciled_quarter_history, historical, bindings, energy_bindings, selected,
         session_receipts, asset_id, first, last, now,
     )
