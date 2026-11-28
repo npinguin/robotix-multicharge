@@ -33,6 +33,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
+    started = runtime.platform_setup_started("number")
     entities = [
         _AssetNumber(entry, runtime, asset, field)
         for asset in runtime.configuration["assets"] for field in FIELDS
@@ -49,6 +50,7 @@ async def async_setup_entry(
                           "set_charging_power_kw"):
                 entities.append(_ChargerPowerNumber(entry, runtime, charger, field))
     async_add_entities(entities)
+    runtime._record_performance("setup_number_submit", started)
 
 
 class _AssetNumber(NumberEntity):
