@@ -3849,6 +3849,84 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             await rt.executor.execute("evse", "set_current", current_a=11, request_id="amps")
         self.assertEqual(services.calls, [])
 
+    async def test_scoped_request_epoch_rotation_never_replays_old_start(self):
+        from unittest.mock import patch
+
+        rt, _, services = rig()
+        ex = rt.executor
+        epoch = ex.request_epoch
+        start = f"mc1:{epoch}:start"
+        stop = f"mc1:{epoch}:stop"
+        self.assertEqual(rt.summary()["command_request_epoch"], epoch)
+        with patch(ROOT + ".execution.REQUEST_EPOCH_CAPACITY", 2):
+            first = await ex.execute("evse", "start", request_id=start)
+            self.assertEqual(first["status"], "confirmed")
+            self.assertEqual(await ex.execute("evse", "start", request_id=start), first)
+            self.assertEqual((await ex.execute("evse", "stop", request_id=stop))["status"], "confirmed")
+            self.assertNotEqual(ex.request_epoch, epoch)
+            self.assertEqual(ex._epoch_requests, {})
+            for action, key in (("start", start), ("stop", stop)):
+                with self.assertRaisesRegex(ValueError, "REQUEST_EPOCH_EXPIRED"):
+                    await ex.execute("evse", action, request_id=key)
+            self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+            fresh = f"mc1:{ex.request_epoch}:new"
+            self.assertEqual((await ex.execute("evse", "start", request_id=fresh))["status"], "confirmed")
+            await ex.execute("evse", "stop")
+            restored, _, restored_services = rig()
+            restored.executor.restore_state(ex.export_state())
+            with self.assertRaisesRegex(ValueError, "REQUEST_EPOCH_EXPIRED"):
+                await restored.executor.execute("evse", "start", request_id=fresh)
+            self.assertEqual(restored_services.calls, [])
+
+    async def test_scoped_capacity_preserves_pending_waiters_and_native_stop(self):
+        from unittest.mock import patch
+
+        rt, _, services = rig()
+        ex = rt.executor
+        epoch = ex.request_epoch
+        key = f"mc1:{epoch}:pending"
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = services.async_call
+
+        async def delayed(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            await original(*args, **kwargs)
+
+        services.async_call = delayed
+        with patch(ROOT + ".execution.REQUEST_EPOCH_CAPACITY", 1):
+            first = asyncio.create_task(ex.execute("evse", "start", request_id=key))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            retry = asyncio.create_task(ex.execute("evse", "start", request_id=key))
+            await asyncio.sleep(0)
+            with self.assertRaisesRegex(ValueError, "REQUEST_RETRY_CAPACITY"):
+                await ex.execute("evse", "start", request_id=f"mc1:{epoch}:other")
+            self.assertEqual(ex.request_epoch, epoch)
+            self.assertEqual(len(ex._epoch_requests), 1)
+            release.set()
+            result, repeated = await asyncio.wait_for(asyncio.gather(first, retry), timeout=2)
+            self.assertEqual(result, repeated)
+            self.assertNotEqual(ex.request_epoch, epoch)
+            await ex.execute("evse", "stop")
+            self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+
+    async def test_legacy_capacity_fails_closed_without_blocking_new_native_stop(self):
+        from unittest.mock import patch
+
+        rt, _, services = rig()
+        ex = rt.executor
+        with patch(ROOT + ".execution.LEGACY_REQUEST_CAPACITY", 1):
+            first = await ex.execute("evse", "start", request_id="legacy")
+            self.assertEqual(first["status"], "confirmed")
+            with self.assertRaisesRegex(ValueError, "REQUEST_RETRY_CAPACITY"):
+                await ex.execute("evse", "start", request_id="another-legacy")
+            self.assertEqual(await ex.execute("evse", "start", request_id="legacy"), first)
+            self.assertEqual((await ex.execute("evse", "stop"))["status"], "confirmed")
+            self.assertEqual(await ex.execute("evse", "start", request_id="legacy"), first)
+            self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+            self.assertEqual(len(ex._requests), 1)
+            self.assertEqual(ex._epoch_requests, {})
+
     async def test_external_writer_default_blocks_start_and_stop(self):
         rt, _, services = rig(owner="external", commissioned=False)
         for action in ("start", "stop"):
