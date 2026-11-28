@@ -366,8 +366,21 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert runtime.charger_states()["plug"]["activation"] == "inactive"
     assert runtime.configuration["chargers"][0]["control_entity"] == "switch.suitable_plug"
-    assert runtime.executor.request_epoch != epoch
+    # An idle owner rebind deliberately updates the existing runtime in place.
+    # Its retry identity must still deduplicate, without any fresh actuation.
+    assert runtime.executor.request_epoch == epoch
     await client.send_json({"id": 107, **command})
+    rebound = await client.receive_json()
+    assert rebound["success"] and rebound["result"] == duplicate["result"]
+    assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
+    previous = runtime
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    assert runtime is not previous and not previous.active
+    assert runtime.executor.request_epoch != epoch
+    assert runtime.configuration["chargers"][0]["control_owner"] == "external"
+    await client.send_json({"id": 108, **command})
     expired = await client.receive_json()
     assert not expired["success"] and "REQUEST_EPOCH_EXPIRED" in expired["error"]["message"]
     assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
@@ -3639,7 +3652,7 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
 
 @pytest.mark.asyncio
 async def test_observed_external_session_from_actual_ha_recorder(
-    hass: HomeAssistant, hass_ws_client,
+    hass: HomeAssistant, hass_ws_client, monkeypatch,
 ):
     """Real Recorder plus selected-day WebSocket after restoring retired owners."""
     import asyncio
@@ -3795,18 +3808,47 @@ async def test_observed_external_session_from_actual_ha_recorder(
     # not the separate delayed test double. Recent evidence remains uncached.
     from time import perf_counter
     sources = ["sensor.external_power", "sensor.reference"]
-    before = runtime.performance_snapshot().get("recorder_query", {}).get("count", 0)
+    from custom_components.robotix_multicharge import runtime as mc_runtime
+    original_reader = mc_runtime.read_recorder_samples
+    target = (first, end, tuple(sorted(sources)))
+    native_queries = 0
+    entered = 0
+    all_entered = asyncio.Event()
+
+    async def observed_reader(hass_arg, a, b, entities):
+        nonlocal native_queries
+        rows = await original_reader(hass_arg, a, b, entities)
+        if (a, b, tuple(entities)) == target:
+            native_queries += 1
+            # Keep the real query's result in flight until all four callers
+            # enter. A fast SQLite query may otherwise finish before a later
+            # caller is scheduled; recent completed reads must NOT be cached.
+            await asyncio.wait_for(all_entered.wait(), timeout=10)
+        return rows
+
+    monkeypatch.setattr(mc_runtime, "read_recorder_samples", observed_reader)
+
+    async def concurrent_read():
+        nonlocal entered
+        entered += 1
+        if entered == 4:
+            all_entered.set()
+        return await runtime._read_recorder_samples(first, end, sources)
+
     elapsed = []
-    for _ in range(3):
+    for wave in range(3):
+        entered = 0
+        all_entered.clear()
         started = perf_counter()
-        samples = await asyncio.gather(*(runtime._read_recorder_samples(
-            first, end, sources) for _ in range(4)))
+        samples = await asyncio.wait_for(
+            asyncio.gather(*(concurrent_read() for _ in range(4))), timeout=10)
         elapsed.append(round((perf_counter()-started)*1000, 3))
         assert samples[0]["sensor.external_power"]
-        assert all(sample == samples[0] for sample in samples)
+        assert all(sample is samples[0] for sample in samples)
+        assert native_queries == wave + 1
     metrics = runtime.performance_snapshot()
-    assert metrics["recorder_query"]["count"] - before == 3
-    assert not runtime._recorder_inflight
+    assert metrics["recorder_inflight_cache_hit"]["count"] >= 9
+    assert target not in runtime._recorder_inflight
     print("MC_NATIVE_RECORDER_CONCURRENT", elapsed, json.dumps(metrics, sort_keys=True))
     await client.send_json({
         "id": 402, "type": "robotix_multicharge/get_plan",
