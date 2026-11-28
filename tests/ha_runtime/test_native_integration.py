@@ -86,6 +86,7 @@ def test_expert_reimport_rejects_live_writer_before_entry_mutation():
     }
     executor = SimpleNamespace(
         _sessions={}, _start_pending=set(), _quarantine=set(),
+        _current_pending=set(), _stop_pending=set(), _interrupted_sessions={},
         _inflight={}, _persistence_verified=True,
         _switch=lambda h, key: h.states.get(key),
     )
