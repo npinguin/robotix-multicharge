@@ -556,9 +556,10 @@ class NativeSwitchExecutor:
             # partially alter pause, intent or attribution on this runtime.
             self._completed = dict(completed)
             self._inflight = dict(inflight)
-            # Reconcile interrupted resident commands without replaying them.
-            self._paused = set(paused) | {uid for uid, row in interrupted.items()
-                                         if row["session"].get("resident_override")}
+            # Recovery checkpoints independently block admission until a
+            # verified STOP reconciles them. Never turn a restart into an
+            # explicit resident automation hold or replay the old session.
+            self._paused = set(paused)
             self._accepted_history = history
             self._session_history = receipts
             self._interrupted_sessions = interrupted
