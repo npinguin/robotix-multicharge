@@ -32,6 +32,9 @@ STOP_POWER_KW = 0.05
 READBACK_SECONDS = 45
 NATIVE_SERVICE_TIMEOUT_SECONDS = 45
 DEFAULT_MANUAL_DURATION_MINUTES = 30
+REQUEST_EPOCH_CAPACITY = 4096
+LEGACY_REQUEST_CAPACITY = 4096
+REQUEST_EPOCH_PREFIX = "mc1:"
 
 
 def stop_power_limit(charger):
@@ -186,7 +189,9 @@ class NativeSwitchExecutor:
         self.runtime = runtime
         self._lock = asyncio.Lock()
         self._outcomes = {}
-        self._requests = {}
+        self._requests = {}  # legacy explicit IDs, never silently evicted
+        self._epoch_requests = {}
+        self.request_epoch = uuid4().hex
         self._quarantine = set()
         # A user Pause is a durable, charger-scoped admission hold. It is
         # neither a second planner nor an optimistic physical STOP receipt.
@@ -975,20 +980,7 @@ class NativeSwitchExecutor:
             resident_goals = {}
             for goal, request in (("goal", {}), ("duration", {"duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES}),
                                   ("energy", {"energy_kwh": 1}), ("budget", {"cost_amount": 1, "currency": "EUR"})):
-                reason_local = None
-                if self._stopped or self._draining or not self._persistence_verified:
-                    reason_local = "CONTROL_STATE_UNVERIFIED"
-                elif charger_activation_reason(charger):
-                    reason_local = charger_activation_reason(charger)
-                elif self._switch(self.runtime.hass, charger.get("control_entity")) is None:
-                    reason_local = "NATIVE_SWITCH_UNAVAILABLE"
-                elif self._switch(self.runtime.hass, charger.get("control_entity")).state != "off":
-                    reason_local = "SWITCH_ALREADY_ON"
-                elif uid in self._quarantine:
-                    reason_local = "PREVIOUS_COMMAND_UNCONFIRMED"
-                else:
-                    reason_local = self._admit_start(charger, at, target_current=minimum_current if charger.get("kind") == "variable_current" else None,
-                                                     manual_request={**request, "_resident": True})
+                reason_local = self._resident_start_reason(charger, at, request)
                 resident_goals[goal] = reason_local or "READY"
             default_kind = self._resident_default_kind(charger, resident_goals["goal"])
             control = ("Unknown" if not self._persistence_verified or uid in self._quarantine or uid in self._interrupted_sessions else
@@ -1259,6 +1251,28 @@ class NativeSwitchExecutor:
             return "PRICE_LIMIT_BLOCKED"
         return None
 
+
+    def _resident_start_reason(self, charger, at, request):
+        """Same resident admission preflight for projection and locked default."""
+        if self._stopped or self._draining or not self._persistence_verified:
+            return "CONTROL_STATE_UNVERIFIED"
+        activation = charger_activation_reason(charger)
+        if activation:
+            return activation
+        switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+        if switch is None:
+            return "NATIVE_SWITCH_UNAVAILABLE"
+        if switch.state != "off":
+            return "SWITCH_ALREADY_ON"
+        if charger["id"] in self._quarantine:
+            return "PREVIOUS_COMMAND_UNCONFIRMED"
+        grid = charger_operating_grid(charger)
+        minimum = grid[0] if grid else charger.get("min_current_a")
+        return self._admit_start(
+            charger, at,
+            target_current=minimum if charger.get("kind") == "variable_current" else None,
+            manual_request={**request, "_resident": True},
+        )
 
     def _resident_default_kind(self, charger, goal_reason=None):
         """Only verified completion permits the explicit manual default override.
@@ -3260,7 +3274,13 @@ class NativeSwitchExecutor:
         if request_id is None:
             return await self._execute_once(charger_id, action, uuid4().hex, **kwargs)
         identity = (charger_id, action, current_a, kwargs["manual_request"])
-        previous = self._requests.get(request_id)
+        scoped = request_id.startswith(REQUEST_EPOCH_PREFIX)
+        if scoped:
+            parts = request_id.split(":")
+            if len(parts) != 3 or parts[1] != self.request_epoch or not parts[2]:
+                raise ValueError("REQUEST_EPOCH_EXPIRED: refresh before a new explicit command")
+        registry = self._epoch_requests if scoped else self._requests
+        previous = registry.get(request_id)
         if previous is not None:
             original, finished = previous
             if original != identity:
@@ -3269,8 +3289,11 @@ class NativeSwitchExecutor:
             if outcome is None:
                 raise ValueError("previous request interrupted; reconcile physical state")
             return dict(outcome)
+        capacity = REQUEST_EPOCH_CAPACITY if scoped else LEGACY_REQUEST_CAPACITY
+        if len(registry) >= capacity:
+            raise ValueError("REQUEST_RETRY_CAPACITY: use a fresh runtime epoch or an explicit non-retry command")
         finished = asyncio.get_running_loop().create_future()
-        self._requests[request_id] = (identity, finished)
+        registry[request_id] = (identity, finished)
         try:
             outcome = await self._execute_once(charger_id, action, request_id, **kwargs)
             finished.set_result(dict(outcome))
@@ -3279,6 +3302,13 @@ class NativeSwitchExecutor:
             # Cancellation or an unexpected error must never replay the writer.
             if not finished.done():
                 finished.set_result(None)
+            # Rotate as one atomic volatile identity boundary. Never evict
+            # individual receipts while their epoch could still admit retries.
+            # Physical intent/recovery is owned by the existing durable Store.
+            if (scoped and len(registry) >= capacity
+                    and all(future.done() for _, future in registry.values())):
+                self.request_epoch = uuid4().hex
+                registry.clear()
 
     async def _execute_once(self, charger_id, action, request_id, *, context,
                             readback_seconds, current_a, plan_slot, manual_request,
@@ -3358,13 +3388,7 @@ class NativeSwitchExecutor:
             if resident_start and self._manual_goal(manual_request)[1] is None:
                 default_kind = self._resident_default_kind(charger)
                 if default_kind == "goal":
-                    grid = charger_operating_grid(charger)
-                    minimum = grid[0] if grid else charger.get("min_current_a")
-                    goal_reason = self._admit_start(
-                        charger, at,
-                        target_current=minimum if charger.get("kind") == "variable_current" else None,
-                        manual_request={"_resident": True},
-                    )
+                    goal_reason = self._resident_start_reason(charger, at, {})
                     default_kind = self._resident_default_kind(charger, goal_reason)
                 if default_kind == "duration":
                     # All ordinary duration admission and physical readback
