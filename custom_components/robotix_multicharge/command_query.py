@@ -27,13 +27,15 @@ from .const import DOMAIN
 @websocket_api.websocket_command({
     vol.Required("type"): "robotix_multicharge/command",
     vol.Required("charger_id"): str,
-    vol.Required("action"): vol.In(("start", "stop", "set_current", "pause", "resume", "manual_start", "manual_stop", "auto")),
+    vol.Required("action"): vol.In(("start", "stop", "set_current", "pause", "resume", "manual_start", "manual_stop", "manual_adjust", "auto")),
     vol.Optional("current_a"): vol.Coerce(float),
     vol.Optional("energy_kwh"): vol.Coerce(float),
     vol.Optional("duration_minutes"): vol.Coerce(int),
     vol.Optional("cost_amount"): vol.Coerce(float),
     vol.Optional("currency"): str,
     vol.Optional("request_id"): str,
+    vol.Optional("session_started_at"): str,
+    vol.Optional("use_asset_goal"): bool,
 })
 @websocket_api.async_response
 async def websocket_charge_command(
@@ -52,7 +54,15 @@ async def websocket_charge_command(
                                  "cost_amount", "currency")
         if key in msg
     }
-    if manual_request and msg["action"] not in ("start", "manual_start"):
+    if msg["action"] == "manual_adjust":
+        if "session_started_at" not in msg:
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Active session identity required")
+            return
+        manual_request.update({key: msg[key] for key in ("session_started_at", "use_asset_goal") if key in msg})
+    elif "session_started_at" in msg or "use_asset_goal" in msg:
+        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Session adjustment fields require manual_adjust")
+        return
+    if manual_request and msg["action"] not in ("start", "manual_start", "manual_adjust"):
         connection.send_error(
             msg["id"], websocket_api.ERR_INVALID_FORMAT,
             "One-off energy/duration/budget is valid only for manual START",
