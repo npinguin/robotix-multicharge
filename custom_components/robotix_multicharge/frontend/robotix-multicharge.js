@@ -1819,7 +1819,9 @@ class RobotixMultiChargeCard extends HTMLElement {
   dashboardFieldControl(container,scope,record,field){
     // The UI is a typed projection of the established backend schema, never
     // a JSON document, separate settings store or native HA Options detour.
-    const prior=record[field];
+    // Optional Asset policy fields use the authoritative effective defaults
+    // already published by the runtime; opening a form never persists them.
+    const prior=record[field]??(scope==="asset"?this._data?.asset_policy_defaults?.[field]:undefined);
     if(field==="phase_limits_a"||field==="ready_by_weekdays"||
        field==="charging_windows"){
       const inputs={};
