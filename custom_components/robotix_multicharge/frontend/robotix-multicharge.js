@@ -1749,8 +1749,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     try {
       const request={type:"robotix_multicharge/command",charger_id:charger,action};
       if(manualRequest)Object.assign(request,manualRequest);
-      if(typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
-        request.request_id=crypto.randomUUID();
+      // STOP is a new explicit user action, never automatically replayed.
+      // It must remain available independently of the retry registry.
+      const epoch=this._data?.command_request_epoch;
+      if(!["stop","manual_stop","pause"].includes(action)&&typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
+        request.request_id=epoch?"mc1:"+epoch+":"+crypto.randomUUID():crypto.randomUUID();
       const outcome=await this._hass.callWS(request);
       // A late response from the preempted action cannot overwrite STOP.
       if(this._latestCommand[charger]===token){
@@ -1765,9 +1768,12 @@ class RobotixMultiChargeCard extends HTMLElement {
         if(this._loading)this._refreshPending=true;else await this.load();
       }
     }catch(error){
+      const retryBoundary=/REQUEST_EPOCH_EXPIRED|REQUEST_RETRY_CAPACITY/.test(String(error?.message||error));
       if(this._latestCommand[charger]===token)this._commandFeedback[charger]={
-        status:"rejected",reason:"COMMAND_REQUEST_FAILED"
+        status:"rejected",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
       };
+      // Refresh evidence only. Never automatically dispatch a new identity.
+      if(retryBoundary){this._last=0;if(this._loading)this._refreshPending=true;else await this.load();}
     }finally{
       const index=pending.indexOf(token);if(index>=0)pending.splice(index,1);
       if(!pending.length){delete this._commandPending[charger];delete this._latestCommand[charger];}
