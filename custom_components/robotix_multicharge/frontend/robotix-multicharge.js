@@ -1933,7 +1933,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       scope==="asset"?prefs.assets?.[uid]:prefs.chargers?.[uid];
     return group?.[field]||null;
   }
-  async nativeSelect(scope,uid,field,option){
+  async nativeSelect(scope,uid,field,option,errorTarget=null){
     const entity=this.ownerEntity(scope,uid,field);
     if(!this.canEditSettings()||!entity||!this._hass?.callService){
       this._settingsFeedback={status:"rejected",message:"Unavailable"};
@@ -1959,7 +1959,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
     }catch(error){
       this._settingsFeedback={status:"rejected",message:String(error?.message||"Selection rejected").slice(0,210)};
-    }finally{this._settingsBusy=false;if(preserveDraft&&this._settingsFeedback?.status==="rejected")this.showEditError();else this.render();}
+    }finally{this._settingsBusy=false;if(preserveDraft&&this._settingsFeedback?.status==="rejected")this.showEditError(errorTarget);else this.render();}
   }
   async nativeText(scope,uid,field,value){
     const entity=this.ownerEntity(scope,uid,field);
@@ -2244,7 +2244,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(group)this._folds[scope+":"+uid+":"+group[0]]=true;
     this.render();
   }
-  stageNativeEdit(container,inputs,save,enabled=true){
+  stageNativeEdit(container,inputs,save,enabled=true,onCancel=null){
     if(!enabled)return;
     // Native owner services remain canonical. A change is a draft, never a write.
     const revision=this._data?.configuration_revision;
@@ -2260,11 +2260,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       submit.disabled=true;
       try{await save();}finally{if(this._settingsFeedback?.status==="rejected")submit.disabled=false;}
     });
-    const cancel=mcButton(mcTr("Cancel"),()=>this.render());
-    submit.disabled=true;cancel.disabled=true;actions.hidden=true;
+    const cancel=mcButton(mcTr("Cancel"),()=>{if(onCancel)onCancel();else this.render();});
+    submit.disabled=true;cancel.disabled=!onCancel;actions.hidden=!onCancel;
     for(const input of inputs)input.addEventListener("change",()=>{
       const changed=inputs.some((node,i)=>node.value!==initial[i]);
-      this._unsavedInput=changed;submit.disabled=!enabled||!changed;cancel.disabled=!changed;actions.hidden=!changed;
+      this._unsavedInput=changed;submit.disabled=!enabled||!changed;cancel.disabled=!changed&&!onCancel;actions.hidden=!changed&&!onCancel;
     });
     actions.append(submit,cancel);container.append(actions);
   }
@@ -2343,7 +2343,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     heading.append(mcEl("h2","","MultiCharge"),mcEl("p","muted small","v"+MC_FRONTEND_VERSION));
     const headerActions=mcEl("div","row header-actions");
     const depth=mcEl("div","detail-level");depth.setAttribute("role","group");depth.setAttribute("aria-label",mcTr("Detail level"));
-    for(const level of MC_DEPTHS){const button=mcButton(level,()=>this.setDetailLevel(level),level===this._detailLevel?"active":"");button.setAttribute("aria-pressed",String(level===this._detailLevel));depth.append(button);}
+    for(const level of MC_DEPTHS){const button=mcButton(level,()=>this.setDetailLevel(level),level===this._detailLevel?"active":"");button.setAttribute("aria-pressed",String(level===this._detailLevel));button.disabled=this.editingInProgress();depth.append(button);}
     headerActions.append(depth,mcButton("Refresh",()=>{this._historyFetchedAt=0;this._last=0;this.load();}));
     head.append(heading,headerActions);
     shell.append(head);
@@ -2500,23 +2500,9 @@ class RobotixMultiChargeCard extends HTMLElement {
     container.append(assetHeader);this.assetCreate(container);
     const assetCards=mcEl("div","object-grid");container.append(assetCards);
     for(const a of assets){
-      const card=mcEl("div","card object-card topic-card");card.setAttribute("data-mc-object","asset:"+a.id);
-      const folds=mcEl("div");
-      if(this._goalEditor===a.id||this._scheduleEditor===a.id||this._assignmentEditor===a.id||this._batteryEditor===a.id)card.className+=" expanded";
-      const charger=chargers.find(x=>x.asset===a.id);
-      const heading=mcEl("div","row");
-      heading.append(mcIconLabel(mcEl("h3","",a.name),a.name,mcAssetIcon(a)),
-        this.operationalIndicator(charger,a));
-      card.append(heading);
-      this.controlLabel(card,charger);
-      const assignment=this.vehicleSummary(card,a,charger);
-      this.goalAssessment(card,a,charger,folds);
-      this.financialSummary(card,"asset",a.id,folds);
-
-      if(a.temporary)card.append(mcEl("p","small",mcTr("Guest")+" · "+mcTime(a.expires_at,d.timezone)));
-      this.assetDailyActions(card,a,charger,chargers,true,assignment);
-      card.append(...Array.from(folds.children));
-      this.assetHistory(card,a,charger,chargers);
+      const {card,charger}=this.assetCard(a,chargers,true);
+      // Keep direct contextual access to the full owner without duplicating its inventory.
+      card.append(mcButton("Asset settings",()=>{this._tab="Chargeable Assets";this._focusAsset=a.id;this._open="asset:"+a.id;this.render();}));
       if(this.compactOwner(charger,a))card.className+=" compact-owner";
       assetCards.append(card);
     }
@@ -2766,8 +2752,8 @@ class RobotixMultiChargeCard extends HTMLElement {
   // One visible resident-readable goal control, one authorized atomic
   // settings transaction. Unsubmitted drafts are local form state only.
   chargerQuickSelection(container,charger){
-    // Native Charger Device owns the *only* relationship. The card always
-    // shows the chooser without opening Details; HA persists it once.
+    // Native Charger Device owns the only relationship. Open the existing
+    // staged editor explicitly, without exposing permanent form chrome.
     const entity=this.ownerEntity("charger",charger.id,"asset");
     const select=mcEl("select","quick-vehicle-select");
     select.setAttribute("data-quick-assignment",charger.id);
@@ -2797,8 +2783,23 @@ class RobotixMultiChargeCard extends HTMLElement {
     const label=mcEl("label","",mcTr("Selected vehicle"));
     const id="mc-vehicle-"+charger.id.replace(/[^a-z0-9_-]/gi,"-");
     select.setAttribute("id",id);label.setAttribute("for",id);
-    wrap.append(label,select);
-    if(this.canEditSettings()&&entity)this.stageNativeEdit(wrap,[select],()=>this.nativeSelect("charger",charger.id,"asset",select.value),!select.disabled);
+    const key="charger:"+charger.id+":asset";
+    wrap.append(label);
+    if(this._editingField===key&&this.canEditSettings()&&entity){
+      wrap.append(select);
+      const close=()=>{this._editingField="";this.render();};
+      this.stageNativeEdit(wrap,[select],async()=>{
+        await this.nativeSelect("charger",charger.id,"asset",select.value,wrap);
+        if(this._settingsFeedback?.status==="confirmed")close();
+      },!select.disabled,close);
+    }else{
+      wrap.append(mcEl("strong","owner-field-value",current==="none"?mcTr("No vehicle"):current));
+      if(this.canEditSettings()&&entity){
+        const edit=mcButton("Edit",()=>{this._editingField=key;this.render();});
+        edit.setAttribute("data-edit-assignment",charger.id);edit.setAttribute("aria-label",mcTr("Edit")+" "+mcTr("Selected vehicle")+" · "+charger.name);
+        edit.disabled=this._settingsBusy;wrap.append(edit);
+      }
+    }
     if(!entity)wrap.append(mcEl("span","muted small",
       mcTr("Native vehicle selection unavailable")));
     container.append(wrap);
@@ -2807,7 +2808,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     // Native <details>/<summary> provides browser keyboard semantics and
     // independent compact disclosure, without an alternate page or state store.
     const fold=mcEl("details","owner-group object-disclosure");
-    fold.open=this._folds[key]===true;
+    fold.open=this._folds[key]===true||(this._folds[key]===undefined&&this._detailLevel!=="Basic"&&key.endsWith(":preferences"));
     fold.setAttribute("data-disclosure",key);
     fold.addEventListener("toggle",()=>{this._folds[key]=fold.open;});
     const summary=mcEl("summary","",mcTr(title));
@@ -2865,6 +2866,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         record[field]!==undefined&&record[field]!==null&&record[field]!=="").length;
       const fieldsNode=mcEl("div","owner-fields");
       fields.forEach(field=>renderField(fieldsNode,field));
+      if(this._detailLevel==="Expert"&&this._folds[key]===undefined)this._folds[key]=true;
       const section=this.disclosure(wrapper,key,title,fieldsNode,configured+"/"+fields.length+" "+mcTr("configured fields"));
       section.setAttribute("data-owner-group",key);
     };
@@ -3378,6 +3380,26 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     this.disclosure(container,"asset:"+a.id+":history","Charging history",historyPanel);
   }
+  assetCard(a,chargers,overview){
+    const d=this._data;
+    const card=mcEl("div","card object-card topic-card");card.setAttribute("data-mc-object","asset:"+a.id);const folds=mcEl("div");const charger=chargers.find(x=>x.asset===a.id);
+    const obs=((d.observations||{}).assets||{})[a.id]||{};
+    const header=mcEl("div","row");header.append(mcIconLabel(mcEl("h3","",a.name),a.name,mcAssetIcon(a)),this.operationalIndicator(charger,a));
+    if(this._open==="asset:"+a.id||this._goalEditor===a.id||this._scheduleEditor===a.id||
+        this._assignmentEditor===a.id||this._batteryEditor===a.id||this._editingField.startsWith("asset:"+a.id+":"))card.className+=" expanded";
+    card.append(header);
+    this.controlLabel(card,charger);
+    const assignment=this.vehicleSummary(card,a,charger);
+    this.goalAssessment(card,a,charger,folds);
+    this.financialSummary(card,"asset",a.id,folds);
+    if(a.temporary)card.append(mcEl("p","small",mcTr("Guest")+" · "+mcTime(a.expires_at,d.timezone)));
+    const chargerPower=d.observations?.chargers?.[charger?.id]?.power_kw;
+    if(charger&&!overview)card.append(mcEl("p","muted small",chargerPower?.quality==="ok"&&chargerPower.value===0?mcTr("Not charging"):mcTr("Effective charging power")+" · "+mcValue(obs.effective_power_kw," kW")));
+    this.assetDailyActions(card,a,charger,chargers,overview,assignment);
+    card.append(...Array.from(folds.children));
+    this.assetHistory(card,a,charger,chargers);
+    return {card,charger,obs};
+  }
   assets(container){
     const d=this._data,assets=d.configuration.assets||[],chargers=d.configuration.chargers||[];
     this.title(container,mcTr("Chargeable Assets")+" ("+assets.length+")");
@@ -3398,20 +3420,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         mcTr("Selected vehicle")+" · "+selected.name));
     }
     for(const a of arranged){
-      const card=mcEl("div","card object-card topic-card");card.setAttribute("data-mc-object","asset:"+a.id);const folds=mcEl("div");const charger=chargers.find(x=>x.asset===a.id);
-      const obs=((d.observations||{}).assets||{})[a.id]||{};
-      const header=mcEl("div","row");header.append(mcIconLabel(mcEl("h3","",a.name),a.name,mcAssetIcon(a)),this.operationalIndicator(charger,a));
-      if(this._open==="asset:"+a.id||this._goalEditor===a.id||this._scheduleEditor===a.id||
-          this._assignmentEditor===a.id||this._batteryEditor===a.id||this._editingField.startsWith("asset:"+a.id+":"))card.className+=" expanded";
-      card.append(header);
-      this.controlLabel(card,charger);
-      const assignment=this.vehicleSummary(card,a,charger);
-      this.goalAssessment(card,a,charger,folds);
-      this.financialSummary(card,"asset",a.id,folds);
-      const chargerPower=d.observations?.chargers?.[charger?.id]?.power_kw;
-      if(charger)card.append(mcEl("p","muted small",chargerPower?.quality==="ok"&&chargerPower.value===0?mcTr("Not charging"):mcTr("Effective charging power")+" · "+mcValue(obs.effective_power_kw," kW")));
-      this.assetDailyActions(card,a,charger,chargers,false,assignment);
-      card.append(...Array.from(folds.children));
+      const {card,charger,obs}=this.assetCard(a,chargers,false);
       const detail=mcEl("div","details");
       if(this._open==="asset:"+a.id){
         mcPair(detail,"Battery data",obs.soc?(obs.soc.quality+" · "+(a.soc_entity||"manual")):"Unknown");
@@ -3519,7 +3528,6 @@ class RobotixMultiChargeCard extends HTMLElement {
         this.ownerFacts(detail,"asset",a,[...preferenceFields.map(([field])=>field),
           ...["maintain_soc_until_ready_by","opportunistic_kind","continuous_charging","plan_color"].filter(field=>this.ownerEntity("asset",a.id,field))]);
       }
-      this.assetHistory(card,a,charger,chargers);
       this.ownerDetails(card,"asset",a,detail);
       if(this.compactOwner(charger,a))card.className+=" compact-owner";
       assetCards.append(card);

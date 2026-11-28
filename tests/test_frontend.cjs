@@ -1896,6 +1896,14 @@ async function main(){
   assert.ok(nativeCalls.some(c=>c.args.entity_id==="select.car_color"&&
     c.args.option==="blue"),"vehicle palette is changed through its own HA entity");
   card._tab="Chargers";card._open="";card.render();
+  const assignmentEdit=()=>{let button;visit(card.shadowRoot,node=>{if(node.attributes["data-edit-assignment"]==="drive")button=node;});return button;};
+  assert.ok(assignmentEdit(),"Assignment has a direct Edit action");
+  const beforeAssignment=nativeCalls.length;
+  assignmentEdit().click();
+  let emptyCancel;visit(card.shadowRoot,node=>{if(node.attributes["data-native-edit-for"]==="mc-vehicle-drive")emptyCancel=find(node,"button","Cancel");});
+  assert.ok(emptyCancel&&!emptyCancel.disabled);emptyCancel.click();
+  assert.equal(nativeCalls.length,beforeAssignment,"Open and cancel unchanged assignment must not write");
+  assignmentEdit().click();
   const quicks=[];
   visit(card.shadowRoot,node=>{
     if(node.tag==="select"&&node.attributes?.["data-quick-assignment"]==="drive")
@@ -1921,6 +1929,7 @@ async function main(){
     "Unassigned asset offers assignment directly on Overview");
   // Preserve the independent native Charger-side workflow.
   card._tab="Chargers";card._open="";card.render();
+  assignmentEdit().click();
   const nativeQuick=[];
   visit(card.shadowRoot,node=>{
     if(node.tag==="select"&&node.attributes?.["data-quick-assignment"]==="drive")nativeQuick.push(node);

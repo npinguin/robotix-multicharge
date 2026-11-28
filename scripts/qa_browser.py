@@ -164,10 +164,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
                 or not row["navigationReset"] or not row["financeCompact"] or not row["visibleSafety"]):
             raise AssertionError(f"{label}: site-first asset assignment hierarchy lost: {row}")
     if view == "charger":
-        if row["quickSelectors"] != count:
-            raise AssertionError(f"{label}: top-level Charger vehicle quick action missing: {row}")
-        if row["quickEditable"] != (count if role == "admin" else 0):
-            raise AssertionError(f"{label}: read-only resident or admin native select drift: {row}")
+        if row["quickSelectors"] != 0 or row["assignmentEdits"] != (count if role == "admin" else 0):
+            raise AssertionError(f"{label}: compact assignment or native permission drift: {row}")
     if view == "plan" and count:
         # Two Chargers have source-qualified plan data; the remaining
         # lanes must not manufacture charts or measurements.
