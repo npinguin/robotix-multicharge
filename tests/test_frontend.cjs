@@ -375,9 +375,16 @@ async function main(){
                       "Electrical hardware & circuit",
                       "Native Charger control switch","Circuit breaker limit",
                       "Cumulative Charger energy meter",
-                      "View finance","Last charging session","Activation","Charging session","Charging state"]){
+                      "Energy today","Charging cost today","Last charging session","Activation","Charging session","Charging state"]){
     assert.ok(evseText.includes(label),"Charger owner must expose "+label);
   }
+  const financeMetrics=[];
+  visit(evse.shadowRoot,node=>{
+    if(node.tag==="button"&&node.attributes["data-finance-owner"]==="charger:drive")
+      financeMetrics.push(node);
+  });
+  assert.equal(financeMetrics.length,2,"Both qualified finance metrics are the direct owner links");
+  assert.ok(!find(evse.shadowRoot,"button","View finance"),"No redundant finance button");
   const chargerFolds=[];
   visit(evse.shadowRoot,node=>{
     if(node.tag==="details"&&node.attributes["data-owner-group"])
@@ -2052,6 +2059,16 @@ async function main(){
   assert.ok(blockedStart,"Uncommissioned hardware exposes preparation, not an optimistic physical action");
   assert.ok(blockedStart.disabled,"No backend default admission means direct Start is disabled");
   fixture.command_capabilities={drive:{start_allowed:true,stop_allowed:true,reason:"READY",resident_start_allowed:true,resident_default_kind:"goal",resident_default_reason:"READY",resident_duration_default_minutes:30,resident_goal_reasons:{goal:"READY"},control_mode:"Automatic",auto_allowed:true}};
+  const previousAssetObservation=fixture.observations.assets.car.effective_power_kw;
+  fixture.observations.assets.car.effective_power_kw={quality:"unknown",value:null};
+  fixture.observations.chargers.drive.power_kw={quality:"ok",value:0};
+  for(const tab of ["Overview","Chargeable Assets"]){
+    card._tab=tab;card.render();
+    const read=content(card.shadowRoot);
+    assert.ok(read.includes("Actual power")&&read.includes("0.00 kW"),
+      "Known charger zero is visible even without attributed session power on "+tab);
+  }
+  fixture.observations.assets.car.effective_power_kw=previousAssetObservation;
   const beforeStopPower=fixture.observations.chargers.drive.power_kw;
   for(const power of [{quality:"ok",value:0},{quality:"unavailable",value:null}]){
     fixture.observations.chargers.drive.power_kw=power;
