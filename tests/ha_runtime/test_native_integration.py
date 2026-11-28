@@ -2304,9 +2304,13 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
           "publication_batch_max_ms", round(max(samples), 2),
           "cpu_ms", round((process_time()-cpu_start)*1000, 2),
           "runtime", json.dumps(metrics, sort_keys=True))
+    reload_started = perf_counter()
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     replacement = hass.data[DOMAIN][entry.entry_id]
+    print("MC_NATIVE_SCALE_RELOAD", count, "reload_ms",
+          round((perf_counter()-reload_started)*1000, 2),
+          "runtime", json.dumps(replacement.performance_snapshot(), sort_keys=True))
     assert replacement is not runtime and not runtime.active
     assert replacement.configuration == cfg
     assert not runtime._listeners and not runtime._unsubscribers
@@ -3787,6 +3791,23 @@ async def test_observed_external_session_from_actual_ha_recorder(
         assert remainder["covered_cost"] == 0
     assert runtime.executor.completed_sessions() == [receipt]
     assert (await store.async_load())["sessions"] == [receipt]
+    # Concurrent identical native Recorder reads use the real SQLite history,
+    # not the separate delayed test double. Recent evidence remains uncached.
+    from time import perf_counter
+    sources = ["sensor.external_power", "sensor.reference"]
+    before = runtime.performance_snapshot().get("recorder_query", {}).get("count", 0)
+    elapsed = []
+    for _ in range(3):
+        started = perf_counter()
+        samples = await asyncio.gather(*(runtime._read_recorder_samples(
+            first, end, sources) for _ in range(4)))
+        elapsed.append(round((perf_counter()-started)*1000, 3))
+        assert samples[0]["sensor.external_power"]
+        assert all(sample == samples[0] for sample in samples)
+    metrics = runtime.performance_snapshot()
+    assert metrics["recorder_query"]["count"] - before == 3
+    assert not runtime._recorder_inflight
+    print("MC_NATIVE_RECORDER_CONCURRENT", elapsed, json.dumps(metrics, sort_keys=True))
     await client.send_json({
         "id": 402, "type": "robotix_multicharge/get_plan",
         "history_date": day.isoformat(), "day": "today",
