@@ -128,6 +128,17 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   card.hass={user:{id:"browser-"+role,is_admin:role==="admin"},language:"en",states:{},
     callWS:async request=>{
       requests.push(request);
+      if(request.finance_start&&request.finance_end){
+        const p=data.period_costs||{},selected={};
+        const key=request.finance_start===request.finance_end?"today":request.finance_start.endsWith("-01-01")?"year":"month";
+        for(const [kind,owners] of Object.entries(p)){
+          selected[kind]={};
+          for(const [uid,rows] of Object.entries(owners))selected[kind][uid]={selected:rows[key],[request.finance_end]:rows.today};
+        }
+        return {finance_start:request.finance_start,finance_end:request.finance_end,configuration_revision:data.configuration_revision,
+          snapshot_at:"2026-11-23T14:00:00+01:00",period_costs:selected,period_reconciliation:{selected:data.period_reconciliation?.today},
+          finance_slices:[{key:request.finance_end,start:request.finance_end,end:request.finance_end}]};
+      }
       if(request.history_date){
         return {...data,start:request.history_date+"T00:00:00+01:00",end:request.history_date+"T23:59:59+01:00",snapshot_at:request.history_date+"T14:00:00+01:00",actual_history_quality:"SESSION_HISTORY",active_sessions:{},observed_sessions:[],completed_sessions:[{
           charger_id:devices[0].id,asset_id:"retired_guest",started_at:request.history_date+"T09:00:00+01:00",ended_at:request.history_date+"T10:00:00+01:00",duration_minutes:60,actual_energy_kwh:3,physical_stop_confirmed:true,physical_stop_decision:"RESIDENT_STOP",
@@ -204,6 +215,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     financeCompact=financeCompact&&card._financeView.group==="total"&&!!financeButton("This year");
     financeButton("By charger").click();
     financeButton("This month").click();
+    await new Promise(resolve=>setTimeout(resolve,40));
+    financeCompact=financeCompact&&!!siteFinance().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23");
     financeButton("Show sessions").click();
     await new Promise(resolve=>setTimeout(resolve,60));
     const session=siteFinance().querySelector('details[data-disclosure^="finance:session:"]');

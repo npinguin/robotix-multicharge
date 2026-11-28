@@ -100,6 +100,15 @@ for(const [locale,labels] of Object.entries({
   de:["Kosten & Verbrauch","Kosten und Verbrauch anzeigen","Gesamt","Ladeoptionen"],
   es:["Costes y consumo","Ver costes y consumo","Total","Opciones de carga"]
 }))Object.assign(MC_TEXT[locale],Object.fromEntries(["Finance & Consumption","View finance","Total","Charging options"].map((key,i)=>[key,labels[i]])));
+for(const [locale,labels] of Object.entries({
+  nl:["Vrije periode","Toon periode","Verbruik en kosten per periode","Terug naar groepen","Geselecteerde periode","Financiële momentopname"],
+  fr:["Période personnalisée","Afficher la période","Consommation et coûts par période","Retour aux groupes","Période sélectionnée","Données financières au"],
+  da:["Valgfri periode","Vis periode","Forbrug og omkostninger pr. periode","Tilbage til grupper","Valgt periode","Finansielt øjebliksbillede"],
+  nb:["Valgfri periode","Vis periode","Forbruk og kostnader per periode","Tilbake til grupper","Valgt periode","Finansiell status"],
+  sv:["Valfri period","Visa period","Förbrukning och kostnad per period","Tillbaka till grupper","Vald period","Ekonomisk ögonblicksbild"],
+  de:["Eigener Zeitraum","Zeitraum anzeigen","Verbrauch und Kosten je Zeitraum","Zurück zu Gruppen","Ausgewählter Zeitraum","Finanzdaten vom"],
+  es:["Período personalizado","Mostrar período","Consumo y coste por período","Volver a grupos","Período seleccionado","Datos financieros a fecha"]
+}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Custom period","Apply period","Consumption and cost over time","Back to groups","Selected period","Finance snapshot"].map((key,i)=>[key,labels[i]])));
 const MC_SETTINGS = ["Charging site", "Sources & bindings", "Charging strategy", "Safety & limits", "Integrations"];
 // Pause is a persistent Charger admission hold, not a second strategy.
 for (const [locale, terms] of Object.entries({
@@ -2429,7 +2438,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const headerActions=mcEl("div","row header-actions");
     const depth=mcEl("div","detail-level");depth.setAttribute("role","group");depth.setAttribute("aria-label",mcTr("Detail level"));
     for(const level of MC_DEPTHS){const button=mcButton(level,()=>this.setDetailLevel(level),level===this._detailLevel?"active":"");button.setAttribute("aria-pressed",String(level===this._detailLevel));button.disabled=this.editingInProgress();depth.append(button);}
-    headerActions.append(depth,mcButton("Refresh",()=>{this._historyFetchedAt=0;this._last=0;this.load();}));
+    headerActions.append(depth,mcButton("Refresh",()=>{this._historyFetchedAt=0;this._last=0;this.load();if(this._tab==="Finance & Consumption")this.refreshFinancePeriod();}));
     head.append(heading,headerActions);
     shell.append(head);
     const tabs=mcEl("nav","tabs");tabs.setAttribute("aria-label","MultiCharge views");
@@ -2443,6 +2452,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._yamlEditorOpen=false;
         this._yamlCommittedRevision=null;
         this.render();
+        if(item==="Finance & Consumption")this.refreshFinancePeriod();
         const scope=item==="Charging Plan"?this._filter:"";
         if(this._queryScope!==scope||
             (["Charging Plan","Chargeable Assets","Chargers"].includes(item)&&
@@ -3866,11 +3876,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(view.generation===generation){view.loading=false;this.passiveRender();}
     }
   }
-  financeSessions(container,view,kind,id,period){
+  financeSessions(container,view,kind,id,period,source=this._data){
     const d=this._data;
-    const range=d.period_costs?.[kind]?.[id]?.[period]||d.period_costs?.controller?.site?.[period];
+    const range=source.period_costs?.[kind]?.[id]?.[period]||source.period_costs?.controller?.site?.[period];
     if(!range)return;
-    const min=this.financeDate(range.start),max=this.financeDate(d.period_costs?.controller?.site?.today?.start||range.end);
+    const min=source.finance_start||this.financeDate(range.start),max=source.finance_end||this.financeDate(d.period_costs?.controller?.site?.today?.start||range.end);
     const day=view.day&&view.day>=min&&view.day<=max?view.day:max;
     const controls=mcEl("div","row finance-session-controls");
     const date=this.field(controls,"Session date",day,"date");
@@ -3936,50 +3946,133 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.disclosure(container,key,mcTime(row.started_at,d.timezone)+" · "+name("charger",row.charger_id)+" · "+name("asset",attributedAsset(row,observed)),detail);
     }
   }
+  financeBounds(period){
+    const view=this._financeView,d=this._data;
+    if(period==="custom")return [view.rangeStart,view.rangeEnd];
+    const today=this.financeDate(d.period_costs?.controller?.site?.today?.start||d.snapshot_at||new Date());
+    const start=this.financeDate(d.period_costs?.controller?.site?.[period]?.start)||
+      (period==="year"?today.slice(0,4)+"-01-01":period==="month"?today.slice(0,7)+"-01":today);
+    return [start,today];
+  }
+  refreshFinancePeriod(){
+    if(!this._data||this._detached||!this._hass)return;
+    const view=this._financeView,[first,last]=this.financeBounds(view.period);
+    if(!first||!last)return;
+    const token={first,last,revision:this._data.configuration_revision,epoch:this._viewEpoch};
+    view.rangeToken=token;view.range=null;view.rangeError="";view.rangeLoading=true;
+    this.render();void this.readFinancePeriod(token);
+  }
+  async readFinancePeriod(token){
+    // A single in-flight analytical read; only the newest requested scope
+    // is retained. Group changes reuse the exact same backend snapshot.
+    if(this._financeRangePending||this._detached)return;
+    const view=this._financeView;
+    this._financeRangePending=token;
+    try{
+      const response=await this._hass.callWS({type:"robotix_multicharge/get_plan",finance_start:token.first,finance_end:token.last});
+      if(view.rangeToken!==token||this._detached||this._viewEpoch!==token.epoch)return;
+      if(response.configuration_revision!==token.revision||this._data?.configuration_revision!==token.revision||
+         response.finance_start!==token.first||response.finance_end!==token.last)
+        throw Error("Configuration changed; refresh and retry");
+      view.range=response;
+    }catch(error){
+      if(view.rangeToken===token)view.rangeError=String(error?.message||"History unavailable");
+    }finally{
+      this._financeRangePending=null;
+      if(view.rangeToken===token){view.rangeLoading=false;if(this._tab==="Finance & Consumption")this.passiveRender();}
+      else if(this._tab==="Finance & Consumption"&&view.rangeToken&&!this._detached)void this.readFinancePeriod(view.rangeToken);
+    }
+  }
+  selectFinancePeriod(period,first=null,last=null){
+    const view=this._financeView;
+    view.period=period;
+    if(first!==null)view.rangeStart=first;
+    if(last!==null)view.rangeEnd=last;
+    view.day="";view.history=null;view.error="";view.generation=(view.generation||0)+1;view.loading=false;
+    view.range=null;view.rangeError="";
+    this.refreshFinancePeriod();
+  }
   financeDrilldown(container,kind,id,periods){
     const view=this._financeView;
     const rangeButtons=mcEl("div","chips");
-    for(const [period,label] of [["today","Today"],["month","This month"],["year","This year"]]){
-      const button=mcButton(label,()=>{view.period=period;view.day="";view.history=null;view.generation=(view.generation||0)+1;view.loading=false;this.render();});
+    for(const [period,label] of [["today","Today"],["month","This month"],["year","This year"],["custom","Custom period"]]){
+      const button=mcButton(label,()=>{
+        if(period==="custom"&&!view.rangeStart){
+          [view.rangeStart,view.rangeEnd]=this.financeBounds(view.period);
+        }
+        this.selectFinancePeriod(period);
+      });
       if(view.period===period)button.className="active";button.setAttribute("aria-pressed",String(view.period===period));rangeButtons.append(button);
     }
     container.append(rangeButtons);
-    const total=periods[view.period];
-    if(!total)return;
-    const periodLabel={today:"Charging cost today",month:"Charging cost this month",year:"Charging cost this year"}[view.period];
-    this.financePeriodRow(container,kind==="controller"?"Site total":periodLabel,total);
-    if(kind==="controller"){
-      const groupButtons=mcEl("div","chips");
-      for(const [value,label] of [["total","Total"],["asset","By vehicle"],["charger","By charger"]]){
-        const button=mcButton(label,()=>{view.group=value;view.owner="";view.unattributed=false;this.render();});
-        if(view.group===value)button.className="active";button.setAttribute("aria-pressed",String(view.group===value));groupButtons.append(button);
-      }
-      container.append(groupButtons);
-      if(view.group!=="total"){
-      const owners=this._data.period_costs?.[view.group]||{};
+    if(view.period==="custom"){
+      const fields=mcEl("div","row");
+      const first=this.field(fields,"Start",view.rangeStart||"","date"),last=this.field(fields,"End",view.rangeEnd||"","date");
+      const apply=mcButton("Apply period",()=>{
+        if(first.value&&last.value&&first.value<=last.value)this.selectFinancePeriod("custom",first.value,last.value);
+      });
+      fields.append(apply);container.append(fields);
+    }
+    if(view.rangeLoading)container.append(mcEl("p","muted small",mcTr("Loading")));
+    if(view.rangeError)container.append(mcEl("p","plan-caution",view.rangeError));
+    const range=view.range?.configuration_revision===this._data.configuration_revision?view.range:null;
+    const source=range||this._data;
+    const period=range?"selected":view.period;
+    const total=source.period_costs?.controller?.site?.[period]||(!range?periods[period]:null);
+    const groupButtons=mcEl("div","chips");
+    for(const [value,label] of [["total","Total"],["asset","By vehicle"],["charger","By charger"]]){
+      const button=mcButton(label,()=>{view.group=value;view.owner="";view.unattributed=false;this.render();});
+      if(view.group===value)button.className="active";button.setAttribute("aria-pressed",String(view.group===value));groupButtons.append(button);
+    }
+    container.append(groupButtons);
+    if(!total){container.append(mcEl("p","muted small",mcTr("No data")));return;}
+    this.financePeriodRow(container,"Site total",total);
+    if(range)container.append(mcEl("p","muted small",mcTr("Finance snapshot")+" · "+mcTime(range.snapshot_at,this._data.timezone)));
+    if(view.group!=="total"){
+      const owners=source.period_costs?.[view.group]||{};
       const configured=this._data.configuration?.[view.group==="asset"?"assets":"chargers"]||[];
-      for(const [uid,rows] of Object.entries(owners)){
-        const row=rows[view.period];
-        if(!row||!(row.observed_seconds>0)||row.observed_energy_kwh===0&&row.covered_cost==null)continue;
-        const label=configured.find(x=>x.id===uid)?.name||uid;
-        this.financePeriodRow(container,label,row,()=>{view.owner=view.owner===uid?"":uid;view.unattributed=false;this.render();},view.owner===uid);
-      }
-      const remaining=this._data.period_reconciliation?.[view.period]?.[view.group];
-      if(remaining&&(remaining.energy_kwh!==0||remaining.covered_cost!==0)){
+      const labelOf=uid=>configured.find(x=>x.id===uid)?.name||uid;
+      const remaining=source.period_reconciliation?.[period]?.[view.group];
+      const showRemaining=()=>{
+        if(!remaining||(remaining.energy_kwh===0&&remaining.covered_cost===0))return;
         const line=mcEl("div","finance-group-row");
         const label=remaining.quality==="unattributed_energy"?"Vehicle unknown / unreconciled":"Unreconciled";
-        const heading=view.group==="asset"&&remaining.energy_kwh>0?mcButton(mcTr(label),()=>{view.unattributed=!view.unattributed;view.owner="";this.render();},view.unattributed?"active":""):mcEl("span","",mcTr(label));
+        const heading=view.group==="asset"&&remaining.energy_kwh>0?mcButton(mcTr(label),()=>{view.unattributed=true;view.owner="";this.render();},view.unattributed?"active":""):mcEl("span","",mcTr(label));
         line.append(heading,mcEl("span","",Number.isFinite(remaining.energy_kwh)?remaining.energy_kwh.toFixed(3)+" kWh":"—"),mcEl("strong","",this.financeAmount(remaining)));
         container.append(line);
-      }
+      };
       if(view.owner||view.unattributed){
-        const label=view.unattributed?mcTr("Vehicle unknown"):configured.find(x=>x.id===view.owner)?.name||view.owner;
-        container.append(mcEl("p","small",mcTr("Selected group")+" · "+label));
-        if(view.owner&&owners[view.owner]?.[view.period])this.financePeriodRow(container,label,owners[view.owner][view.period]);
-      }
+        container.append(mcButton("Back to groups",()=>{view.owner="";view.unattributed=false;this.render();}));
+        if(view.unattributed)showRemaining();
+        else this.financePeriodRow(container,labelOf(view.owner),owners[view.owner]?.[period]);
+      }else{
+        for(const [uid,rows] of Object.entries(owners)){
+          const row=rows[period];
+          if(!row||!(row.observed_seconds>0)||row.observed_energy_kwh===0&&row.covered_cost==null)continue;
+          this.financePeriodRow(container,labelOf(uid),row,()=>{view.owner=uid;view.unattributed=false;this.render();});
+        }
+        showRemaining();
       }
     }
-    this.financeSessions(container,view,kind,id,view.period);
+    if(range?.finance_slices?.length){
+      const timeline=mcEl("section","finance-time-breakdown");
+      timeline.append(mcEl("h4","",mcTr("Consumption and cost over time")));
+      const dimension=view.owner?view.group:"controller",uid=view.owner||"site";
+      for(const slice of range.finance_slices){
+        const drill=()=>{
+          if(slice.start===slice.end){view.day=slice.start;void this.loadFinanceDay(view,slice.start);}
+          else this.selectFinancePeriod("custom",slice.start,slice.end);
+        };
+        if(view.unattributed){
+          const residual=range.period_reconciliation?.[slice.key]?.asset;
+          const line=mcEl("div","finance-period-row");
+          line.append(mcButton(slice.key,drill),mcEl("span","",Number.isFinite(residual?.energy_kwh)?residual.energy_kwh.toFixed(2)+" kWh":"—"),mcEl("strong","",this.financeAmount(residual)));
+          timeline.append(line);
+        }else this.financePeriodRow(timeline,slice.key,range.period_costs?.[dimension]?.[uid]?.[slice.key],drill);
+      }
+      container.append(timeline);
+    }
+    this.financeSessions(container,view,kind,id,period,source);
   }
   openFinance(kind,id){
     const view=this._financeView;
@@ -3987,15 +4080,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     view.owner=kind==="controller"?"":id;view.unattributed=false;
     view.day="";view.history=null;view.error="";view.loading=false;
     view.generation=(view.generation||0)+1;
-    this._tab="Finance & Consumption";this.render();
+    this._tab="Finance & Consumption";
+    this.refreshFinancePeriod();
     if(this._queryScope){if(this._loading)this._refreshPending=true;else{this._last=0;void this.load();}}
   }
   finance(container){
     this.title(container,"Finance & Consumption");
     const panel=mcEl("section","card financial-details");
     const periods=this._data.period_costs?.controller?.site||{};
-    if(Object.keys(periods).length)this.financeDrilldown(panel,"controller","site",periods);
-    else panel.append(mcEl("p","muted small",mcTr("No data")));
+    this.financeDrilldown(panel,"controller","site",periods);
     container.append(panel);
   }
   financialSummary(container,kind,id,detailsTarget=container){
