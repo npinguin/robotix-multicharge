@@ -2025,6 +2025,18 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
     await hass.async_block_till_done()
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert commands == []
+    from datetime import timedelta
+    data = {"start": initial.isoformat(),
+            "end": (initial + timedelta(hours=2)).isoformat(),
+            "charger_id": "drive", "include_history": False}
+    native = await hass.services.async_call(
+        DOMAIN, "get_plan", data, blocking=True, return_response=True,
+    )
+    assert any(row["proposed_power_kw"] > 0 for row in native["slots"]
+               if row["proposed_power_kw"] is not None)
+    assert all(row["asset_id"] == "car" for row in native["slots"])
+    assert native["revision"] == runtime.assessment.plan.revision
+    assert commands == []
 
     async def quarter(minute):
         when = initial.replace(minute=minute)
@@ -3804,6 +3816,19 @@ async def test_observed_external_session_from_actual_ha_recorder(
         assert remainder["covered_cost"] == 0
     assert runtime.executor.completed_sessions() == [receipt]
     assert (await store.async_load())["sessions"] == [receipt]
+    # Headless action uses the same real Recorder and original historical owner.
+    native = await hass.services.async_call(
+        DOMAIN, "get_plan", {"start": first.isoformat(), "end": end.isoformat(),
+                             "charger_id": "outside", "include_history": True},
+        blocking=True, return_response=True,
+    )
+    assert len(native["completed_sessions"]) == 1
+    original = native["completed_sessions"][0]
+    for field in ("charger_id", "asset_id", "started_at", "ended_at", "actual_energy_kwh"):
+        assert original[field] == receipt[field]
+    assert native["observed_sessions"] == [], "Owned receipt must not be duplicated"
+    assert native["actual_history_quality"] != "NOT_REQUESTED"
+    assert runtime.executor.completed_sessions() == [receipt]
     # Concurrent identical native Recorder reads use the real SQLite history,
     # not the separate delayed test double. Recent evidence remains uncached.
     from time import perf_counter
