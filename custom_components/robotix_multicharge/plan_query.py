@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 
 from .const import DOMAIN, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
-from .history import session_financial_evidence
+from .history import receipt_overlaps, session_financial_evidence
 from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration
 
 
@@ -367,6 +367,7 @@ async def websocket_get_plan(
 async def _read_interval_history(
     runtime, result, start, end, snapshot_at, *,
     charger_id=None, asset_id=None, day_partition=False, include_valuations=True,
+    include_retired_chargers=False,
 ):
     """One bounded Recorder and receipt projection for both native consumers."""
     history_end = min(end.astimezone(timezone.utc), snapshot_at)
@@ -383,7 +384,7 @@ async def _read_interval_history(
         tariff_bindings=deepcopy(runtime.tariff_bindings),
         include_observed_sessions=True, active_sessions=result["active_sessions"],
         tariff_entity=forecast_tariff_source(result["configuration"]["controller"]),
-        as_of=snapshot_at, include_retired_chargers=day_partition,
+        as_of=snapshot_at, include_retired_chargers=day_partition or include_retired_chargers,
         include_quarters=not day_partition, include_session_partition=day_partition,
     )
 
@@ -426,7 +427,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             history = await _read_interval_history(
                 runtime, result, start, end, snapshot_at,
                 charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
-                include_valuations=False,
+                include_valuations=False, include_retired_chargers=True,
             )
             actual, quality, _, observed, metrics = history[:5]
         else:
@@ -448,12 +449,16 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
         "forecast_reasons", "goal_assessments", "shortfall_kwh", "quality",
     )}
     response.update(snapshot_at=snapshot_at.isoformat(), actual_slots=actual,
-                    actual_history_quality=quality, observed_sessions=observed)
+                    actual_history_quality=quality, observed_sessions=[
+                        row for row in observed if receipt_overlaps(row, start, end)
+                    ])
     active = {}
     for uid, receipt in result["active_sessions"].items():
         if data.get("charger_id") not in (None, uid):
             continue
         if data.get("asset_id") not in (None, receipt.get("asset_id")):
+            continue
+        if datetime.fromisoformat(receipt["started_at"]) >= end or snapshot_at < start:
             continue
         active[uid] = {**receipt, **metrics.get((uid, receipt["started_at"], None), {})}
     response["active_sessions"] = active
