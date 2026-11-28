@@ -1777,6 +1777,7 @@ class MultiChargeRuntime:
             },
             "command_outcomes": self.executor.snapshot(),
             "command_capabilities": capabilities,
+            "command_request_epoch": self.executor.request_epoch,
             "charger_states": self.charger_states(capabilities),
             "connection_identity": {
                 c["id"]: self.executor.connection_confirmation(c, datetime.now(timezone.utc))
