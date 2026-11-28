@@ -2080,6 +2080,72 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_stop"),
             "Stop button must invoke real native WS command API");
-  console.log("MultiCharge source-only five-view and native-command wiring PASS (not HA browser acceptance)");
+  // UC14/21/22: a dirty owner form must not suppress native live
+  // evidence or an independent authorized STOP; no fake success on fault.
+  const liveData=JSON.parse(JSON.stringify(fixture));
+  liveData.configuration_revision="live-draft-1";
+  liveData.configuration.chargers[0].control_owner="multicharge";
+  liveData.configuration.chargers[0].asset="car";
+  liveData.charger_states={drive:{activation:"active",connection_state:"asset_connected",charging_session:"charging",charging_state:"ready",operational_status:{status:"charging"},asset_operational_status:{status:"charging"}}};
+  liveData.observations.chargers.drive.power_kw={quality:"ok",value:2.3};
+  liveData.observations.assets.car.effective_power_kw={quality:"ok",value:2.3};
+  liveData.command_capabilities={drive:{control_mode:"Manual",automation_enabled:true,resident_manual_active:true,stop_allowed:true,auto_allowed:true,resident_default_reason:"SWITCH_ALREADY_ON"}};
+  liveData.command_outcomes={};
+  const liveCard=new Card(),liveRequests=[];
+  liveCard.setConfig({});
+  let finishStop;
+  liveCard.hass={user:{is_admin:true},language:"en",states:{},
+    callWS:async req=>{
+      liveRequests.push(req);
+      if(req.type==="robotix_multicharge/command")return new Promise(resolve=>{finishStop=resolve;});
+      return liveData;
+    }};
+  await new Promise(resolve=>setImmediate(resolve));
+  liveCard._tab="Chargeable Assets";liveCard._open="asset:car";liveCard.render();
+  const liveForm=ownerDraft(liveCard.shadowRoot,"asset:car");
+  const liveName=find(ownerDraftField(liveForm,"asset:car:name"),"input");
+  const beforeNodes=liveCard.shadowRoot.children;
+  const liveStop=find(liveCard.shadowRoot,"button","Stop charging");
+  liveName.value="Unsaved vehicle name";liveName.events.change();
+  assert.ok(content(liveCard.shadowRoot).includes("Automatic enabled"));
+  assert.ok(content(liveCard.shadowRoot).includes("Manual charging"));
+  assert.ok(content(liveCard.shadowRoot).includes("2.30 kW"));
+  liveData.observations.chargers.drive.power_kw={quality:"ok",value:1.25};
+  liveData.charger_states.drive.asset_operational_status={status:"problem",reason:"CHARGER_REPORTED_FAULT"};
+  await liveCard.load();
+  assert.equal(liveCard.shadowRoot.children,beforeNodes);
+  assert.equal(liveName.value,"Unsaved vehicle name");
+  assert.ok(content(liveCard.shadowRoot).includes("1.25 kW")&&content(liveCard.shadowRoot).includes("Problem"));
+  assert.equal(liveStop.disabled,false);
+  liveStop.click();
+  assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/command").length,1);
+  assert.ok(content(liveCard.shadowRoot).includes("Pending"));
+  liveData.observations.chargers.drive.power_kw={quality:"ok",value:0};
+  liveData.charger_states.drive.asset_operational_status={status:"ready",reason:"TARGET_MET"};
+  liveData.charger_states.drive.operational_status={status:"idle"};
+  liveData.command_capabilities.drive={control_mode:"Stopped",automation_enabled:false,resident_manual_active:false,stop_allowed:true,auto_allowed:true,resident_default_reason:"READY"};
+  liveData.active_sessions={};
+  finishStop({status:"confirmed",reason:"STOP_CONFIRMED"});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(liveCard.shadowRoot.children,beforeNodes,"Confirmed STOP must not replace owner editor");
+  assert.equal(liveName.value,"Unsaved vehicle name");
+  assert.ok(content(liveCard.shadowRoot).includes("0.00 kW")&&content(liveCard.shadowRoot).includes("Not charging"));
+  assert.ok(content(liveCard.shadowRoot).includes("Automatic paused"));
+  assert.equal(liveCard.guardDraftNavigation(),false);
+  liveData.configuration_revision="live-draft-2";
+  liveData.configuration.chargers[0].asset=undefined;
+  await liveCard.load();
+  assert.equal(liveName.value,"Unsaved vehicle name","Concurrent structural revision retains draft for Cancel");
+  assert.equal(liveStop.disabled,true,"Stale Asset assignment must not command another vehicle");
+  assert.equal(find(liveCard.shadowRoot,"button","Start charging").disabled,true);
+  assert.ok(content(liveForm).includes("Settings changed; refresh and retry"));
+  const writesBefore=liveRequests.filter(r=>r.type==="robotix_multicharge/update_settings").length;
+  find(liveForm,"button","Save").click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/update_settings").length,writesBefore);
+  find(liveForm,"button","Cancel").click();
+  assert.equal(liveCard._ownerDraftDirty,null);
+
+  console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
