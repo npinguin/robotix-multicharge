@@ -305,9 +305,16 @@ class _ChargerPowerNumber(NumberEntity):
         # Select the closest legal native step inside the SAME operating grid.
         nearest = floor((float(value) / factor - minimum) / step + 0.5)
         current = round(min(maximum, minimum + max(0, nearest) * step), 6)
-        outcome = await self.runtime.executor.execute(
-            self.uid, "set_current", current_a=current, context=self._context
-        )
+        session = self.runtime.executor.session_snapshot().get(self.uid, {})
+        if session.get("resident_override"):
+            # Native kW and dashboard Adjust share the same session admission.
+            outcome = await self.runtime.executor.execute(self.uid, "manual_adjust",
+                current_a=current, context=self._context,
+                manual_request={"session_started_at": session["started_at"]})
+        else:
+            outcome = await self.runtime.executor.execute(
+                self.uid, "set_current", current_a=current, context=self._context
+            )
         if outcome["status"] != "confirmed":
             raise RuntimeError("Charging power not confirmed: " + outcome["reason"])
         self._refresh()

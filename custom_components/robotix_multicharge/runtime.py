@@ -1349,8 +1349,9 @@ class MultiChargeRuntime:
             else:
                 activity = "unknown"
             capability = capabilities.get(uid, {})
-            goal_reason = (capability.get("reason") if charger.get("asset") is not None
-                           else capability.get("manual_one_off_reason"))
+            duration_default = capability.get("resident_default_kind") == "duration"
+            goal_reason = (capability.get("resident_default_reason") if duration_default
+                           else capability.get("reason"))
             if goal_reason == "MANUAL_START_REQUIRES_FORCE_CHARGE" and charger.get("asset") is not None:
                 # A disabled manual action is not the readiness of an
                 # automatic charging plan. Use the same planner evidence.
@@ -1429,9 +1430,12 @@ class MultiChargeRuntime:
                 problem_reason = "CURRENT_PLUG_ASSET_UNCONFIRMED"
             else:
                 problem_reason = blocking or reason or goal_reason or "CONNECTION_UNCONFIRMED"
-            if (charger.get("kind") == "on_off" and asset_id is None and switch is not None
-                    and switch.state == "off" and capability.get("resident_goal_reasons", {}).get("duration") == "READY"
-                    and not actual_fault and not blocking):
+            if (charger.get("kind") == "on_off" and duration_default and switch is not None
+                    and switch.state == "off" and capability.get("resident_default_reason") == "READY"
+                    and not actual_fault):
+                # A legitimate switch-only default does not require planner
+                # demand or independent-power evidence. Keep source quality
+                # visible without calling the equipment faulty.
                 problem = False
             if actual_fault:
                 problem_reason = reason if readiness in ("error", "unavailable") else "CONFLICTING_PHYSICAL_STATE"

@@ -1059,7 +1059,7 @@ async function main(){
   // never displayed as a verified bill or written back to HA persistence.
   const pricedData=JSON.parse(JSON.stringify(fixture));
   pricedData.completed_sessions=[{
-    charger_id:"drive",asset_id:"car",ended_at:"2026-11-22T12:30:00+01:00",
+    charger_id:"drive",asset_id:"car",started_at:"2026-11-22T11:30:00+01:00",ended_at:"2026-11-22T12:30:00+01:00",
     actual_energy_kwh:1.5,energy_quality:"measured",cost:null,currency:null,
     cost_quality:"unknown",physical_stop_confirmed:true,
     estimated_variable_cost:0.42,estimated_variable_cost_currency:"EUR",
@@ -1070,9 +1070,11 @@ async function main(){
   const pricedCard=new Card();
   pricedCard.setConfig({});
   pricedCard.hass={user:{is_admin:false},states:{},
-    callWS:async()=>pricedData};
+    callWS:async request=>request.history_date?{...pricedData,start:request.history_date+"T00:00:00+01:00",end:request.history_date+"T23:59:59+01:00",snapshot_at:request.history_date+"T23:59:59+01:00",actual_history_quality:"SESSION_HISTORY",active_sessions:{},observed_sessions:[]}:pricedData};
   await new Promise(resolve=>setImmediate(resolve));
   find(pricedCard.shadowRoot,"button","Chargers").click();
+  find(pricedCard.shadowRoot,"button","Last charging session").click();
+  await new Promise(resolve=>setImmediate(resolve));
   const pricedText=content(pricedCard.shadowRoot);
   assert.ok(pricedText.includes("Indicative variable energy cost"),
     "Multi-tariff measured power estimate must have a distinct honest label");

@@ -75,6 +75,7 @@ const MC_REASONS={
   BUDGET_MEASURED_PROGRESS_UNAVAILABLE:"Previous progress unknown",
   PHYSICAL_PHASES_UNVERIFIED:"Wiring unknown",
   NATIVE_SWITCH_UNAVAILABLE:"Charger unavailable",
+  SESSION_CHANGED_REOPEN_CHARGING:"Session changed; reopen charging options",
   MANUAL_ONE_OFF_NOT_AVAILABLE:"Unavailable"
 
 };
@@ -3318,7 +3319,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.command(charger.id,"manual_start");
     });
     start.disabled=this.commandBusy(charger.id,"manual_start")||charger.control_owner==="external"||defaultReason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
-    if(defaultReason!=="READY")start.title=mcReason(defaultReason);
+    if(defaultReason!=="READY"&&defaultReason!=="SWITCH_ALREADY_ON")start.title=mcReason(defaultReason);
     const stop=mcButton("Stop charging",()=>this.command(charger.id,"manual_stop"));
     stop.disabled=this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed||charger.control_owner==="external";
     const auto=mcButton("Auto",()=>this.command(charger.id,"auto"));
