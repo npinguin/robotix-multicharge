@@ -172,6 +172,12 @@ function find(node,tag,label){
   });
   return found;
 }
+function ownerDraft(root,key){
+  let result;visit(root,node=>{if(node.attributes["data-owner-editor"]===key)result=node;});return result;
+}
+function ownerDraftField(root,key){
+  let result;visit(root,node=>{if(node.attributes["data-owner-field"]===key)result=node;});return result;
+}
 function content(node){
   let text="";visit(node,x=>{if(x.textContent)text+=x.textContent+"\n";});return text;
 }
@@ -352,16 +358,19 @@ async function main(){
   });
   assert.equal(vehicleFolds.length,4,
     "Every persisted Asset group must be in one owning foldable row");
-  assert.ok(vehicleFolds.every(row=>row.open===false),
-    "Expert Asset fields are initially collapsed without hiding novice actions");
+  assert.equal(vehicleFolds.filter(row=>row.open).length,1,
+    "Identity fields are directly editable; specialist groups initially collapsed");
   assert.ok(vehicleFolds.every(row=>
     row.children[0]?.tag==="summary"&&row.children[1]?.className==="owner-fields"),
     "Native summary/fields semantics support keyboard and dense layout");
   assert.ok(find(vehicle.shadowRoot,"button","Set charging goal"),
     "Novice Goal is not hidden in a technical fold");
-  assert.ok(vehicleText.includes("binary_sensor.car_soc_stale"));
-  assert.ok(vehicleText.includes("FRI: 18:00"),
-    "Per-day Ready By remains under owning Vehicle");
+  const vehicleEditor=ownerDraft(vehicle.shadowRoot,"asset:car");
+  assert.ok(vehicleEditor);
+  assert.equal(find(ownerDraftField(vehicleEditor,"asset:car:soc_stale_entity"),"input").value,"binary_sensor.car_soc_stale");
+  const weekday=ownerDraftField(vehicleEditor,"asset:car:ready_by_weekdays");
+  let fridayTime;visit(weekday,node=>{if(node.tag==="input"&&node.attributes.id?.startsWith("multicharge-fri-"))fridayTime=node;});
+  assert.equal(fridayTime.value,"18:00","Per-day Ready By remains under owning Vehicle");
 
   const evse=new Card();evse.setConfig({});
   evse.hass={user:{is_admin:true},language:"en",states:{},
@@ -575,40 +584,41 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   scheduleCard._tab="Chargeable Assets";scheduleCard.render();
   find(scheduleCard.shadowRoot,"summary","Asset settings").click();
-  // PARITY-07 native continuous Select on the same Asset and Config Entry.
-  let pattern;
-  visit(scheduleCard.shadowRoot,node=>{
-    if(node.className==="field"&&node.children[0]?.textContent==="Charging pattern")
-      pattern=node.children[1];
-  });
-  assert.ok(pattern,"continuity is editable on the normal Asset card");
-  assert.deepEqual(pattern.children.map(x=>x.value),["flexible","continuous"]);
-  pattern.value="continuous";saveNativeDraft(scheduleCard,pattern,scheduleCalls);
+  // PARITY-07/08: direct grouped dashboard form writes the canonical
+  // Config Entry once, while native HA entities remain separately supported.
+  let editor=ownerDraft(scheduleCard.shadowRoot,"asset:car");
+  assert.ok(editor);
+  const pattern=find(ownerDraftField(editor,"asset:car:continuous_charging"),"select");
+  const opportunity=find(ownerDraftField(editor,"asset:car:opportunistic_kind"),"select");
+  const color=find(ownerDraftField(editor,"asset:car:plan_color"),"select");
+  assert.ok(pattern&&opportunity&&color);
+  assert.ok(ownerDraftField(editor,"asset:car:price_currency"));
+  assert.ok(ownerDraftField(editor,"asset:car:earliest_start_at"));
+  assert.ok(ownerDraftField(editor,"asset:car:minimum_soc_pct"));
+  assert.ok(ownerDraftField(editor,"asset:car:maximum_price_per_kwh"));
+  pattern.value="true";pattern.events.change();
+  opportunity.value="type1";opportunity.events.change();
+  color.value="blue";color.events.change();
+  assert.equal(scheduleCalls.length,0,"Opening and editing groups must not write");
+  const groupedSave=find(editor,"button","Save");
+  assert.ok(groupedSave&&!groupedSave.disabled);
+  groupedSave.click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(scheduleCalls.some(x=>x.domain==="select"&&
-    x.args.entity_id==="select.car_continuity"&&x.args.option==="continuous"),
-    "Continuous selection reaches native owner, not a second JS store");
-  // PARITY-08 per-Asset price/SoC policy controls live on the same
-  // owner-native device, and never write the provider tariff or OEM SoC.
-  assert.ok(find(scheduleCard.shadowRoot,"button","Set price currency"));
-  assert.ok(find(scheduleCard.shadowRoot,"button","Set earliest start"));
-  assert.ok(content(scheduleCard.shadowRoot).includes(
-    "Minimum charge before price limits"));
-  assert.ok(content(scheduleCard.shadowRoot).includes(
-    "Price ceiling per kWh"));
-  let opportunity;
-  visit(scheduleCard.shadowRoot,node=>{
-    if(node.className==="field"&&
-       node.children[0]?.textContent==="Opportunistic charging")
-      opportunity=node.children[1];
-  });
-  assert.ok(opportunity);
-  opportunity.value="type1";saveNativeDraft(scheduleCard,opportunity,scheduleCalls);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(scheduleCalls.some(call=>call.domain==="select"&&
-    call.args.entity_id==="select.car_opportunity"&&
-    call.args.option==="type1"),
-    "native per-Asset opportunistic selection uses only existing settings writer");
+  const groupWrites=scheduleCalls.filter(x=>x.type==="robotix_multicharge/update_settings");
+  assert.equal(groupWrites.length,1,"One Save across owner groups");
+  assert.equal(groupWrites[0].structural,true);
+  assert.equal(groupWrites[0].expected_revision,"before-schedule");
+  assert.deepEqual(groupWrites[0].changes,{plan_color:"blue",continuous_charging:true,opportunistic_kind:"type1"});
+  assert.equal(scheduleCard._settingsFeedback.status,"confirmed");
+  assert.equal(asset.plan_color,"blue");
+  // The quick schedule journey remains distinct; reset its write counter.
+  scheduleCalls.length=0;
+  editor=ownerDraft(scheduleCard.shadowRoot,"asset:car");
+  const nameDraft=find(ownerDraftField(editor,"asset:car:name"),"input");
+  nameDraft.value="Not saved";nameDraft.events.change();
+  find(editor,"button","Cancel").click();
+  assert.equal(scheduleCalls.length,0);
+  assert.equal(find(ownerDraftField(scheduleCard.shadowRoot,"asset:car:name"),"input").value,asset.name);
   find(scheduleCard.shadowRoot,"button","Schedule charging").click();
   assert.ok(content(scheduleCard.shadowRoot).includes("Specific days"),
     "Single Weekly user option replaced by Specific days");
@@ -1780,12 +1790,12 @@ async function main(){
   assert.ok(content(card.shadowRoot).includes("Family car"));
   assert.ok(content(card.shadowRoot).includes("20%"));
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
-  assert.ok(content(card.shadowRoot).includes("Charging limit"),
+  assert.ok(ownerDraftField(card.shadowRoot,"asset:car:target_soc"),
     "Asset dashboard directly presents user 80% target");
   assert.ok(find(card.shadowRoot,"button","Schedule charging"),
     "Daily/weekly recurrence is on the Asset dashboard, not Options Flow");
-  assert.ok(find(card.shadowRoot,"button","Set charging deadline"),
-    "HA device-owned Ready By datetime is reachable directly from dashboard");
+  assert.ok(ownerDraftField(card.shadowRoot,"asset:car:ready_by"),
+    "HA device-owned Ready By is directly editable within the owning form");
   find(card.shadowRoot,"button","Chargers").click();
   assert.ok(content(card.shadowRoot).includes("Driveway"));
   assert.ok(content(card.shadowRoot).includes("2.30 kW"));
@@ -1887,20 +1897,13 @@ async function main(){
   card._tab="Chargeable Assets";card._open="";card.render();
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
   assert.ok(find(card.shadowRoot,"select"),"vehicle offers a native color choice");
-  let priorityEdit;
-  visit(card.shadowRoot,node=>{
-    if(node.tag==="button"&&node.attributes["aria-label"]==="Edit Charging priority")priorityEdit=node;
-  });
-  assert.ok(priorityEdit,"Vehicle preferences expose an immediately contextual edit");
-  priorityEdit.click();
-  const priorityEditors=[];
-  visit(card.shadowRoot,node=>{
-    if(node.attributes["data-edit-field"]==="asset:car:priority")priorityEditors.push(node);
-  });
-  assert.equal(priorityEditors.length,1,"Primary preference must not mount a duplicate expert editor");
-  const typedPriority=priorityEditors[0];
-  assert.ok(typedPriority&&find(typedPriority,"button","Save")&&find(typedPriority,"button","Cancel"),
-    "Vehicle preference shares revision-checked Save/Cancel");
+  const typedPriority=ownerDraft(card.shadowRoot,"asset:car");
+  const priorityFields=[];
+  visit(typedPriority,node=>{if(node.attributes["data-owner-field"]==="asset:car:priority")priorityFields.push(node);});
+  assert.equal(priorityFields.length,1,"Exactly one direct priority field per owner");
+  const priority=find(priorityFields[0],"input");
+  priority.value="3";priority.events.change();
+  assert.ok(find(typedPriority,"button","Save")&&find(typedPriority,"button","Cancel"));
   const priorRevision=card._data.configuration_revision;
   const priorWS=card._hass.callWS;
   let staleWrites=0;
@@ -1911,21 +1914,12 @@ async function main(){
   assert.equal(staleWrites,0,"An open typed form must not silently overwrite a newer configuration");
   assert.equal(card._settingsFeedback.status,"rejected");
   assert.ok(content(typedPriority).includes("Settings changed; refresh and retry"));
+  assert.equal(priority.value,"3","Rejected draft retains entered value");
   card._data.configuration_revision=priorRevision;
   card._hass.callWS=priorWS;
   find(typedPriority,"button","Cancel").click();
-  assert.ok(find(card.shadowRoot,"button","Set charging deadline"),
-    "Vehicle Ready By opens its native HA DateTime entity from the dashboard");
-  let colorSelect;
-  visit(card.shadowRoot,x=>{
-    if(x.tag==="select"&&String(x.attributes.id||"").startsWith("multicharge-plan-color-"))colorSelect=x;
-  });
-  assert.ok(colorSelect,"vehicle plan color shown on Vehicle");
-  colorSelect.value="blue";
-  saveNativeDraft(card,colorSelect,nativeCalls);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(nativeCalls.some(c=>c.args.entity_id==="select.car_color"&&
-    c.args.option==="blue"),"vehicle palette is changed through its own HA entity");
+  assert.ok(ownerDraftField(card.shadowRoot,"asset:car:ready_by"));
+  assert.ok(ownerDraftField(card.shadowRoot,"asset:car:plan_color"));
   card._tab="Chargers";card._open="";card.render();
   const assignmentEdit=()=>{let button;visit(card.shadowRoot,node=>{if(node.attributes["data-edit-assignment"]==="drive")button=node;});return button;};
   assert.ok(assignmentEdit(),"Assignment has a direct Edit action");
