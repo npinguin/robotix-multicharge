@@ -110,6 +110,7 @@ class MultiChargeRuntime:
         self._closed_cost_days = set()
         self.statistics_namespace = None
         self._session_cost_identity = None
+        self._cost_snapshot_at = None
         self.nordpool_prices = None
         self.executor = NativeSwitchExecutor(self)
         self._control_store = None
@@ -240,6 +241,16 @@ class MultiChargeRuntime:
         available = ({day: deepcopy(row) for day, row in self._daily_costs.items()
                       if day in days} if self._cost_time_zone == zone else {})
         today = next(reversed(civil_cost_days(at, zone)))
+        # The daily projection is a snapshot, not a live meter. Never stretch
+        # its observation boundary to the later browser request time or reuse
+        # an earlier session/configuration identity as a current total.
+        if today in available:
+            cutoff = self._cost_snapshot_at
+            if (self._session_cost_identity != identity or cutoff is None
+                    or not days[today][0] <= cutoff <= days[today][1]):
+                available.pop(today)
+            else:
+                days[today] = (days[today][0], cutoff)
         incomplete_days = set()
         # Existing daily projections take precedence; native statistics may
         # provide older closed days, read in the same 31-day bound as backfill.
@@ -329,7 +340,9 @@ class MultiChargeRuntime:
         )
         if not self.active or identity != self._current_session_cost_identity():
             return
+        self._daily_costs.pop(today, None)
         self._daily_costs.update(daily)
+        self._cost_snapshot_at = at if today in daily else None
         self.period_costs = civil_period_costs(days, self._daily_costs)
         self.session_costs = session_costs(receipts, active, observed, estimates, metrics)
         self._session_cost_identity = identity
@@ -667,6 +680,7 @@ class MultiChargeRuntime:
             self.session_costs = {}
             self.period_costs = {}
             self._session_cost_identity = None
+            self._cost_snapshot_at = None
         # Native entity listeners share one projection during this synchronous dispatch.
         self._notification_capabilities = self.executor.capabilities() if self._listeners else None
         self._notification_live = self.live_state() if self._listeners else None
