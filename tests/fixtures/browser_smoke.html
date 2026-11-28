@@ -220,7 +220,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   if(view==="overview"&&count){
     const root=card.shadowRoot;
     const finance=[...root.querySelectorAll('button[data-finance-owner]')];
-    financeCompact=finance.length===count+1&&
+    financeCompact=finance.length===2*(count+1)&&new Set(finance.map(el=>el.getAttribute("data-finance-owner"))).size===count+1&&
       !root.querySelector(".financial-details")&&
       [...root.querySelectorAll(".financial-headline .metric")].every(m=>m.getBoundingClientRect().height>0);
     const ownerLink=finance.find(el=>el.getAttribute("data-finance-owner")==="asset:"+assets[0].id);
