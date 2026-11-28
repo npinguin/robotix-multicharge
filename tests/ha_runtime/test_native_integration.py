@@ -321,12 +321,28 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert receipt["actual_energy_kwh"] is None
     # Actual installed HA websocket dispatch uses the same native writer.
     client = await hass_ws_client(hass)
-    await client.send_json({"id": 101, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_start", "duration_minutes": 10})
+    await client.send_json({"id": 100, "type": "robotix_multicharge/get_plan",
+                            "day": "today", "include_history": False})
+    projection = await client.receive_json()
+    assert projection["success"], projection
+    epoch = projection["result"]["command_request_epoch"]
+    command = {"type": "robotix_multicharge/command", "charger_id": "plug",
+               "action": "manual_start", "duration_minutes": 10,
+               "request_id": f"mc1:{epoch}:native-start"}
+    await client.send_json({"id": 101, **command})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
+    await client.send_json({"id": 102, **command})
+    duplicate = await client.receive_json()
+    assert duplicate["success"] and duplicate["result"] == reply["result"]
+    assert issued == ["turn_on", "turn_off", "turn_on"]
+    await client.send_json({"id": 103, **command, "duration_minutes": 11})
+    conflict = await client.receive_json()
+    assert not conflict["success"] and "different command" in conflict["error"]["message"]
+    assert issued == ["turn_on", "turn_off", "turn_on"]
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Manual"
     original_session = runtime.executor.session_snapshot()["plug"]
-    await client.send_json({"id": 102, "type": "robotix_multicharge/command", "charger_id": "plug",
+    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug",
                             "action": "manual_adjust", "session_started_at": original_session["started_at"],
                             "duration_minutes": 20})
     reply = await client.receive_json()
@@ -335,11 +351,11 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert amended["started_at"] == original_session["started_at"]
     assert amended["requested_duration_minutes"] == 20
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 103, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
+    await client.send_json({"id": 105, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Stopped"
-    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
+    await client.send_json({"id": 106, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Automatic"
@@ -350,7 +366,12 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert runtime.charger_states()["plug"]["activation"] == "inactive"
     assert runtime.configuration["chargers"][0]["control_entity"] == "switch.suitable_plug"
+    assert runtime.executor.request_epoch != epoch
+    await client.send_json({"id": 107, **command})
+    expired = await client.receive_json()
+    assert not expired["success"] and "REQUEST_EPOCH_EXPIRED" in expired["error"]["message"]
     assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
+    await client.close()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -481,6 +502,14 @@ async def test_native_concurrent_exact_recorder_reads_share_only_running_query(
     await runtime.read_history(cfg, start, end + timedelta(seconds=1),
                                as_of=end + timedelta(seconds=1))
     assert len(calls) == 3
+    # Older exact ranges may reuse bounded raw history, not recent evidence.
+    historical_end = end - timedelta(minutes=5)
+    historical_start = historical_end - timedelta(minutes=30)
+    historical = await runtime.read_history(cfg, historical_start, historical_end, as_of=end)
+    assert len(calls) == 4
+    assert await runtime.read_history(cfg, historical_start, historical_end, as_of=end) == historical
+    assert len(calls) == 4
+    assert runtime.performance_snapshot()["recorder_completed_cache_hit"]["count"] == 1
     runtime.stop()
 
 
