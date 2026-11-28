@@ -92,14 +92,14 @@ for(const [locale,label] of Object.entries({nl:"Integratie herstart",fr:"Redéma
 for(const [locale,label] of Object.entries({nl:"Wacht op voertuig",fr:"En attente du véhicule",da:"Venter på køretøj",nb:"Venter på kjøretøy",sv:"Väntar på fordon",de:"Wartet auf Fahrzeug",es:"Esperando al vehículo"}))MC_TEXT[locale]["Waiting for vehicle"]=label;
 const MC_TABS = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Finance & Consumption", "Settings"];
 for(const [locale,labels] of Object.entries({
-  nl:["Kosten & verbruik","Naar kosten en verbruik","Totaal"],
-  fr:["Coûts et consommation","Voir les coûts et la consommation","Total"],
-  da:["Omkostninger og forbrug","Se omkostninger og forbrug","Total"],
-  nb:["Kostnader og forbruk","Se kostnader og forbruk","Totalt"],
-  sv:["Kostnader och förbrukning","Visa kostnader och förbrukning","Totalt"],
-  de:["Kosten & Verbrauch","Kosten und Verbrauch anzeigen","Gesamt"],
-  es:["Costes y consumo","Ver costes y consumo","Total"]
-}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Finance & Consumption","View finance","Total"].map((key,i)=>[key,labels[i]])));
+  nl:["Kosten & verbruik","Naar kosten en verbruik","Totaal","Laadopties"],
+  fr:["Coûts et consommation","Voir les coûts et la consommation","Total","Options de charge"],
+  da:["Omkostninger og forbrug","Se omkostninger og forbrug","Total","Ladevalg"],
+  nb:["Kostnader og forbruk","Se kostnader og forbruk","Totalt","Ladevalg"],
+  sv:["Kostnader och förbrukning","Visa kostnader och förbrukning","Totalt","Laddningsalternativ"],
+  de:["Kosten & Verbrauch","Kosten und Verbrauch anzeigen","Gesamt","Ladeoptionen"],
+  es:["Costes y consumo","Ver costes y consumo","Total","Opciones de carga"]
+}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Finance & Consumption","View finance","Total","Charging options"].map((key,i)=>[key,labels[i]])));
 const MC_SETTINGS = ["Charging site", "Sources & bindings", "Charging strategy", "Safety & limits", "Integrations"];
 // Pause is a persistent Charger admission hold, not a second strategy.
 for (const [locale, terms] of Object.entries({
@@ -3293,13 +3293,13 @@ class RobotixMultiChargeCard extends HTMLElement {
   chargingQuickActions(controls,charger){
     if(!this.canManage())return;
     const capability=this._data.command_capabilities?.[charger.id]||{};
+    const defaultReason=capability.resident_default_reason||"SOURCE_NOT_SELECTED";
     const start=mcButton("Start charging",()=>{
-      this._manualEditor=this._manualEditor===charger.id?"":charger.id;
-      this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
+      if(start.disabled)return;
+      this.command(charger.id,"manual_start");
     });
-    start.disabled=this.commandBusy(charger.id,"manual_start")||charger.control_owner==="external";
-    start.setAttribute("aria-expanded",String(this._manualEditor===charger.id));
-    if(capability.resident_start_allowed!==true)start.title=mcReason(capability.resident_goal_reasons?.goal||capability.resident_goal_reasons?.duration||capability.reason);
+    start.disabled=this.commandBusy(charger.id,"manual_start")||charger.control_owner==="external"||defaultReason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
+    if(defaultReason!=="READY")start.title=mcReason(defaultReason);
     const stop=mcButton("Stop charging",()=>this.command(charger.id,"manual_stop"));
     stop.disabled=this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed||charger.control_owner==="external";
     const auto=mcButton("Auto",()=>this.command(charger.id,"auto"));
@@ -3338,7 +3338,20 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
       card.append(summary);
     }
-    if(this._manualEditor!==charger.id||!this.canManage()||charger.control_owner==="external")return;
+    if(!session&&this.canManage()&&charger.control_owner!=="external"){
+      // Explicit optional pre-start intent remains available; ordinary Start
+      // uses the backend-owned default without a form.
+      const options=mcButton("Charging options",()=>{
+        this._manualEditor=this._manualEditor===charger.id?"":charger.id;
+        this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
+      });
+      options.setAttribute("aria-expanded",String(this._manualEditor===charger.id));
+      options.disabled=this.commandBusy(charger.id,"manual_start");
+      card.append(options);
+      if(capability.resident_default_reason&&capability.resident_default_reason!=="READY")
+        card.append(mcEl("p","muted small",mcTr("Start unavailable")+" · "+mcReason(capability.resident_default_reason)));
+    }
+    if(session||this._manualEditor!==charger.id||!this.canManage()||charger.control_owner==="external")return;
     card.className+=" expanded";
     const editor=mcEl("section","manual-editor quick-goal");
     editor.append(mcEl("h4","",mcTr("Manual charging")),
@@ -3346,7 +3359,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     const reasons=capability.resident_goal_reasons||{};
     const choices=[...(charger.asset?[["goal",mcTr("Until charging goal")]]:[]),["duration",mcTr("Time limit")],["energy",mcTr("Energy limit (kWh)")],["budget",mcTr("Budget limit (€)")]];
     const first=choices.find(([key])=>reasons[key]==="READY")?.[0]||choices[0][0];
-    const draft=this._manualDrafts[charger.id]||{kind:first,duration:"30",durationUnit:"minutes",energy:"",budget:"",power:""};
+    const durationDefault=String(capability.resident_duration_default_minutes??"");
+    const draft=this._manualDrafts[charger.id]||{kind:first,duration:durationDefault,durationUnit:"minutes",energy:"",budget:"",power:""};
     this._manualDrafts[charger.id]=draft;
     const choice=this.field(editor,mcTr("Charging goal"),draft.kind,null,choices);
     choice.addEventListener("change",()=>{draft.kind=choice.value;this.render();});
@@ -3354,7 +3368,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     let amount=null;
     if(draft.kind==="duration"){
       const unit=this.field(fields,"Duration unit",draft.durationUnit,null,[["minutes",mcTr("minutes")],["hours",mcTr("hours")]]);
-      unit.addEventListener("change",()=>{draft.durationUnit=unit.value;draft.duration=unit.value==="hours"?"1":"30";this.render();});
+      unit.addEventListener("change",()=>{draft.durationUnit=unit.value;draft.duration=unit.value==="hours"?String(Number(durationDefault)/60):durationDefault;this.render();});
     }
     if(draft.kind!=="goal"){
       amount=this.field(fields,draft.kind==="duration"?(draft.durationUnit==="hours"?"Time limit (hours)":"Time limit (minutes)"):draft.kind==="energy"?"Energy limit (kWh)":"Budget limit (€)",draft[draft.kind],"number");

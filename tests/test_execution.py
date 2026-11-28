@@ -624,6 +624,33 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls.calls, [])
         self.assertEqual(restored.executor.capabilities()["evse"]["control_mode"], "Automatic")
 
+    async def test_resident_default_duration_without_asset(self):
+        rt, sources, services = rig(mode="Automatic")
+        charger = rt.configuration["chargers"][0]
+        charger.pop("asset", None)
+        charger.pop("dedicated_asset_id", None)
+        rt.refresh()
+        cap = rt.executor.capabilities()["evse"]
+        self.assertEqual(cap["resident_default_kind"], "duration")
+        self.assertEqual(cap["resident_default_reason"], "READY")
+        result = await rt.executor.execute("evse", "manual_start")
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_duration_minutes"],
+                         cap["resident_duration_default_minutes"])
+        self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+
+    async def test_resident_default_does_not_replace_blocked_configured_goal(self):
+        rt, sources, services = rig(mode="Automatic")
+        sources["sensor.meter"].state = "unavailable"
+        rt.refresh()
+        cap = rt.executor.capabilities()["evse"]
+        self.assertEqual(cap["resident_default_kind"], "goal")
+        self.assertNotEqual(cap["resident_default_reason"], "READY")
+        self.assertEqual(cap["resident_goal_reasons"]["duration"], "READY")
+        result = await rt.executor.execute("evse", "manual_start")
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertEqual(services.calls, [])
+
     async def test_resident_manual_goal_and_auto_active_stop(self):
         rt, sources, services = rig(mode="Automatic")
         result = await rt.executor.execute("evse", "manual_start")

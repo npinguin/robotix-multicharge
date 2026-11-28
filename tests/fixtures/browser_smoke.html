@@ -311,16 +311,16 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     data.configuration.controller.mode="Automatic";
     data.charger_states[c.id].activation="active";
     data.charger_setup={[c.id]:{effective_electrical:{voltage_v:230,phase_count:1},effective_current:{min_current_a:6,max_current_a:16,current_step_a:1}}};
-    const cap={resident_start_allowed:true,resident_goal_reasons:{goal:"READY",duration:"READY",energy:"READY",budget:"BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"},stop_allowed:true,auto_allowed:true,control_mode:"Automatic"};
+    const cap={resident_start_allowed:true,resident_default_kind:"goal",resident_default_reason:"READY",resident_duration_default_minutes:30,resident_goal_reasons:{goal:"READY",duration:"READY",energy:"READY",budget:"BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"},stop_allowed:true,auto_allowed:true,control_mode:"Automatic"};
     data.command_capabilities[c.id]=cap;
     const commands=[];
     card.hass={user:{is_admin:true},language:"en",states:{},callWS:async msg=>{
       if(msg.type==="robotix_multicharge/command"){
         commands.push(msg);
         if(msg.action==="manual_start"){
-          cap.control_mode="Manual";cap.resident_start_allowed=false;
+          cap.control_mode="Manual";cap.resident_start_allowed=false;cap.resident_default_reason="SWITCH_ALREADY_ON";
           data.active_sessions[c.id]={resident_override:true,asset_id:a.id,requested_duration_minutes:msg.duration_minutes,hard_stop_at:"2026-11-28T12:00:00+01:00",target_current_a:msg.current_a};
-        }else if(msg.action==="manual_stop"){cap.control_mode="Stopped";delete data.active_sessions[c.id];cap.resident_start_allowed=true;}
+        }else if(msg.action==="manual_stop"){cap.control_mode="Stopped";delete data.active_sessions[c.id];cap.resident_start_allowed=true;cap.resident_default_reason="READY";}
         else if(msg.action==="auto")cap.control_mode="Automatic";
         return {status:"confirmed",action:msg.action};
       }
@@ -330,14 +330,19 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const root=card.shadowRoot,button=name=>[...root.querySelectorAll("button")].find(x=>x.textContent===name);
     const field=label=>[...root.querySelectorAll(".manual-editor .field")].find(x=>x.querySelector("label")?.textContent===label)?.querySelector("input, select");
     button("Start charging").click();
+    await new Promise(resolve=>setTimeout(resolve,100));
+    const direct=commands.length===1&&commands[0].action==="manual_start"&&commands[0].duration_minutes===undefined&&commands[0].current_a===undefined&&!root.querySelector(".manual-editor");
+    button("Stop charging").click();await new Promise(resolve=>setTimeout(resolve,100));
+    button("Auto").click();await new Promise(resolve=>setTimeout(resolve,100));
+    button("Charging options").click();
     const editor=root.querySelector(".manual-editor");
-    const opensWithoutWrite=!!editor&&editor.getBoundingClientRect().height>0&&commands.length===0;
+    const opensWithoutWrite=!!editor&&editor.getBoundingClientRect().height>0&&commands.length===3;
     const goal=field("Charging goal");goal.value="duration";goal.dispatchEvent(new Event("change",{bubbles:true}));
     const unit=field("Duration unit");unit.value="hours";unit.dispatchEvent(new Event("change",{bubbles:true}));
     const hours=field("Time limit (hours)");hours.value="2";hours.dispatchEvent(new Event("input",{bubbles:true}));
     const power=field("Session power limit (kW)");power.value="2.5";power.dispatchEvent(new Event("input",{bubbles:true}));
     button("Start manual charging").click();await new Promise(resolve=>setTimeout(resolve,100));
-    const bounded=commands.length===1&&commands[0].action==="manual_start"&&commands[0].duration_minutes===120&&commands[0].current_a===10;
+    const bounded=commands.length===4&&commands[3].action==="manual_start"&&commands[3].duration_minutes===120&&commands[3].current_a===10;
     const active=!!root.querySelector(".manual-summary")&&root.querySelector(".manual-summary").getBoundingClientRect().height>0;
     card._tab="Chargers";card.render();
     const sameControl=!!root.querySelector(".manual-summary")&&!!button("Stop charging")&&!button("Stop charging").disabled;
@@ -345,7 +350,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const stopped=commands.at(-1)?.action==="manual_stop"&&!!root.querySelector(".control-note");
     button("Auto").click();await new Promise(resolve=>setTimeout(resolve,100));
     const automatic=commands.at(-1)?.action==="auto"&&data.configuration.controller.mode==="Automatic"&&cap.control_mode==="Automatic";
-    button("Start charging").click();
+    button("Charging options").click();
     const picker=field("Charging goal");picker.value="budget";picker.dispatchEvent(new Event("change",{bubbles:true}));
     const denied=button("Start manual charging").disabled;
     // Native assignment has its own staged Save/Cancel before the manual form.
@@ -353,8 +358,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const manualCancel=[...root.querySelectorAll(".manual-editor button")].find(x=>x.textContent==="Cancel");
     const cancelAvailable=!!manualCancel&&!manualCancel.disabled&&manualCancel.getBoundingClientRect().height>0;
     if(cancelAvailable)manualCancel.click();
-    const cancelled=cancelAvailable&&commands.length===3&&!root.querySelector(".manual-editor")&&!card._manualDrafts[c.id];
-    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,upgradeVersion});
+    const cancelled=cancelAvailable&&commands.length===6&&!root.querySelector(".manual-editor")&&!card._manualDrafts[c.id];
+    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,upgradeVersion});
     return;
   }
   if(view==="goal"){

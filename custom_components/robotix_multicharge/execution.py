@@ -30,6 +30,7 @@ START_POWER_KW = 0.10
 STOP_POWER_KW = 0.05
 READBACK_SECONDS = 45
 NATIVE_SERVICE_TIMEOUT_SECONDS = 45
+DEFAULT_MANUAL_DURATION_MINUTES = 30
 
 
 def stop_power_limit(charger):
@@ -814,7 +815,7 @@ class NativeSwitchExecutor:
                 manual_reason = self._admit_start(
                     charger, at,
                     target_current=minimum_current if charger.get("kind") == "variable_current" else None,
-                    manual_request={"duration_minutes": 30},
+                    manual_request={"duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES},
                 )
             if manual_reason is None and uid in self._quarantine:
                 manual_reason = "PREVIOUS_COMMAND_UNCONFIRMED"
@@ -836,7 +837,7 @@ class NativeSwitchExecutor:
                     goal_reason = "PREVIOUS_COMMAND_UNCONFIRMED"
                 goals[goal] = goal_reason or "READY"
             resident_goals = {}
-            for goal, request in (("goal", {}), ("duration", {"duration_minutes": 30}),
+            for goal, request in (("goal", {}), ("duration", {"duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES}),
                                   ("energy", {"energy_kwh": 1}), ("budget", {"cost_amount": 1, "currency": "EUR"})):
                 reason_local = None
                 if self._stopped or self._draining or not self._persistence_verified:
@@ -859,6 +860,9 @@ class NativeSwitchExecutor:
             result[uid] = {
                 "control_mode": control,
                 "resident_goal_reasons": resident_goals,
+                "resident_default_kind": self._resident_default_kind(charger),
+                "resident_default_reason": resident_goals[self._resident_default_kind(charger)],
+                "resident_duration_default_minutes": DEFAULT_MANUAL_DURATION_MINUTES,
                 "resident_start_allowed": "READY" in resident_goals.values(),
                 "auto_allowed": stop_allowed and not self._draining and self._persistence_verified and uid not in self._quarantine and uid not in self._interrupted_sessions,
                 "manual_goal_reasons": goals,
@@ -1112,6 +1116,15 @@ class NativeSwitchExecutor:
             return "PRICE_LIMIT_BLOCKED"
         return None
 
+
+    def _resident_default_kind(self, charger):
+        """One default intent; never substitute duration for a blocked goal."""
+        asset = next((a for a in self.runtime.configuration["assets"]
+                      if a["id"] == charger.get("asset")), None)
+        return "goal" if asset is not None and any(
+            asset.get(key) is not None for key in ("target_soc", "requested_kwh",
+                "requested_duration_minutes", "requested_budget_amount")
+        ) else "duration"
 
     @staticmethod
     def _manual_goal(request):
@@ -3015,6 +3028,10 @@ class NativeSwitchExecutor:
             if charger is None:
                 return result("rejected", "UNKNOWN_CHARGER")
             charger = self.effective_charger(charger)
+            # Resolve the default only under the same lock as live admission.
+            if resident_start and self._manual_goal(manual_request)[1] is None:
+                if self._resident_default_kind(charger) == "duration":
+                    manual_request = {"_resident": True, "duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES}
             if self._stopped:
                 return result("rejected", "INTEGRATION_UNLOADED")
             if self._draining and action not in ("stop", "pause"):

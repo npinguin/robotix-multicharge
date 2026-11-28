@@ -803,7 +803,7 @@ async function main(){
   }];
   minimalData.command_capabilities={plug:{
     manual_one_off_allowed:false,
-    resident_start_allowed:false, resident_goal_reasons:{duration:"PHYSICAL_CONNECTION_UNVERIFIED"},
+    resident_start_allowed:false, resident_default_kind:"duration",resident_default_reason:"PHYSICAL_CONNECTION_UNVERIFIED",resident_duration_default_minutes:30,resident_goal_reasons:{duration:"PHYSICAL_CONNECTION_UNVERIFIED"},
     manual_one_off_reason:"PHYSICAL_CONNECTION_UNVERIFIED",
     start_allowed:false,stop_allowed:false
   }};
@@ -820,7 +820,7 @@ async function main(){
   };
   await new Promise(resolve=>setImmediate(resolve));
   find(minimalCard.shadowRoot,"button","Chargers").click();
-  find(minimalCard.shadowRoot,"button","Start charging").click();
+  find(minimalCard.shadowRoot,"button","Charging options").click();
   assert.ok(content(minimalCard.shadowRoot).includes("Manual charging"),
     "An unassigned Charger must show bounded manual preparation even before commissioning");
   assert.ok(content(minimalCard.shadowRoot).includes("Connection not verified"),
@@ -847,6 +847,7 @@ async function main(){
   minimalData.command_capabilities.plug.manual_one_off_allowed=true;
   minimalData.command_capabilities.plug.resident_start_allowed=true;
   minimalData.command_capabilities.plug.resident_goal_reasons.duration="READY";
+  minimalData.command_capabilities.plug.resident_default_reason="READY";
   minimalData.command_capabilities.plug.manual_one_off_reason="READY";
   await minimalCard.load();
   const enabledStart=find(minimalCard.shadowRoot,"button","Start manual charging");
@@ -863,7 +864,7 @@ async function main(){
     duration:"READY",energy:"MEASURED_ENERGY_METER_REQUIRED",budget:"BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"
   };
   await minimalCard.load();
-  find(minimalCard.shadowRoot,"button","Start charging").click();
+  find(minimalCard.shadowRoot,"button","Charging options").click();
   const goalPicker=finiteInput(minimalCard,"Charging goal");
   goalPicker.value="budget";goalPicker.events.change();
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)"),undefined,
@@ -1046,7 +1047,7 @@ async function main(){
   await minimalCard.load();
   assert.equal(minimalCard._manualEditor,"","Changed configuration invalidates an old authorization context");
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)"),undefined);
-  find(minimalCard.shadowRoot,"button","Start charging").click();
+  find(minimalCard.shadowRoot,"button","Charging options").click();
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)").value,"30","Fresh draft uses the default, not stale input");
   const residentMinimal=new Card();
   residentMinimal.setConfig({});
@@ -2049,8 +2050,8 @@ async function main(){
   card.render();
   const blockedStart=find(card.shadowRoot,"button","Start charging");
   assert.ok(blockedStart,"Uncommissioned hardware exposes preparation, not an optimistic physical action");
-  if(!blockedStart.disabled){blockedStart.click();assert.ok(find(card.shadowRoot,"button","Start manual charging").disabled);card._manualEditor="";}
-  fixture.command_capabilities={drive:{start_allowed:true,stop_allowed:true,reason:"READY",resident_start_allowed:true,resident_goal_reasons:{goal:"READY"},control_mode:"Automatic",auto_allowed:true}};
+  assert.ok(blockedStart.disabled,"No backend default admission means direct Start is disabled");
+  fixture.command_capabilities={drive:{start_allowed:true,stop_allowed:true,reason:"READY",resident_start_allowed:true,resident_default_kind:"goal",resident_default_reason:"READY",resident_duration_default_minutes:30,resident_goal_reasons:{goal:"READY"},control_mode:"Automatic",auto_allowed:true}};
   const beforeStopPower=fixture.observations.chargers.drive.power_kw;
   for(const power of [{quality:"ok",value:0},{quality:"unavailable",value:null}]){
     fixture.observations.chargers.drive.power_kw=power;
@@ -2074,8 +2075,9 @@ async function main(){
   assert.ok(find(card.shadowRoot,"button","Start charging"));
   const beforeStart=commands.filter(c=>c.type==="robotix_multicharge/command").length;
   find(card.shadowRoot,"button","Start charging").click();
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeStart,"Opening manual settings never energizes");
-  find(card.shadowRoot,"button","Start manual charging").click();
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeStart+1,"One click dispatches one authorized backend-default command");
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).duration_minutes,undefined,"The frontend does not select a default duration");
+  assert.equal(find(card.shadowRoot,"button","Start manual charging"),undefined,"Direct Start requires no second confirmation");
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_start"),
             "Start button must invoke real native WS command API");
