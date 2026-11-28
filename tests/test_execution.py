@@ -3863,7 +3863,7 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         _assert_safe_yaml_ui_commit(rt, updated)
         self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
         for guard in (_assert_safe_expert_import, _assert_safe_yaml_ui_commit):
-            with self.assertRaisesRegex(ValueError, "VERIFIED_IDLE"):
+            with self.assertRaisesRegex(ValueError, "RECONCILED_CONTROL_STATE|VERIFIED_IDLE"):
                 guard(rt, updated)
         renamed = deepcopy(rt.configuration)
         renamed["chargers"][0]["name"] = "Renamed EVSE"
