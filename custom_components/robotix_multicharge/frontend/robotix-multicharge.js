@@ -2961,6 +2961,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       event?.preventDefault?.();
       if(this._unsavedInput&&this._open)return;
       this._open=open?"":key;
+      if(!open&&this._editingField.endsWith(":setup"))this._editingField="";
       this.render();
       const next=[...(this.shadowRoot?.querySelectorAll?.("details[data-disclosure]")||[])].find(node=>node.getAttribute("data-disclosure")===key+":settings");
       next?.querySelector("summary")?.focus();
@@ -4202,7 +4203,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       card.append(mcEl("p","muted small","Independent current sensor optional when qualified power readback suffices."));
     if(this._editingField!==key){
       if(showEntry)card.append(mcButton(mcTr("Review charger setup")+(fields.length?" ("+fields.length+" "+mcTr("suggestions")+")":""),()=>{
-        this._editingField=key;this._settingsFeedback=null;this.render();
+        if(this._unsavedInput)return;
+        this._open="";this._editingField=key;this._settingsFeedback=null;this.render();
       }));
       return;
     }
@@ -4309,20 +4311,18 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.chargerQuickSelection(card,c);
       this.financialSummary(card,"charger",c.id,folds);
       if(this.canEditSettings()){
-        const activationKey="charger:"+c.id+":control_owner";
-        if(this._editingField===activationKey){
-          if(states.switch_state==="on"||(obs.power_kw?.quality==="ok"&&obs.power_kw.value>0.05))
-            card.append(mcEl("p","plan-caution",mcTr("Stop charging with the current owner before changing activation")));
-          this.dashboardEditField(card,"charger",c,"control_owner");
-        }else stateDetails.append(mcButton(mcTr("Change activation"),()=>{
-          this._settingsFeedback=null;this._editingField=activationKey;this.render();
+        stateDetails.append(mcButton(mcTr("Change activation"),()=>{
+          if(this._unsavedInput)return;
+          this._settingsFeedback=null;this._editingField="";this._open="charger:"+c.id;
+          this._folds["charger:"+c.id+":Identity & ownership"]=true;this.render();
         }));
         const setup=d.charger_setup?.[c.id];
         const setupNeeded=Boolean(setup&&(states.operational_status?.status==="problem"||Object.keys(setup.proposed_missing||{}).length||setup.missing_electrical?.length||!c.control_entity||!c.power_entity));
         this.chargerSetup(stateDetails,c,!setupNeeded);
         if(setupNeeded&&this._editingField!=="charger:"+c.id+":setup"){
           card.append(mcButton("Review charger setup",()=>{
-            this._folds[stateKey]=true;this._editingField="charger:"+c.id+":setup";this._settingsFeedback=null;this.render();
+            if(this._unsavedInput)return;
+            this._open="";this._folds[stateKey]=true;this._editingField="charger:"+c.id+":setup";this._settingsFeedback=null;this.render();
           }));
         }
       }
@@ -4334,7 +4334,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const detailedActions=mcEl("div","topic-action-details");
       const powerLimits=mcEl("div","charger-limits");
       if(c.kind==="variable_current"){
-        for(const [field,label] of [["min_charging_power_kw","Minimum charging power"],["max_charging_power_kw","Maximum charging power"],["set_charging_power_kw","Set charging power"]]){
+        for(const [field,label] of [["set_charging_power_kw","Set charging power"]]){
           const session=d.active_sessions?.[c.id];
           const kw=field==="set_charging_power_kw"?(session?.target_current_a!=null&&c.voltage_v&&c.phase_count?session.target_current_a*c.voltage_v*c.phase_count/1000:null):c[field];
           if(field==="set_charging_power_kw"){
@@ -4342,7 +4342,7 @@ class RobotixMultiChargeCard extends HTMLElement {
             if(session?.resident_override){mcPair(powerLimits,mcTr(label),kw==null?mcTr("Not set"):Number(kw).toFixed(2)+" kW");continue;}
             this.nativeNumberEditor(powerLimits,"charger",c.id,field,label,kw,"kW");
             if(!this.canEditSettings()||!this.ownerEntity("charger",c.id,field))mcPair(powerLimits,mcTr(label),kw==null?mcTr("Not set"):Number(kw).toFixed(2)+" kW");
-          }else this.contextualField(powerLimits,"charger",c,field,label,"kW");
+          }
         }
       }else mcPair(powerLimits,mcTr("Charging power control"),mcTr("On/off only"));
       detailedActions.append(powerLimits);
@@ -4350,9 +4350,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(this._open==="charger:"+c.id){
         detail.append(detailedActions);
         detail.append(mcEl("h4","",mcTr("Physical Charger & verified sources")));
-        this.contextualField(detail,"charger",c,"kind","Control type");
-        this.contextualField(detail,"charger",c,"rated_power_kw","Rated power","kW");
-        this.contextualField(detail,"charger",c,"phase_count","Phases");
+        if(states.switch_state==="on"||(obs.power_kw?.quality==="ok"&&obs.power_kw.value>0.05))
+          detail.append(mcEl("p","plan-caution",mcTr("Stop charging with the current owner before changing activation")));
         const bounds=d.charger_setup?.[c.id]?.effective_current||c;
         mcPair(detail,"Current range",bounds.min_current_a!=null&&bounds.max_current_a!=null?
           bounds.min_current_a+"–"+bounds.max_current_a+" A":"Unknown");
@@ -4361,10 +4360,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         mcPair(detail,"Status",mcTr(actual.status==="confirmed"?"Confirmed":actual.status==="rejected"?"Rejected":actual.status==="execution_unknown"?"Unavailable":"No action"));
         if(actual.reason)mcPair(detail,"Reason",mcReason(actual.reason));
         if(actual.readback_at)mcPair(detail,"Measured confirmation",mcTime(actual.readback_at,d.timezone));
-        if(this.canEditSettings())this.ownerColorControl(detail,"charger",c);
-        this.ownerFacts(detail,"charger",c,["control_owner","kind","rated_power_kw","phase_count",
-          ...(c.kind==="variable_current"?["min_charging_power_kw","max_charging_power_kw","set_charging_power_kw"]:[]),
-          ...["plan_color"].filter(field=>this.ownerEntity("charger",c.id,field))]);
+        this.ownerFacts(detail,"charger",c,["asset","dedicated_asset_id"],false,true);
       }
 
       const block=mcEl("div","topic-quick");
