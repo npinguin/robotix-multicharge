@@ -1303,7 +1303,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._error="";
     this._last=0;
     this._loading=false;
-    this._commandBusy=false;
+    this._commandPending={}; // per-Charger in-flight commands, not physical state
+    this._latestCommand={};
     this._commandFeedback={};
     // Local, unsubmitted form values only; not an execution or settings store.
     this._manualDrafts={};
@@ -1677,30 +1678,47 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
     }
   }
+  commandBusy(charger,action){
+    const pending=this._commandPending[charger]||[];
+    // STOP may preempt START/current/Auto on the same charger; it must
+    // never wait for a different charger in the presentation layer.
+    return ["stop","manual_stop"].includes(action)?
+      pending.some(row=>["stop","manual_stop"].includes(row.action)):pending.length>0;
+  }
   async command(charger,action,manualRequest=null){
-    if(this._commandBusy||!this._hass||!this.canManage())return;
-    this._commandBusy=true;
+    if(this.commandBusy(charger,action)||!this._hass||!this.canManage())return;
+    const token={action};
+    const pending=this._commandPending[charger]||(this._commandPending[charger]=[]);
+    pending.push(token);this._latestCommand[charger]=token;
     this._commandFeedback[charger]={status:"requested",reason:"Pending"};
     this.render();
     try {
-      const request={type:"robotix_multicharge/command",
-                     charger_id:charger,action};
+      const request={type:"robotix_multicharge/command",charger_id:charger,action};
       if(manualRequest)Object.assign(request,manualRequest);
       if(typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
         request.request_id=crypto.randomUUID();
       const outcome=await this._hass.callWS(request);
-      this._commandFeedback[charger]=outcome;
+      // A late response from the preempted action cannot overwrite STOP.
+      if(this._latestCommand[charger]===token){
+        this._commandFeedback[charger]=outcome;
+        if(outcome.status==="confirmed"&&["manual_start","manual_stop","auto"].includes(action)){
+          if(this._manualEditor===charger)this._manualEditor="";
+          delete this._manualDrafts[charger];
+        }
+      }
       if(outcome.status==="confirmed"){
-        if(action==="manual_start"||action==="manual_stop"||action==="auto"){this._manualEditor="";delete this._manualDrafts[charger];}
         this._last=0;
-        await this.load();
+        if(this._loading)this._refreshPending=true;else await this.load();
       }
     }catch(error){
-      this._commandFeedback[charger]={
-        status:"rejected",
-        reason:"COMMAND_REQUEST_FAILED"
+      if(this._latestCommand[charger]===token)this._commandFeedback[charger]={
+        status:"rejected",reason:"COMMAND_REQUEST_FAILED"
       };
-    }finally{this._commandBusy=false;this.render();}
+    }finally{
+      const index=pending.indexOf(token);if(index>=0)pending.splice(index,1);
+      if(!pending.length){delete this._commandPending[charger];delete this._latestCommand[charger];}
+      this.render();
+    }
   }
   async saveSettings(scope,targetId,changes,action,structural=false,expectedRevision=this._data?.configuration_revision,errorTarget=null){
     if(this._settingsBusy||this._pendingSettings||!this._hass||!this._data||!this.canEditSettings())return;
@@ -3279,13 +3297,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._manualEditor=this._manualEditor===charger.id?"":charger.id;
       this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
     });
-    start.disabled=this._commandBusy||charger.control_owner==="external";
+    start.disabled=this.commandBusy(charger.id,"manual_start")||charger.control_owner==="external";
     start.setAttribute("aria-expanded",String(this._manualEditor===charger.id));
     if(capability.resident_start_allowed!==true)start.title=mcReason(capability.resident_goal_reasons?.goal||capability.resident_goal_reasons?.duration||capability.reason);
     const stop=mcButton("Stop charging",()=>this.command(charger.id,"manual_stop"));
-    stop.disabled=this._commandBusy||!capability.stop_allowed||charger.control_owner==="external";
+    stop.disabled=this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed||charger.control_owner==="external";
     const auto=mcButton("Auto",()=>this.command(charger.id,"auto"));
-    auto.disabled=this._commandBusy||capability.auto_allowed!==true||capability.control_mode==="Automatic"||charger.control_owner==="external";
+    auto.disabled=this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||capability.control_mode==="Automatic"||charger.control_owner==="external";
     for(const [button,mode] of [[start,"Manual"],[stop,"Stopped"],[auto,"Automatic"]]){
       button.setAttribute("aria-pressed",String(capability.control_mode===mode));
       if(capability.control_mode===mode)button.className="active";
@@ -3372,7 +3390,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const live=()=>this._data?.command_capabilities?.[charger.id]||{};
     const reason=()=>live().resident_goal_reasons?.[draft.kind]||live().manual_one_off_reason||"SOURCE_NOT_SELECTED";
     const sameOwner=()=>this._data?.configuration?.chargers?.some(c=>c.id===charger.id&&c.asset===charger.asset&&c.control_owner!=="external");
-    const allowed=()=>this.canManage()&&sameOwner()&&live().resident_start_allowed===true&&reason()==="READY"&&!this._commandBusy;
+    const allowed=()=>this.canManage()&&sameOwner()&&live().resident_start_allowed===true&&reason()==="READY"&&!this.commandBusy(charger.id,"manual_start");
     const submit=mcButton("Start manual charging",()=>{const req=payload();if(req&&allowed())this.command(charger.id,"manual_start",req);});
     const feedback=mcEl("p","muted small");
     const update=()=>{submit.disabled=!allowed()||payload()===null;feedback.textContent=!sameOwner()?mcTr("Configuration changed; reopen manual charging"):reason()==="READY"?"":reason()==="SWITCH_ALREADY_ON"?mcTr("Stop charging before changing the manual session."):mcTr("Start unavailable")+" · "+mcReason(reason());};

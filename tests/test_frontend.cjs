@@ -176,6 +176,24 @@ function content(node){
   let text="";visit(node,x=>{if(x.textContent)text+=x.textContent+"\n";});return text;
 }
 async function main(){
+  // Pending UI readback is not a cross-charger lock. STOP can preempt
+  // its own START too; duplicate STOP and late START feedback are guarded.
+  const concurrent=new Card(), pendingCommands=[];
+  concurrent.render=()=>{};concurrent.load=async()=>{};
+  concurrent._hass={user:{is_admin:true},callWS:req=>new Promise(resolve=>pendingCommands.push({req,resolve}))};
+  const starting=concurrent.command("a","manual_start",{duration_minutes:30});
+  const otherStop=concurrent.command("b","manual_stop");
+  const ownStop=concurrent.command("a","manual_stop");
+  await concurrent.command("a","manual_stop");
+  await concurrent.command("a","manual_start",{duration_minutes:30});
+  assert.deepEqual(pendingCommands.map(x=>[x.req.charger_id,x.req.action]),[["a","manual_start"],["b","manual_stop"],["a","manual_stop"]]);
+  pendingCommands[2].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await ownStop;
+  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED");
+  pendingCommands[0].resolve({status:"rejected",reason:"START_PREEMPTED"});await starting;
+  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED","late START must not overwrite newer STOP");
+  pendingCommands[1].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await otherStop;
+  assert.deepEqual(concurrent._commandPending,{});
+
   // A slow Recorder request must not hold live controls, command readback
   // or configuration refresh behind history. Reject obsolete enrichments.
   const slowHistoryCard=new Card();
