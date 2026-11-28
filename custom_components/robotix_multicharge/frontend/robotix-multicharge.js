@@ -341,8 +341,8 @@ const MC_STYLE = [
   // Calm dense object-first D0/D1 cards; D3/D4 properties are native
   // keyboard-accessible foldable rows, never a simultaneous 82-field form.
   ".object-card{margin:9px 0;padding:14px 16px;border-radius:12px;box-shadow:0 1px 2px #00000009}.object-card>.row:first-child{padding-bottom:7px;border-bottom:1px solid var(--divider-color,#e5e7eb)}.object-card h3{font-size:15px;letter-spacing:-.01em}.object-card>.pair{padding:4px 0}.object-card .plan-key{margin:7px 0}",
-  ".topic-card>.topic-actions{margin-top:auto}.topic-card>.overview-actions,.topic-card>.controls,.topic-actions,.site-actions{display:flex;flex-wrap:wrap;gap:6px;width:100%;box-sizing:border-box}.topic-card>.overview-actions>button,.topic-card>.controls>button,.topic-actions>button,.site-actions>button{flex:1 1 112px;min-width:0;min-height:40px;justify-content:center;text-align:center;white-space:normal;line-height:1.2}.topic-card .operational-indicator{font-size:14px;font-weight:650;white-space:normal}.topic-card .operational-indicator:before{width:10px;height:10px}.topic-card>.row:first-child{min-height:32px}.topic-card .financial-headline{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}.financial-headline>.metric{padding:8px;background:transparent}.financial-headline .value{font-size:19px}.site-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}.site-metrics>.financial-headline{display:contents}.site-mode-label{width:100%;margin:4px 0;font-weight:600}.settings-card .native-number{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,240px);align-items:center;gap:10px}.native-number>.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}.native-number>.row>button{white-space:nowrap}.native-number>.row>input{min-width:0}.topic-card>.topic-actions+details{margin-top:9px}@media(max-width:600px){.site-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-card .native-number{grid-template-columns:1fr}.topic-card>.topic-actions>button,.topic-actions>button,.site-actions>button{flex-basis:100px}}",
-  ".topic-card{padding:14px;gap:7px}.topic-card>p{margin:0}.topic-card>.row:first-child{align-items:flex-start;gap:8px}.topic-card>.row:first-child h3{flex:1;min-width:0;font-size:17px;overflow-wrap:anywhere}.topic-card .operational-indicator{max-width:50%;text-align:right}.control-label{margin:0!important}.topic-card .topic-quick{margin-top:auto;display:grid;gap:6px}.topic-actions.charge-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.topic-actions.planning-controls{display:flex;flex-wrap:wrap;gap:6px}.topic-actions.planning-controls>button{flex:1 1 110px}.topic-actions.charge-controls>button{width:100%;min-height:42px;padding:6px}.topic-card .object-disclosure{margin:0;border-radius:7px}.topic-card .object-disclosure>summary{padding:9px 10px}.topic-card .financial-headline{margin:0}.topic-card .financial-headline .metric{padding:5px 0}.topic-card .vehicle-summary{margin:0}.topic-card .goal-outcome{margin:0}.topic-card .manual-summary,.manual-editor{border:1px solid var(--divider-color,#ddd);border-radius:8px;padding:10px}.topic-card .quick-assignment{margin:0}.topic-card .charger-power{min-height:30px}.topic-card .financial-headline .value{line-height:1.2}.topic-card .financial-headline .metric{min-height:65px}.topic-card:has(>details[open]){min-width:0}.object-grid:has(>.expanded),.object-grid:has(>.topic-card>details[open]){align-items:start}.settings-grid:has(>.expanded){align-items:start}.topic-card>*,.settings-card>*{min-width:0;max-width:100%;box-sizing:border-box}.topic-card .pair,.settings-card .pair,.owner-field-value{overflow-wrap:anywhere}.topic-card .session-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-period-row,.finance-group-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;padding:8px 0;align-items:center;border-bottom:1px solid var(--divider-color,#ddd);overflow-wrap:anywhere}.finance-period-note{grid-column:1/-1}.finance-group-row>button{min-width:0;white-space:normal}.finance-session-controls{flex-wrap:wrap}.finance-session-controls>.field{flex:1;min-width:0}.configuration-rows{display:grid;gap:4px;margin:10px 0}.configuration-rows .owner-field{min-width:0}.topic-card .dashboard-field-edit{min-width:0;max-width:100%}.topic-card .charge-controls button.active{font-weight:650}.compact-owner.topic-card{padding:14px}",
+  ".topic-card>.topic-actions{margin-top:auto}.topic-card>.overview-actions,.topic-card>.controls,.topic-actions,.site-actions{display:flex;flex-wrap:wrap;gap:6px;width:100%;box-sizing:border-box}.topic-card>.overview-actions>button,.topic-card>.controls>button,.topic-actions>button,.site-actions>button{flex:1 1 112px;min-width:0;min-height:40px;justify-content:center;text-align:center;white-space:normal;line-height:1.2}.topic-card .operational-indicator{font-size:14px;font-weight:650;white-space:normal}.topic-card .operational-indicator:before{width:10px;height:10px}.topic-card>.row:first-child{min-height:32px}.topic-card .financial-headline{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:8px 0}.financial-headline>.metric{padding:10px}.metric.metric-link{display:block;text-align:start;width:100%;color:inherit;font-weight:inherit;cursor:pointer;white-space:normal}.metric.metric-link:hover,.metric.metric-link:focus-visible{border-color:var(--primary-color,#0099bd)}.financial-headline .value{font-size:19px}.site-metrics{grid-template-columns:repeat(4,minmax(0,1fr))}.site-metrics>.financial-headline{display:contents}.site-mode-label{width:100%;margin:4px 0;font-weight:600}.settings-card .native-number{display:grid;grid-template-columns:minmax(0,1fr) minmax(120px,240px);align-items:center;gap:10px}.native-number>.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}.native-number>.row>button{white-space:nowrap}.native-number>.row>input{min-width:0}.topic-card>.topic-actions+details{margin-top:9px}@media(max-width:600px){.site-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.settings-card .native-number{grid-template-columns:1fr}.topic-card>.topic-actions>button,.topic-actions>button,.site-actions>button{flex-basis:100px}}",
+  ".topic-card{padding:14px;gap:7px}.topic-card>p{margin:0}.topic-card>.row:first-child{align-items:flex-start;gap:8px}.topic-card>.row:first-child h3{flex:1;min-width:0;font-size:17px;overflow-wrap:anywhere}.topic-card .operational-indicator{max-width:50%;text-align:right}.control-label{margin:0!important}.topic-card .topic-quick{margin-top:auto;display:grid;gap:6px}.topic-actions.charge-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.topic-actions.planning-controls{display:flex;flex-wrap:wrap;gap:6px}.topic-actions.planning-controls>button{flex:1 1 110px}.topic-actions.charge-controls>button{width:100%;min-height:42px;padding:6px}.topic-card .object-disclosure{margin:0;border-radius:7px}.topic-card .object-disclosure>summary{padding:9px 10px}.topic-card .financial-headline{margin:0}.topic-card .financial-headline .metric{padding:8px}.topic-card .vehicle-summary{margin:0}.topic-card .goal-outcome{margin:0}.topic-card .manual-summary,.manual-editor{border:1px solid var(--divider-color,#ddd);border-radius:8px;padding:10px}.topic-card .quick-assignment{margin:0}.topic-card .charger-power{min-height:30px}.topic-card .financial-headline .value{line-height:1.2}.topic-card .financial-headline .metric{min-height:65px}.topic-card:has(>details[open]){min-width:0}.object-grid:has(>.expanded),.object-grid:has(>.topic-card>details[open]){align-items:start}.settings-grid:has(>.expanded){align-items:start}.topic-card>*,.settings-card>*{min-width:0;max-width:100%;box-sizing:border-box}.topic-card .pair,.settings-card .pair,.owner-field-value{overflow-wrap:anywhere}.topic-card .session-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-period-row,.finance-group-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;padding:8px 0;align-items:center;border-bottom:1px solid var(--divider-color,#ddd);overflow-wrap:anywhere}.finance-period-note{grid-column:1/-1}.finance-group-row>button{min-width:0;white-space:normal}.finance-session-controls{flex-wrap:wrap}.finance-session-controls>.field{flex:1;min-width:0}.configuration-rows{display:grid;gap:4px;margin:10px 0}.configuration-rows .owner-field{min-width:0}.topic-card .dashboard-field-edit{min-width:0;max-width:100%}.topic-card .charge-controls button.active{font-weight:650}.compact-owner.topic-card{padding:14px}",
   ".vehicle-state>button{min-height:27px;padding:3px 7px;font-size:11px;margin-top:4px}.topic-card .plan-link>button{min-height:32px;font-size:12px}.topic-card .topic-actions.planning-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.topic-card .topic-actions.planning-controls>button{width:100%;min-height:40px}.topic-card .topic-quick{margin-top:auto}.topic-card .vehicle-state{max-width:52%}.topic-card .vehicle-target{flex-wrap:wrap}.topic-card .control-note{line-height:1.35}",
   ".topic-card>.row:first-child{align-items:center}.topic-card>.owner-group>summary{font-size:13px}.topic-card .details{margin:0}.topic-card .native-number,.settings-card .native-number{display:grid;grid-template-columns:minmax(0,1fr) minmax(110px,175px);align-items:center;gap:8px}.topic-card .native-number .row,.settings-card .native-number .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}.topic-card .native-number input,.settings-card .native-number input{width:100%;box-sizing:border-box}.topic-card .operational-indicator{font-size:13px}.topic-card .goal-outcome p{margin:3px 0}.topic-card .financial-headline .metric{min-height:64px}.topic-card .goal-outcome{padding:5px 0}.topic-card.compact-owner .vehicle-soc{font-size:26px}.topic-card .manual-editor .topic-actions>button{flex:1 1 100px}.owner-group>summary .operational-indicator{margin-left:8px}.settings-grid{align-items:stretch}.settings-card .row{gap:8px}.settings-card .row>span:nth-child(2){flex:1;min-width:0;text-align:right;overflow-wrap:anywhere}@media(max-width:600px){.topic-card .native-number,.settings-card .native-number{grid-template-columns:minmax(0,1fr) minmax(90px,135px)}.topic-card .operational-indicator{font-size:12px}}",
   ".compact-owner{padding:10px 12px}.compact-owner .vehicle-summary{margin:4px 0}.compact-owner .vehicle-soc{font-size:20px}.compact-owner .vehicle-deadline{font-size:12px}.compact-owner .goal-outcome{margin:3px 0;padding-top:3px}.compact-owner .object-disclosure{margin:3px 0}.compact-owner .overview-actions{margin:4px 0}.compact-owner .financial-headline{margin:3px 0}",
@@ -376,7 +376,7 @@ const MC_ICONS={
   "Active chargers":"ev-station","Actual power":"lightning-bolt","Effective charging power":"lightning-bolt",
   "Current price":"currency-eur","Spot price":"currency-eur","Variable reference price":"currency-eur",
   "Solar production":"solar-power","Solar surplus":"white-balance-sunny","Home consumption":"home-lightning-bolt-outline",
-  "Grid power":"transmission-tower","Battery":"battery-outline","Target":"target","Connection":"connection",
+  "Grid power":"transmission-tower","Energy today":"lightning-bolt-outline","Charging cost today":"wallet-outline","Battery":"battery-outline","Target":"target","Connection":"connection",
   "Charger":"ev-station","Active session":"clock-outline","Measured session energy":"flash",
   "Charging site":"home-outline","Sources & bindings":"link-variant","Charging strategy":"tune-variant",
   "Safety & limits":"shield-check-outline","Integrations":"puzzle-outline"
@@ -412,6 +412,18 @@ function mcButton(text, action, css) {
   node.type = "button";
   node.addEventListener("click", action);
   return mcIconLabel(node,text,mcIconFor(text));
+}
+function mcMetric(label,value,qualification="",tone="",action=null){
+  const cell=mcEl(action?"button":"div","metric"+(action?" metric-link":""));
+  if(action){cell.type="button";cell.addEventListener("click",action);cell.setAttribute("aria-label",mcTr(label)+" · "+mcTr("View finance"));}
+  cell.append(mcIconLabel(mcEl("p","muted small",label),label,mcIconFor(label),tone),
+    mcEl("div","value",value));
+  if(qualification)cell.append(mcEl("p","muted small",mcTr(qualification)));
+  return cell;
+}
+function mcPowerValue(observation){
+  return observation?.quality==="ok"&&Number.isFinite(observation.value)
+    ?observation.value.toFixed(2)+" kW":mcTr("Unknown");
 }
 function mcValue(observation, suffix) {
   if (!observation || observation.quality !== "ok" || observation.value === null || observation.value === undefined) return mcTr("Unknown");
@@ -2552,10 +2564,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       ["Solar production",mcValue(sources.solar_power," kW"),sources.solar_power],
       ["Home consumption",mcValue(sources.home_power," kW"),sources.home_power],
       ["Grid power",mcValue(sources.grid_power," kW"),sources.grid_power]
-    ]){const el=mcEl("div","metric");
-      const tone=value==="Unknown"||value==="Unavailable"?"quiet":
+    ]){const tone=value==="Unknown"||value==="Unavailable"?"quiet":
         key==="Solar production"?"solar":key==="Actual power"&&active>0?"good":"";
-      el.append(mcIconLabel(mcEl("p","muted small",key),key,mcIconFor(key),tone),mcEl("div","value",value));
+      const el=mcMetric(key,value,"",tone);
       if(source&&source.quality!=="ok"){
         const last=source.last_reported_value;
         el.append(mcEl("p","muted small",typeof last==="number"?mcTr("Last reported")+" "+last+" kW · "+mcReason(source.reason):mcReason(source.reason)));
@@ -3040,10 +3051,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     return indicator;
   }
   controlLabel(card,charger){
-    const control=this._data.command_capabilities?.[charger?.id]?.control_mode;
+    const capability=this._data.command_capabilities?.[charger?.id];
+    const control=capability?.control_mode;
     if(charger&&control&&charger.control_owner!=="external"){
       const mode=this._data.configuration?.controller?.mode;
-      card.append(mcEl("p","control-label muted small",mcTr(control)+(control==="Automatic"&&mode&&mode!=="Automatic"?" · "+mcTr(mode):"")));
+      const auto=capability.automation_enabled;
+      const label=auto===true?mcTr("Automatic")+(mode&&mode!=="Automatic"?" · "+mcTr(mode):""):auto===false?mcTr("Paused"):mcTr(control);
+      card.append(mcEl("p","control-label muted small",label+(capability.resident_manual_active?" · "+mcTr("Manual"):"")));
     }
   }
   vehicleSummary(card,asset,charger){
@@ -3324,10 +3338,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     stop.disabled=this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed||charger.control_owner==="external";
     const auto=mcButton("Auto",()=>this.command(charger.id,"auto"));
     auto.disabled=this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||capability.control_mode==="Automatic"||charger.control_owner==="external";
-    for(const [button,mode] of [[start,"Manual"],[stop,"Stopped"],[auto,"Automatic"]]){
-      button.setAttribute("aria-pressed",String(capability.control_mode===mode));
-      if(capability.control_mode===mode)button.className="active";
-    }
+    // These are actions, not mutually exclusive mode selectors. The
+    // independent control label and physical indicator show current state.
     controls.append(start,stop,auto);
   }
   chargingCommandFeedback(card,charger){
@@ -3526,7 +3538,14 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.financialSummary(card,"asset",a.id,folds);
     if(a.temporary)card.append(mcEl("p","small",mcTr("Guest")+" · "+mcTime(a.expires_at,d.timezone)));
     const chargerPower=d.observations?.chargers?.[charger?.id]?.power_kw;
-    if(charger&&!overview)card.append(mcEl("p","muted small",chargerPower?.quality==="ok"&&chargerPower.value===0?mcTr("Not charging"):mcTr("Effective charging power")+" · "+mcValue(obs.effective_power_kw," kW")));
+    if(charger){
+      const power=mcEl("div","row charger-power");
+      power.append(mcIconLabel(mcEl("span","muted small","Actual power"),"Actual power",mcIconFor("Actual power")),
+        mcEl("strong","value",mcPowerValue(chargerPower)));
+      if(obs.effective_power_kw?.quality!=="ok"&&chargerPower?.quality==="ok"&&chargerPower.value>0)
+        power.append(mcEl("span","muted small",mcTr("Effective charging power")+" · "+mcTr("Unknown")));
+      card.append(power);
+    }
     this.assetDailyActions(card,a,charger,chargers,overview,assignment);
     card.append(...Array.from(folds.children));
     if(charger)this.activeSessionDetails(card,charger,a.id);
@@ -4131,14 +4150,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       ["Energy today",observed?row.observed_energy_kwh.toFixed(2)+" kWh":"—",energyPartial?"Partial coverage":observed?"":"Unknown"],
       ["Charging cost today",amount,moneyPartial?"Partial coverage":estimate?"Reference estimate":moneyKnown?"":"Unknown"]
     ]){
-      const cell=mcEl("div","metric");cell.append(mcEl("p","muted small",mcTr(label)),mcEl("div","value",value));
-      if(qualification)cell.append(mcEl("p","muted small",mcTr(qualification)));
-      headline.append(cell);
+      const cell=mcMetric(label,value,qualification,"",()=>this.openFinance(kind,id));
+      cell.setAttribute("data-finance-owner",kind+":"+id);headline.append(cell);
     }
     container.append(headline);
     if(details.children.length)detailsTarget.append(details);
-    const link=mcButton("View finance",()=>this.openFinance(kind,id));
-    link.setAttribute("data-finance-owner",kind+":"+id);container.append(link);
     if(kind!=="controller"){
       const latest=(this._data.recent_completed_sessions||this._data.completed_sessions||[])
         .filter(row=>row.ended_at&&(kind==="charger"?row.charger_id===id:row.asset_id===id))
@@ -4331,7 +4347,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         card.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
       const powerLine=mcEl("div","row charger-power");
       powerLine.append(mcEl("span","muted small",mcTr("Effective charging power")),
-        mcEl("strong","value",mcValue(obs.power_kw," kW")));
+        mcEl("strong","value",mcPowerValue(obs.power_kw)));
       if(Number.isFinite(c.rated_power_kw))powerLine.append(mcEl("span","muted small",mcTr("Rated power")+" · "+c.rated_power_kw.toFixed(2)+" kW"));
       card.append(powerLine);
       this.chargerQuickSelection(card,c);
