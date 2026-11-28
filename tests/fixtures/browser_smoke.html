@@ -277,9 +277,12 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       estimated_cost:0.42,estimated_cost_currency:"EUR",estimated_cost_basis:"spot"}];
     data.charger_states={[c.id]:{activation:"inactive",switch_state:"on"}};
     observations.chargers[c.id].power_kw.value=2;
-    let writes=0,busy=true;
+    let writes=0,busy=true,historyDate=null;
+    data.snapshot_at="2026-11-23T14:00:00+01:00";
     card.hass={user:{is_admin:true},language:"en",states:{},
       callWS:async msg=>{
+        if(msg.finance_start&&msg.finance_end)return {finance_start:msg.finance_start,finance_end:msg.finance_end,configuration_revision:data.configuration_revision,snapshot_at:data.snapshot_at,period_costs:{},period_reconciliation:{},finance_slices:[]};
+        if(msg.history_date){historyDate=msg.history_date;return {...data,actual_history_quality:"SESSION_HISTORY"};}
         if(msg.type==="robotix_multicharge/update_settings"){
           writes++;
           if(msg.changes.control_owner&&busy)throw Error("CHARGER_BUSY_STOP_FIRST");
@@ -296,8 +299,18 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     card._tab="Chargers";card.render();
     const root=card.shadowRoot;
     const btn=(prefix,scope=root)=>[...scope.querySelectorAll("button")].find(x=>x.textContent.startsWith(prefix));
-    const observed=root.textContent.includes("1.50 kWh")&&root.textContent.includes("0.42 EUR")&&
-      root.textContent.includes("Vehicle unknown")&&root.textContent.includes("not a bill");
+    // Historical observation is now owned by Finance, not repeated on
+    // the operational charger card. Verify the actual read-only deep link.
+    const compact=!root.textContent.includes("1.50 kWh")&&!root.textContent.includes("0.42 EUR");
+    root.querySelector('button[data-finance-owner="charger:'+c.id+'"]').click();
+    await new Promise(resolve=>setTimeout(resolve,40));
+    btn("Show sessions").click();
+    await new Promise(resolve=>setTimeout(resolve,60));
+    const receipt=root.querySelector('details[data-disclosure^="finance:session:"]');
+    const observed=compact&&!!receipt&&card._financeView.owner===c.id&&historyDate==="2026-11-23"&&
+      receipt.textContent.includes("1.50 kWh")&&receipt.textContent.includes("0.42 EUR")&&
+      receipt.textContent.includes("Vehicle unknown")&&receipt.textContent.includes("not a bill")&&writes===0;
+    [...root.querySelectorAll(".tabs button")].find(b=>b.textContent==="Chargers").click();
     const review=btn("Review charger setup");
     const visibleSetup=!!review&&review.getBoundingClientRect().height>0;
     review.click();
