@@ -12,6 +12,7 @@ import logging
 from collections import deque
 from time import perf_counter, monotonic
 from datetime import datetime, timedelta, timezone
+from copy import deepcopy
 
 from .const import (DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
