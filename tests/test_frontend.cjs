@@ -1788,7 +1788,7 @@ async function main(){
     "HA device-owned Ready By datetime is reachable directly from dashboard");
   find(card.shadowRoot,"button","Chargers").click();
   assert.ok(content(card.shadowRoot).includes("Driveway"));
-  assert.ok(content(card.shadowRoot).includes("2.3 kW"));
+  assert.ok(content(card.shadowRoot).includes("2.30 kW"));
   fixture.command_capabilities={drive:{
     pause_allowed:true,stop_allowed:true,paused:false,control_mode:"Automatic"
   }};
