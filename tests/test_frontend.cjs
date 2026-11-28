@@ -71,7 +71,7 @@ global.document={
 require("../custom_components/robotix_multicharge/frontend/robotix-multicharge.js");
 assert.ok(uiSource.includes('mcEl("ha-icon"') && uiSource.includes("mcSocBar"),
   "Native semantic icons and qualified battery indicator must remain available");
-assert.ok(uiSource.includes("this.dashboardEditField(parent,scope,record,field)"),
+assert.ok(uiSource.includes("this.dashboardFieldControl(control,scope,record,field)"),
   "Every persisted owner field is edited directly inside MultiCharge");
 assert.ok(uiSource.includes("robotix_multicharge/yaml_configuration")&&
   uiSource.includes('const save=mcButton("Save",async ()=>'),
@@ -285,8 +285,16 @@ async function main(){
   owners.preference_entities.controller.current_price_entity="text.site_import";
   const siteCommands=[];
   const site=new Card();site.setConfig({});
+  owners.configuration_revision="site-before";
   site.hass={user:{is_admin:true},language:"en",states:{},
-    callWS:async()=>owners,
+    callWS:async request=>{
+      if(request.type==="robotix_multicharge/update_settings"){
+        siteCommands.push(request);Object.assign(owners.configuration.controller,request.changes);
+        owners.configuration_revision="site-confirmed";
+        return {status:"accepted_unconfirmed",expected_revision:"site-confirmed"};
+      }
+      return owners;
+    },
     callService:async(domain,action,args)=>{
       siteCommands.push({domain,action,args});
     }};
@@ -308,33 +316,23 @@ async function main(){
                       "Show unreserved forecast"]){
     assert.ok(siteText.includes(label),"Site owner must expose "+label);
   }
-  assert.ok(siteText.includes("L1: 25"),"Verified source phase limits visible");
-  site._settingsOpen="Sources & bindings";site.render();
-  const sourceText=content(site.shadowRoot);
-  assert.ok(sourceText.includes("Solar source type"));
-  assert.ok(sourceText.includes("sensor.site_grid"));
-  assert.ok(sourceText.includes("Grid meter direction"));
-  function ownerField(root,label){
-    let x=null;visit(root,node=>{
-      if(node.className==="field"&&node.children[0]?.textContent===label)
-        x=node.children[1];
-    });return x;
-  }
-  const sourceType=ownerField(site.shadowRoot,"Solar source type (native)");
-  assert.ok(sourceType,"native solar source model editable on Site");
-  sourceType.value="direct_surplus";saveNativeDraft(site,sourceType,siteCommands);
+  const siteEditor=ownerDraft(site.shadowRoot,"controller:site");
+  const phases=ownerDraftField(siteEditor,"controller:site:phase_limits_a");
+  assert.equal(find(phases,"input").value,"25","Verified phase limit remains editable");
+  const gridField=ownerDraftField(siteEditor,"controller:site:grid_power_entity");
+  assert.equal(find(gridField,"input").value,"sensor.site_grid");
+  const sourceType=find(ownerDraftField(siteEditor,"controller:site:solar_source_kind"),"select");
+  const meterSign=find(ownerDraftField(siteEditor,"controller:site:grid_power_direction"),"select");
+  assert.ok(sourceType&&meterSign);
+  sourceType.value="direct_surplus";sourceType.events.change();
+  meterSign.value="export_positive";meterSign.events.change();
+  assert.equal(siteCommands.length,0,"Controller fields are drafts");
+  find(siteEditor,"button","Save").click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(siteCommands.some(x=>x.domain==="select"&&
-    x.args.entity_id==="select.site_solar_kind"&&
-    x.args.option==="direct_surplus"),
-    "Controller-native source mode uses owning HA service");
-  const meterSign=ownerField(site.shadowRoot,"Grid meter direction (native)");
-  assert.ok(meterSign);
-  meterSign.value="export_positive";saveNativeDraft(site,meterSign,siteCommands);
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(siteCommands.some(x=>x.domain==="select"&&
-    x.args.entity_id==="select.site_meter_sign"&&
-    x.args.option==="export_positive"));
+  assert.equal(siteCommands.length,1,"One guarded Controller Save");
+  assert.deepEqual(siteCommands[0].changes,{solar_source_kind:"direct_surplus",grid_power_direction:"export_positive"});
+  assert.equal(siteCommands[0].expected_revision,"site-before");
+  assert.equal(site._settingsFeedback.status,"confirmed");
 
   const vehicle=new Card();vehicle.setConfig({});
   vehicle.hass={user:{is_admin:true},language:"en",states:{},
@@ -1277,16 +1275,12 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   editorCard._tab="Settings";
   editorCard._settingsOpen="Charging site";
-  editorCard._editingField="controller:site:name";
   editorCard.render();
-  let typed=null;
-  visit(editorCard.shadowRoot,x=>{
-    if(x.className==="dashboard-field-edit")typed=x;
-  });
-  assert.ok(typed,"Controller fields expose typed in-dashboard editor");
-  const typedInput=find(typed,"input");
+  const typed=ownerDraft(editorCard.shadowRoot,"controller:site");
+  assert.ok(typed,"Controller has one direct owner form");
+  const typedInput=find(ownerDraftField(typed,"controller:site:name"),"input");
   assert.ok(typedInput);
-  typedInput.value="Updated Wessels home";
+  typedInput.value="Updated Wessels home";typedInput.events.change();
   find(typed,"button","Save").click();
   await new Promise(resolve=>setImmediate(resolve));
   await new Promise(resolve=>setImmediate(resolve));
@@ -1405,14 +1399,10 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   typingCard._tab="Settings";
   typingCard._settingsOpen="Sources & bindings";
-  typingCard._editingField="controller:site:solar_power_entity";
   typingCard.render();
-  let inputPanel=null;
-  visit(typingCard.shadowRoot,node=>{
-    if(node.className==="dashboard-field-edit")inputPanel=node;
-  });
-  assert.ok(inputPanel,"Settings must show typed dashboard edit field");
-  const typedDraft=find(inputPanel,"input");
+  const inputPanel=ownerDraft(typingCard.shadowRoot,"controller:site");
+  assert.ok(inputPanel,"Settings has direct grouped owner form");
+  const typedDraft=find(ownerDraftField(inputPanel,"controller:site:solar_power_entity"),"input");
   assert.ok(typedDraft);
   typedDraft.value="sensor.user_is_typing_slowly";
   typingCard.shadowRoot.activeElement=typedDraft;
@@ -1428,7 +1418,7 @@ async function main(){
   assert.equal(typingCard.shadowRoot.children,originalNodes,
     "Focus must retain the exact DOM and keyboard during background source refresh");
   assert.equal(typedDraft.value,"sensor.user_is_typing_slowly");
-  assert.equal(typingCard._editingField,"controller:site:solar_power_entity",
+  assert.equal(ownerDraftField(typingCard.shadowRoot,"controller:site:solar_power_entity"),ownerDraftField(inputPanel,"controller:site:solar_power_entity"),
     "The open editor never auto closes");
   typingCard.shadowRoot.activeElement=null;
   typingCard.shadowRoot.events.input({target:{tagName:"INPUT"}});
@@ -1449,7 +1439,6 @@ async function main(){
   // Every form family uses the same source-safe repaint path, including
   // always-visible native Number fields and new Guest/Charger forms.
   typingCard._settingsOpen="Charging site";
-  typingCard._editingField="controller:site:max_parallel";
   typingCard.render();
   let nativeNumberInput;
   visit(typingCard.shadowRoot,node=>{
@@ -1838,40 +1827,12 @@ async function main(){
     "Admin Settings must expose complete YAML editor next to typed fields");
   assert.ok(!content(card.shadowRoot).includes("/config/packages/multicharge.yaml"),
     "No YAML package is required to configure standalone MultiCharge");
-  card._settingsOpen="Sources & bindings";card.render();
-  for(const label of ["Solar production","Home consumption","Grid power",
-                      "Solar surplus","Future tariff intervals",
-                      "Current import price","Current export price"]){
-    assert.ok(content(card.shadowRoot).includes(label),
-      "Settings must expose "+label+" as an HA-native source option");
+  const controllerEditor=ownerDraft(card.shadowRoot,"controller:site");
+  for(const field of ["solar_power_entity","home_power_entity","grid_power_entity","solar_surplus_entity","price_entity","current_price_entity","export_price_entity","name","phase_limits_a","max_power_kw","mode"]){
+    const fields=[];visit(controllerEditor,node=>{if(node.attributes["data-owner-field"]==="controller:site:"+field)fields.push(node);});
+    assert.equal(fields.length,1,"Controller setting has exactly one field: "+field);
   }
-  card._settingsOpen="";card.render();
-  const settingsGrids=[];
-  visit(card.shadowRoot,x=>{if(x.className==="settings-grid")settingsGrids.push(x);});
-  assert.equal(settingsGrids.length,1,
-    "Settings use one compact responsive grid, not six full-width accordions");
-  assert.ok(find(card.shadowRoot,"button","Details"),
-            "Settings groups disclose details instead of an inert edit action");
-  card.dispatchEvent=event=>{card._lastMoreInfo=event;return true;};
-  card._settingsOpen="Charging site";card.render();
-  assert.ok(content(card.shadowRoot).includes("Site name"));
-  const siteEdit=find(card.shadowRoot,"button","Edit");
-  assert.ok(siteEdit,"Site name exposes its native HA text editor");
-  siteEdit.click();
-  assert.equal(card._editingField,"controller:site:name",
-    "Native entity shortcut expands the in-dashboard Controller field");
-  card._settingsOpen="Safety & limits";card.render();
-  assert.ok(content(card.shadowRoot).includes("Electrical limits"),
-    "Safety Settings show the configured electrical limits");
-  assert.ok(find(card.shadowRoot,"button","Edit"),
-    "Site power limits are directly editable through the shared contextual editor");
-  card._settingsOpen="Sources & bindings";card.render();
-  assert.ok(content(card.shadowRoot).includes("Future tariff intervals"),
-    "Source bindings disclose actual future tariff source selection");
-  assert.ok(content(card.shadowRoot).includes("Home consumption"),
-    "Home-wide power source remains a native selectable sensor");
-  assert.ok(find(card.shadowRoot,"button","Edit"),
-    "Every source binding is editable directly in dashboard");
+  assert.ok(!find(controllerEditor,"button","Edit"),"No per-field Edit buttons");
   const nativeCalls=[];
   card._hass.callService=async(domain,action,args)=>{
     nativeCalls.push({domain,action,args});
@@ -1889,7 +1850,7 @@ async function main(){
         args.option==="none"?undefined:"car";
     }
   };
-  card._tab="Settings";card._settingsOpen="Charging strategy";card.render();
+  card._tab="Overview";card.render();
   const modeButton=find(card.shadowRoot,"button","Economy");
   assert.ok(modeButton,"charging mode available as an owning native HA select");
   modeButton.click();
