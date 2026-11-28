@@ -663,9 +663,17 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const after=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")];
     const opened=[...card.shadowRoot.querySelectorAll("details > summary")].find(
       b=>b.textContent===(view==="asset"?"Asset settings":"Charger settings"));
-    stableFoldWidth=(!details||!!opened?.parentElement?.open)&&before.every(b=>{const el=after.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
-    ownerTechnicalReadable=!!opened?.parentElement?.open&&opened.parentElement.textContent.includes("Complete object settings & sources");
+    const expanded=after.find(el=>el.classList.contains("expanded"));
+    const grid=card.shadowRoot.querySelector(".object-grid");
+    // Intentional responsive full-width editing, not accidental narrow-card
+    // growth. Closing restores the same compact object geometry.
+    const expandedFits=!!expanded&&!!grid&&Math.abs(expanded.getBoundingClientRect().width-grid.getBoundingClientRect().width)<3;
+    ownerTechnicalReadable=!!opened?.parentElement?.open&&(view==="asset"?
+      !!opened.parentElement.querySelector("[data-owner-editor] [data-owner-field]"):
+      opened.parentElement.textContent.includes("Complete object settings & sources"));
     if(opened?.parentElement?.open)opened.click();
+    const restored=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")];
+    stableFoldWidth=(!details||expandedFits)&&before.every(b=>{const el=restored.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
   }
   let defaultChartHosts=0,foldedChartHosts=0,chartLifecycle=true;
   if(view==="plan"){
