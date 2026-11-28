@@ -308,6 +308,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     data.charger_states={[c.id]:{activation:"inactive",switch_state:"on"}};
     observations.chargers[c.id].power_kw.value=2;
     let writes=0,busy=true,historyDate=null;
+    const activationWrites=[];
     data.snapshot_at="2026-11-23T14:00:00+01:00";
     card.hass={user:{is_admin:true},language:"en",states:{},
       callWS:async msg=>{
@@ -315,7 +316,10 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
         if(msg.history_date){historyDate=msg.history_date;return {...data,actual_history_quality:"SESSION_HISTORY"};}
         if(msg.type==="robotix_multicharge/update_settings"){
           writes++;
-          if(msg.changes.control_owner&&busy)throw Error("CHARGER_BUSY_STOP_FIRST");
+          if(msg.changes.control_owner){
+            activationWrites.push(msg);
+            if(busy)throw Error("CHARGER_BUSY_STOP_FIRST");
+          }
           Object.assign(c,msg.changes);
           if(msg.changes.control_owner){
             c.physical_commissioned=true;
@@ -358,20 +362,39 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     await new Promise(resolve=>setTimeout(resolve,150));
     const reviewed=staleSetup&&writes===1&&c.power_entity==="sensor.native_power"&&c.max_current_a===16&&
       !root.querySelector(".dashboard-field-edit");
-    btn("Change activation").click();
-    const activation=root.querySelector(".dashboard-field-edit");
-    activation.querySelector("select").value="multicharge";
-    btn("Save",activation).click();
+    // Activation is a field in the one grouped owner editor, not a
+    // second dialog. Use visible controls and one changed-field Save.
+    const technical=[...root.querySelectorAll("details > summary")].find(el=>el.textContent==="Technical details");
+    if(!technical)throw Error("Charger technical details missing");
+    if(!technical.parentElement.open)technical.click();
+    const changeActivation=btn("Change activation");
+    if(!changeActivation||changeActivation.getBoundingClientRect().height<=0)throw Error("Activation entry is not visible");
+    changeActivation.click();
+    const ownerEditor=()=>root.querySelector('[data-owner-editor="charger:'+c.id+'"]');
+    const activation=ownerEditor();
+    const field=activation?.querySelector('[data-owner-field="charger:'+c.id+':control_owner"] select');
+    const save=activation?.querySelector(".owner-draft-actions button");
+    if(!activation||!field||!save||field.getBoundingClientRect().height<=0||!save.disabled)
+      throw Error("Grouped activation field or initial Save state missing");
+    field.value="multicharge";
+    field.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+    const staged=writes===1&&!save.disabled;
+    save.click();
     await new Promise(resolve=>setTimeout(resolve,150));
-    const denied=writes===2&&root.querySelector(".dashboard-field-edit")===activation&&
-      activation.querySelector("select").value==="multicharge"&&
+    const denied=staged&&writes===2&&ownerEditor()===activation&&
+      field.value==="multicharge"&&!save.disabled&&
       root.textContent.includes("Stop charging with the current owner")&&c.control_owner==="external";
     busy=false;data.charger_states[c.id].switch_state="off";
     observations.chargers[c.id].power_kw.value=0;
-    btn("Save",activation).click();
+    save.click();
     await new Promise(resolve=>setTimeout(resolve,150));
-    const active=writes===3&&c.control_owner==="multicharge"&&
-      !root.querySelector(".dashboard-field-edit")&&root.textContent.includes("Active");
+    const confirmed=ownerEditor()?.querySelector('[data-owner-field="charger:'+c.id+':control_owner"] select');
+    const active=writes===3&&activationWrites.length===2&&activationWrites.every(msg=>
+      msg.structural===true&&msg.scope==="charger"&&msg.target_id===c.id&&
+      Object.keys(msg.changes).length===1&&msg.changes.control_owner==="multicharge")&&
+      c.control_owner==="multicharge"&&!activation.isConnected&&confirmed?.value==="multicharge"&&
+      ownerEditor()?.querySelector(".owner-draft-actions button")?.disabled&&
+      root.textContent.includes("Active")&&root.textContent.includes("Saved");
     document.getElementById("smoke-result").textContent=JSON.stringify({
       view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
       documentWidth:document.documentElement.scrollWidth,
@@ -805,7 +828,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   };
   document.getElementById("smoke-result").textContent=JSON.stringify(report);
 })().catch(error=>{
-  document.getElementById("smoke-result").textContent=JSON.stringify({fatal:String(error)});
+  document.getElementById("smoke-result").textContent=JSON.stringify({fatal:String(error),stack:error?.stack||null});
 });
 </script>
 </body>
