@@ -3222,6 +3222,7 @@ class NativeSwitchExecutor:
                     # Reuse the native setpoint writer and its independent
                     # readback, publishing the amended intent only on success.
                     action = "set_current"
+                    adjust_configuration = deepcopy(cfg)
                 else:
                     self._current_pending.add(charger_id)
                     try:
@@ -3229,16 +3230,18 @@ class NativeSwitchExecutor:
                         if not await self.runtime.persist_control_state():
                             self._persistence_verified = False
                             self._sessions[charger_id] = session_before_adjust
-                            await self._protective_stop(charger, context)
-                            return result("execution_unknown", "SESSION_CHECKPOINT_NOT_PERSISTED;PROTECTIVE_STOP_SENT", service_sent=True)
+                            protective = await self._protective_stop(charger, context)
+                            return result("execution_unknown", "SESSION_CHECKPOINT_NOT_PERSISTED" +
+                                          (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=protective)
                         unsafe, limit, issue = self._active_safety(charger, datetime.now(timezone.utc))
                         if unsafe or limit or charger_id in self._stop_requested:
-                            await self._protective_stop(charger, context)
-                            return result("execution_unknown", issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE", service_sent=True)
+                            protective = await self._protective_stop(charger, context)
+                            return result("execution_unknown", (issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE") +
+                                          (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=protective)
                         return result("confirmed", "MANUAL_SESSION_ADJUSTED", observed_at=datetime.now(timezone.utc))
                     except asyncio.CancelledError:
-                        await self._protective_stop(charger, context)
-                        result("execution_unknown", "CURRENT_COMMAND_CANCELLED", service_sent=True)
+                        protective = await self._protective_stop(charger, context)
+                        result("execution_unknown", "CURRENT_COMMAND_CANCELLED", service_sent=protective)
                         raise
                     finally:
                         self._current_pending.discard(charger_id)
@@ -3392,9 +3395,10 @@ class NativeSwitchExecutor:
                         issue = ("STOP_REQUESTED_DURING_CURRENT_CHANGE"
                                  if charger_id in self._stop_requested else
                                  "CONTROL_STATE_UNVERIFIED" if not self._persistence_verified else
+                                 "CONFIGURATION_CHANGED_DURING_START" if resident_adjust and not plan_authority_unchanged(adjust_configuration, self.runtime.configuration) else
                                  self._session_stop_reason(charger, now) or
                                  (self._session_stop_reason(charger, now, candidate=adjusted_session) if resident_adjust else None) or current_problem
-                                 or self._physical_budget(charger, now, kw, current_a,
+                                 or self._physical_budget(self.effective_charger(charger), now, kw, current_a,
                                                           plan_slot=effective_slot,
                                                           reserve_minima=active_regulation))
                         if issue:

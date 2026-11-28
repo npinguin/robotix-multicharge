@@ -34,7 +34,7 @@ class _SafeStopButton(ButtonEntity):
     def __init__(self, charger, runtime):
         self._charger_id = charger["id"]
         self.runtime = runtime
-        self._attr_name = "Stop charging"
+        self._attr_name = "Protective stop"
         self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:stop"
         self._attr_device_info = {
             "identifiers": {(DOMAIN, f"charger/{charger['id']}")},
