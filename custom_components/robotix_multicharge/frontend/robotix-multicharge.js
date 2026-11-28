@@ -1,4 +1,4 @@
-/* Robotix MultiCharge native Home Assistant card: one backend, five honest views. */
+/* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
 const MC_FRONTEND_VERSION="0.1.30";
@@ -90,7 +90,16 @@ function mcReason(value){
 }
 for(const [locale,label] of Object.entries({nl:"Integratie herstart",fr:"Redémarrage de l’intégration",da:"Integrationen genstarter",nb:"Integrasjonen starter på nytt",sv:"Integrationen startas om",de:"Integration wird neu gestartet",es:"Reinicio de la integración"}))MC_TEXT[locale]["Integration restarting"]=label;
 for(const [locale,label] of Object.entries({nl:"Wacht op voertuig",fr:"En attente du véhicule",da:"Venter på køretøj",nb:"Venter på kjøretøy",sv:"Väntar på fordon",de:"Wartet auf Fahrzeug",es:"Esperando al vehículo"}))MC_TEXT[locale]["Waiting for vehicle"]=label;
-const MC_TABS = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Settings"];
+const MC_TABS = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Finance & Consumption", "Settings"];
+for(const [locale,labels] of Object.entries({
+  nl:["Kosten & verbruik","Naar kosten en verbruik","Totaal"],
+  fr:["Coûts et consommation","Voir les coûts et la consommation","Total"],
+  da:["Omkostninger og forbrug","Se omkostninger og forbrug","Total"],
+  nb:["Kostnader og forbruk","Se kostnader og forbruk","Totalt"],
+  sv:["Kostnader och förbrukning","Visa kostnader och förbrukning","Totalt"],
+  de:["Kosten & Verbrauch","Kosten und Verbrauch anzeigen","Gesamt"],
+  es:["Costes y consumo","Ver costes y consumo","Total"]
+}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Finance & Consumption","View finance","Total"].map((key,i)=>[key,labels[i]])));
 const MC_SETTINGS = ["Charging site", "Sources & bindings", "Charging strategy", "Safety & limits", "Integrations"];
 // Pause is a persistent Charger admission hold, not a second strategy.
 for (const [locale, terms] of Object.entries({
@@ -338,7 +347,7 @@ function mcEl(tag, css, text) {
 }
 const MC_ICONS={
   "Overview":"view-dashboard-outline","Charging Plan":"calendar-clock","Charging plan":"calendar-clock",
-  "Chargeable Assets":"car-electric-outline","Chargers":"ev-station","Settings":"cog-outline",
+  "Chargeable Assets":"car-electric-outline","Chargers":"ev-station","Finance & Consumption":"chart-bar","View finance":"chart-bar","Settings":"cog-outline",
   "Refresh":"refresh","Automatic":"auto-fix","Solar":"solar-power","Economy":"cash","Ready By":"clock-check-outline",
   "Force Charge":"lightning-bolt","Off":"power","Save":"content-save-outline","Cancel":"close",
   "Edit YAML":"code-json","Close YAML editor":"close","Edit":"pencil-outline",
@@ -1288,7 +1297,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._noEntry=false;
     this._open="";
     this._folds={}; // disclosure-only UI state; never configuration or charging truth
-    this._financeViews={}; // per-owner resident period/group selection and bounded read-only evidence
+    this._financeView={period:"today",group:"total",owner:""}; // one read-only analytical workspace
     this._settingsOpen="";
     this._data=null;
     this._error="";
@@ -2441,6 +2450,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(this._tab==="Charging Plan")this.plan(shell);
       if(this._tab==="Chargeable Assets")this.assets(shell);
       if(this._tab==="Chargers")this.chargers(shell);
+      if(this._tab==="Finance & Consumption")this.finance(shell);
       if(this._tab==="Settings")this.settings(shell);
 
     }
@@ -3895,11 +3905,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
   }
   financeDrilldown(container,kind,id,periods){
-    const key=kind+":"+id;
-    const view=this._financeViews[key]||(this._financeViews[key]={period:"today",group:"asset",owner:""});
+    const view=this._financeView;
     const rangeButtons=mcEl("div","chips");
     for(const [period,label] of [["today","Today"],["month","This month"],["year","This year"]]){
-      const button=mcButton(label,()=>{view.period=period;view.owner="";view.unattributed=false;view.day="";view.history=null;view.generation=(view.generation||0)+1;view.loading=false;this.render();});
+      const button=mcButton(label,()=>{view.period=period;view.day="";view.history=null;view.generation=(view.generation||0)+1;view.loading=false;this.render();});
       if(view.period===period)button.className="active";button.setAttribute("aria-pressed",String(view.period===period));rangeButtons.append(button);
     }
     container.append(rangeButtons);
@@ -3909,11 +3918,12 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.financePeriodRow(container,kind==="controller"?"Site total":periodLabel,total);
     if(kind==="controller"){
       const groupButtons=mcEl("div","chips");
-      for(const [value,label] of [["asset","By vehicle"],["charger","By charger"]]){
+      for(const [value,label] of [["total","Total"],["asset","By vehicle"],["charger","By charger"]]){
         const button=mcButton(label,()=>{view.group=value;view.owner="";view.unattributed=false;this.render();});
         if(view.group===value)button.className="active";button.setAttribute("aria-pressed",String(view.group===value));groupButtons.append(button);
       }
       container.append(groupButtons);
+      if(view.group!=="total"){
       const owners=this._data.period_costs?.[view.group]||{};
       const configured=this._data.configuration?.[view.group==="asset"?"assets":"chargers"]||[];
       for(const [uid,rows] of Object.entries(owners)){
@@ -3930,23 +3940,42 @@ class RobotixMultiChargeCard extends HTMLElement {
         line.append(heading,mcEl("span","",Number.isFinite(remaining.energy_kwh)?remaining.energy_kwh.toFixed(3)+" kWh":"—"),mcEl("strong","",this.financeAmount(remaining)));
         container.append(line);
       }
-      if(view.owner||view.unattributed)container.append(mcEl("p","small",mcTr("Selected group")+" · "+(view.unattributed?mcTr("Vehicle unknown"):configured.find(x=>x.id===view.owner)?.name||view.owner)));
+      if(view.owner||view.unattributed){
+        const label=view.unattributed?mcTr("Vehicle unknown"):configured.find(x=>x.id===view.owner)?.name||view.owner;
+        container.append(mcEl("p","small",mcTr("Selected group")+" · "+label));
+        if(view.owner&&owners[view.owner]?.[view.period])this.financePeriodRow(container,label,owners[view.owner][view.period]);
+      }
+      }
     }
     this.financeSessions(container,view,kind,id,view.period);
+  }
+  openFinance(kind,id){
+    const view=this._financeView;
+    view.period="today";view.group=kind==="controller"?"total":kind;
+    view.owner=kind==="controller"?"":id;view.unattributed=false;
+    view.day="";view.history=null;view.error="";view.loading=false;
+    view.generation=(view.generation||0)+1;
+    this._tab="Finance & Consumption";this.render();
+    if(this._queryScope){if(this._loading)this._refreshPending=true;else{this._last=0;void this.load();}}
+  }
+  finance(container){
+    this.title(container,"Finance & Consumption");
+    const panel=mcEl("section","card financial-details");
+    const periods=this._data.period_costs?.controller?.site||{};
+    if(Object.keys(periods).length)this.financeDrilldown(panel,"controller","site",periods);
+    else panel.append(mcEl("p","muted small",mcTr("No data")));
+    container.append(panel);
   }
   financialSummary(container,kind,id,detailsTarget=container){
     const periods=this._data.period_costs?.[kind]?.[id]||{};
     const sessions=this._data.session_costs?.[kind]?.[id]||{};
-    const planned=this._data.planned_costs?.[kind]?.[id];
-    const details=mcEl("div","financial-details");
-    if(Object.keys(periods).length)this.financeDrilldown(details,kind,id,periods);
-    for(const [phase,label] of [["active","Active session cost"],["last","Last session cost"]]){
+    const details=mcEl("div","financial-summary");
+    for(const [phase,label] of [["active","Active session cost"]]){
       const session=sessions[phase];
       if(!session)continue;
       mcPair(details,mcTr(label),this.formatCost(session));
       if(session.quality==="partial_observation")details.append(mcEl("p","muted small",mcTr("Incomplete start/end or source coverage · observed portion only")));
     }
-    if(planned&&planned.quality!=="no_planned_energy")this.planCostLine(details,planned,"Planned charging cost");
     // Today uses independent energy coverage and monetary coverage. Never
     // substitute priced energy for total observed charging energy.
     const row=periods.today;
@@ -3968,8 +3997,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       headline.append(cell);
     }
     container.append(headline);
-    if(!details.children.length)details.append(mcEl("p","muted small","Unknown"));
-    this.disclosure(detailsTarget,kind+":"+id+":finance","Cost details",details);
+    if(details.children.length)detailsTarget.append(details);
+    const link=mcButton("View finance",()=>this.openFinance(kind,id));
+    link.setAttribute("data-finance-owner",kind+":"+id);container.append(link);
   }
   planCostLine(container,row,label){
     mcPair(container,mcTr(label),this.formatCost(row));

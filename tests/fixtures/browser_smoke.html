@@ -189,30 +189,26 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   let navigationReset=true,financeCompact=true,visibleSafety=true;
   if(view==="overview"&&count){
     const root=card.shadowRoot;
-    const finance=[...root.querySelectorAll('details[data-disclosure$=":finance"]')];
-    financeCompact=finance.length===count+1&&finance.every(el=>!el.open&&
-      el.querySelector("summary")?.textContent.includes("Cost details")&&
-      el.parentElement.querySelector(".financial-headline")?.textContent.includes("Charging cost today")&&
-      [...el.parentElement.querySelectorAll(".financial-headline .metric")].every(m=>m.getBoundingClientRect().height>0)&&
-      el.parentElement.querySelector(".financial-headline")?.textContent.includes("Energy today")&&
-      el.querySelector(".financial-details")?.getBoundingClientRect().height===0);
-    const first=finance[0];
-    first.querySelector("summary").click();
-    financeCompact=financeCompact&&first.open&&
-      first.querySelector(".financial-details").textContent.includes("This year")&&
-      first.querySelector(".financial-details").getBoundingClientRect().height>0;
-    // Real resident drilldown: period and group selection, then one bounded
-    // date read. Retired identity and qualified weighted rate remain visible.
-    await new Promise(resolve=>setTimeout(resolve,20));
-    const siteFinance=()=>root.querySelector('details[data-disclosure="controller:site:finance"]');
+    const finance=[...root.querySelectorAll('button[data-finance-owner]')];
+    financeCompact=finance.length===count+1&&
+      !root.querySelector(".financial-details")&&
+      [...root.querySelectorAll(".financial-headline .metric")].every(m=>m.getBoundingClientRect().height>0);
+    const ownerLink=finance.find(el=>el.getAttribute("data-finance-owner")==="asset:"+assets[0].id);
+    ownerLink.click();
+    financeCompact=financeCompact&&card._tab==="Finance & Consumption"&&card._financeView.owner===assets[0].id&&card._financeView.group==="asset";
+    const tabButton=name=>[...root.querySelectorAll(".tabs button")].find(b=>b.textContent===name);
+    tabButton("Overview").click();
+    root.querySelector('button[data-finance-owner="controller:site"]').click();
+    const siteFinance=()=>root.querySelector(".financial-details");
     const financeButton=name=>[...siteFinance().querySelectorAll("button")].find(b=>b.textContent===name);
+    financeCompact=financeCompact&&card._financeView.group==="total"&&!!financeButton("This year");
     financeButton("By charger").click();
     financeButton("This month").click();
     financeButton("Show sessions").click();
     await new Promise(resolve=>setTimeout(resolve,60));
     const session=siteFinance().querySelector('details[data-disclosure^="finance:session:"]');
-    financeCompact=financeCompact&&!!session&&session.textContent.includes("retired_guest")&&session.textContent.includes("0.3000 EUR/kWh")&&session.textContent.includes("Partial coverage")&&requests.some(r=>r.history_date==="2026-11-23")&&siteFinance().open;
-    siteFinance().querySelector("summary").click();
+    financeCompact=financeCompact&&!!session&&session.textContent.includes("retired_guest")&&session.textContent.includes("0.3000 EUR/kWh")&&session.textContent.includes("Partial coverage")&&requests.some(r=>r.history_date==="2026-11-23")&&requests.every(r=>r.type==="robotix_multicharge/get_plan")&&services.length===0;
+    tabButton("Overview").click();
     const action=[...root.querySelectorAll(".object-grid button")].find(b=>b.textContent==="Charging plan");
     action.click();
     await new Promise(resolve=>setTimeout(resolve,80));

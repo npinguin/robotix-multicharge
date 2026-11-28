@@ -1481,12 +1481,13 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(residentPanelCalls[0]?.type,"robotix_multicharge/get_plan");
   assert.equal(residentPanel._card._data,fixture);
-  for(const view of ["Overview","Charging Plan","Chargeable Assets","Chargers","Settings"]){
+  for(const view of ["Overview","Charging Plan","Chargeable Assets","Chargers","Finance & Consumption","Settings"]){
     residentPanel._card._tab=view;
     residentPanel._card.render();
     assert.ok(content(residentPanel._card.shadowRoot).length>0,
       "resident sidebar renders "+view);
   }
+  assert.equal(residentPanelCalls.filter(r=>r.type!=="robotix_multicharge/get_plan").length,0,"Finance navigation never writes");
   assert.ok(commands.length>0);
   assert.equal(commands[0].type,"robotix_multicharge/get_plan");
   // A newly installed Controller with no Chargers must not show an empty

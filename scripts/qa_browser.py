@@ -85,10 +85,12 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         raise AssertionError(f"{label}: {row['fatal']}")
     if not row.get("render"):
         raise AssertionError(f"{label}: bundled custom card did not render")
-    if row["tabs"] != [
-        "Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Settings"
-    ]:
-        raise AssertionError(f"{label}: five-tab UX drift: {row['tabs']}")
+    expected_tabs = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers"]
+    if not (metrics_tag and base_url.endswith("/ux-prior")):
+        expected_tabs.append("Finance & Consumption")
+    expected_tabs.append("Settings")
+    if row["tabs"] != expected_tabs:
+        raise AssertionError(f"{label}: tab UX drift: {row['tabs']}")
     if row["documentWidth"] > row["viewport"] + 3:
         raise AssertionError(f"{label}: horizontal page overflow: {row}")
     if row["viewport"] != size:
