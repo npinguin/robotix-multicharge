@@ -299,6 +299,7 @@ for(const [locale,terms] of Object.entries({
     "Allowed charging times":"Tillåtna laddtider"}
 }))Object.assign(MC_TEXT[locale],terms);
 for(const [locale,entries] of Object.entries({"nl":{"Automatic enabled":"Automatisch actief","Automatic paused":"Automatisch gepauzeerd","Not charging":"Laadt niet","Save or cancel your changes first":"Sla eerst je wijzigingen op of annuleer ze"},"fr":{"Automatic enabled":"Automatique activé","Automatic paused":"Automatique en pause","Not charging":"Ne charge pas","Save or cancel your changes first":"Enregistrez ou annulez d’abord vos modifications"},"de":{"Automatic enabled":"Automatik aktiv","Automatic paused":"Automatik pausiert","Not charging":"Lädt nicht","Save or cancel your changes first":"Änderungen zuerst speichern oder verwerfen"},"es":{"Automatic enabled":"Automático activado","Automatic paused":"Automático en pausa","Not charging":"Sin carga","Save or cancel your changes first":"Guarde o cancele primero los cambios"},"da":{"Automatic enabled":"Automatisk aktiveret","Automatic paused":"Automatisk sat på pause","Not charging":"Lader ikke","Save or cancel your changes first":"Gem eller annuller først ændringerne"},"nb":{"Automatic enabled":"Automatisk aktivert","Automatic paused":"Automatisk pauset","Not charging":"Lader ikke","Save or cancel your changes first":"Lagre eller avbryt endringene først"},"sv":{"Automatic enabled":"Automatik aktiverad","Automatic paused":"Automatik pausad","Not charging":"Laddar inte","Save or cancel your changes first":"Spara eller avbryt ändringarna först"}}))Object.assign(MC_TEXT[locale],entries);
+for(const [locale,label] of Object.entries({"nl":"Actueel laadpaalvermogen","fr":"Puissance réelle de la borne","de":"Aktuelle Ladepunktleistung","es":"Potencia real del cargador","da":"Faktisk ladereffekt","nb":"Faktisk ladereffekt","sv":"Aktuell laddareffekt"}))MC_TEXT[locale]["Actual charger power"]=label;
 const MC_MODES = ["Automatic", "Solar", "Economy", "Ready By", "Force Charge", "Off"];
 const MC_STYLE = [
   ":host{display:block;color:var(--primary-text-color,#20252b);font:inherit}",
@@ -3025,7 +3026,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const fold=(title,fields,key)=>{
       const fieldsNode=mcEl("div","owner-fields");
       fields.forEach(field=>renderField(fieldsNode,field));
-      if(this._folds[key]===undefined&&(this._detailLevel==="Expert"||groups[0]?.[0]===title||this._detailLevel==="Advanced"&&groups[1]?.[0]===title))this._folds[key]=true;
+      if(this._folds[key]===undefined&&(this._detailLevel==="Expert"||groups[0]?.[0]===title||this._detailLevel==="Advanced"&&!/sources|hardware/i.test(title)))this._folds[key]=true;
       const section=this.disclosure(wrapper,key,title,fieldsNode);
       section.setAttribute("data-owner-group",key);
     };
@@ -3068,7 +3069,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const bind=node=>{if(["INPUT","SELECT","TEXTAREA"].includes(node.tagName)){node.addEventListener("input",changed);node.addEventListener("change",changed);}for(const child of node.children||[])bind(child);};
       bind(wrapper);actions.append(submit,cancel);wrapper.append(notice,actions);
     }
-    wrapper.append(mcEl("p","muted small",
+    if(this._detailLevel==="Expert")wrapper.append(mcEl("p","muted small",
       mcTr("Read from Home Assistant configuration")+" · "+
       Object.keys(record).length+" "+mcTr("configured fields")+" · "+
       mcTr("Missing values are not assumed")));
@@ -3132,7 +3133,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     const row=mcEl("div","row charger-power");
     const value=mcEl("strong","value");
     const attribution=mcEl("span","muted small");
-    row.append(mcIconLabel(mcEl("span","muted small","Actual power"),"Actual power",mcIconFor("Actual power")),value,attribution);
+    const powerLabel=assetId===null?"Actual power":"Actual charger power";
+    row.append(mcIconLabel(mcEl("span","muted small",powerLabel),powerLabel,mcIconFor("Actual power")),value,attribution);
     card.append(row);
     this.liveUpdate(()=>{
       const current=this.liveCharger(charger,assetId);
@@ -4187,7 +4189,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const headline=mcEl("div","financial-headline");
     for(const [label,value,qualification] of [
       ["Energy today",observed?row.observed_energy_kwh.toFixed(2)+" kWh":"—",energyPartial?"Partial coverage":observed?"":"Unknown"],
-      ["Charging cost today",amount,moneyPartial?"Partial coverage":estimate?"Reference estimate":moneyKnown?"":"Unknown"]
+      ["Charging cost today",amount,moneyPartial?(mcTr("Partial coverage")+(estimate?" · "+mcTr("Reference estimate"):"")):estimate?"Reference estimate":moneyKnown?"":"Unknown"]
     ]){
       const cell=mcMetric(label,value,qualification,"",()=>this.openFinance(kind,id));
       cell.setAttribute("data-finance-owner",kind+":"+id);headline.append(cell);
