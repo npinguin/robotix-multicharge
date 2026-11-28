@@ -17,7 +17,8 @@ from time import monotonic, perf_counter
 
 from .source_evidence import Evidence, binding, connection, intervals, number, soc_with_health, session_status
 from .configuration import (plan_authority_unchanged, charger_activation_reason,
-                            charger_is_active, charger_operating_grid)
+                            charger_is_active, charger_operating_grid,
+                            is_plan_presentation_only_change, is_in_place_runtime_preference_change)
 from .const import (DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, MIN_AC_CURRENT_A,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
                     DEFAULT_OPPORTUNISTIC_KIND)
@@ -43,6 +44,139 @@ def start_power_limit(charger):
     """Read back a positive fraction of qualified nominal charger power."""
     return max(stop_power_limit(charger) * 2,
                min(START_POWER_KW, float(charger["rated_power_kw"]) * 0.25))
+
+
+def _assert_safe_expert_import(runtime, updated, *, source_changed=False):
+    """Refuse structural import while any affected writer cannot prove idle.
+
+    Inspect BOTH the currently installed writer and proposed owner/wiring.
+    A new MultiCharge owner cannot take control of an externally active EVSE.
+    No import may consume unresolved stored commands as if they were idle.
+    """
+    current = runtime.configuration
+    if not source_changed and updated == current:
+        return
+    if getattr(runtime, "_control_restore_failed", False):
+        raise ValueError("CONTROL_STATE_UNVERIFIED: recover the original control Store and reload")
+    if not source_changed and is_plan_presentation_only_change(current, updated):
+        return
+    before = {item["id"]: item for item in current["chargers"]}
+    after = {item["id"]: item for item in updated["chargers"]}
+    # The reconciliation gate protects physical writers, not harmless edits
+    # to a monitoring-only site. No Charger is commissioned by editing a
+    # name, price source or uncommissioned external Charger mapping.
+    physical_writer = any(
+        charger_is_active(row)
+        for row in [*before.values(), *after.values()]
+    )
+    if not physical_writer:
+        return
+    executor = runtime.executor
+    if (not executor._persistence_verified or executor._inflight
+            or executor._start_pending or executor._quarantine):
+        raise ValueError("EXPERT_IMPORT_REQUIRES_RECONCILED_CONTROL_STATE")
+    now = datetime.now(timezone.utc)
+    for uid in before.keys() | after.keys():
+        old = before.get(uid)
+        proposed = after.get(uid)
+        checked = [
+            row for row in (old, proposed)
+            if row and charger_is_active(row)
+        ]
+        if not checked:
+            continue
+        if uid in executor._sessions:
+            raise ValueError(f"EXPERT_IMPORT_REQUIRES_VERIFIED_IDLE_CHARGERS: {uid} has an open MultiCharge session")
+        for charger in checked:
+            switch = executor._switch(
+                runtime.hass, charger.get("control_entity")
+            )
+            power = number(
+                runtime.hass, charger.get("power_entity"), "power", now
+            )
+            if (switch is None or switch.state != "off"
+                    or (charger.get("power_entity") and (power.quality != "ok"
+                        or power.value > stop_power_limit(charger)))):
+                raise ValueError(f"EXPERT_IMPORT_REQUIRES_VERIFIED_IDLE_CHARGERS: {charger['name']} ({uid}) must be idle for structural reload")
+
+
+def _assert_safe_yaml_ui_commit(runtime, updated):
+    """Recheck source and safety immediately before native Options Save."""
+    before = runtime.configuration
+    if before == updated:
+        return
+    if getattr(runtime, "_control_restore_failed", False):
+        raise ValueError("CONTROL_STATE_UNVERIFIED: recover the original control Store and reload")
+    # Existing preferences apply in place: no unload, no authority transfer.
+    # Runtime execution/supervision enforces the updated goals and limits.
+    in_place = (is_plan_presentation_only_change(before, updated)
+                or is_in_place_runtime_preference_change(before, updated))
+    if not in_place:
+        # Structural changes still reload the HA platforms. Protect all
+        # managed writers affected by that actual reload, not external EVSEs.
+        _assert_safe_expert_import(runtime, updated)
+    existing = {row["id"]: row for row in before["chargers"]}
+    revised = {row["id"]: row for row in updated["chargers"]}
+    old_assets = {a["id"]: a for a in before["assets"]}
+    new_assets = {a["id"]: a for a in updated["assets"]}
+    session_fields = ("requested_kwh", "requested_duration_minutes",
+                      "requested_budget_amount", "requested_budget_currency",
+                      "ready_by", "ready_by_repeat", "ready_by_weekdays",
+                      "capacity_kwh", "charge_efficiency")
+    for uid, old in existing.items():
+        new = revised.get(uid)
+        if uid in runtime.executor._interrupted_sessions:
+            # Presentation-only edits do not alter the source or intent
+            # used for recovery and must not force a manual reconciliation.
+            def recovery_fields(row):
+                return {k: v for k, v in (row or {}).items()
+                        if k not in ("name", "plan_color")}
+            if (recovery_fields(new) != recovery_fields(old)
+                    or recovery_fields(old_assets.get(old.get("asset")))
+                    != recovery_fields(new_assets.get(old.get("asset")))):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) reconcile interrupted session first")
+        if uid in runtime.executor._sessions or uid in runtime.executor._start_pending:
+            old_asset = old_assets.get(old.get("asset"), {})
+            new_asset = new_assets.get(old.get("asset"), {})
+            session = runtime.executor._sessions.get(uid, {})
+            target_changed = old_asset.get("target_soc") != new_asset.get("target_soc")
+            direct_soc_edit = (session.get("soc_target") is not None
+                               and new_asset.get("target_soc") is not None)
+            if (any(old_asset.get(k) != new_asset.get(k) for k in session_fields)
+                    or (target_changed and not direct_soc_edit)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) stop before replacing the active finite intent")
+        if new is not None and old.get("control_owner") != new.get("control_owner"):
+            executor = runtime.executor
+            if (not executor._persistence_verified or uid in executor._sessions
+                    or uid in executor._start_pending or uid in executor._quarantine
+                    or f"charger:{uid}" in executor._inflight
+                    or (old.get("asset") is not None and old["asset"] in executor._inflight)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) reconcile its own session first")
+            switch = executor._switch(runtime.hass, old.get("control_entity"))
+            measured = number(runtime.hass, old.get("power_entity"), "power",
+                              datetime.now(timezone.utc))
+            if (switch is not None and switch.state == "on") or (
+                    measured.quality == "ok" and measured.value > stop_power_limit(old)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) stop before changing activation")
+        # Selection/attribution is independent of names and user preferences.
+        if new is None or (old.get("asset") == new.get("asset")
+                           and old.get("dedicated_asset_id") == new.get("dedicated_asset_id")):
+            continue
+        executor = runtime.executor
+        if uid in executor._sessions or uid in executor._start_pending:
+            raise ValueError(f"charger_busy: {old['name']} ({uid}) has an open session")
+        power = number(runtime.hass, old.get("power_entity"), "power",
+                       datetime.now(timezone.utc))
+        switch = executor._switch(runtime.hass, old.get("control_entity"))
+        owned = (charger_is_active(old))
+        # An assignment affects actual energy attribution, not hardware
+        # certification. Keep the existing verified-idle rebind contract.
+        if ((old.get("power_entity") and power.quality != "ok")
+                or (power.quality == "ok" and power.value > stop_power_limit(old))
+                or (switch is not None and switch.state != "off")
+                or (owned and switch is None)
+                or (switch is None and power.quality != "ok")):
+            raise ValueError(f"charger_busy: {old['name']} ({uid}) assignment needs idle evidence")
 
 
 class NativeSwitchExecutor:
