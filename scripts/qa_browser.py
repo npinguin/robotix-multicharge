@@ -39,6 +39,8 @@ CASES = [
     (1600, 10, "admin", "charger", False),
     (1600, 4, "admin", "overview", False),
     (1600, 1, "resident", "charger", True),
+    (390, 1, "admin", "locale", False),
+    (1024, 1, "resident", "locale", True),
     (390, 4, "admin", "finance", False),
     (1024, 4, "resident", "finance", True),
     (390, 4, "admin", "depth", False),
@@ -103,6 +105,11 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: measured chart hosts did not render: {row}")
         print(f"BROWSER EXACT ARTIFACT METRICS {metrics_tag}: {row}")
         return row
+    if view == "locale":
+        if row.get("localeProof") != ["en", "nl", "fr", "da", "nb", "sv", "de", "es"] or not row.get("noWrites"):
+            raise AssertionError(f"{label}: six-view multilingual journey failed: {row}")
+        print(f"BROWSER PASS {label}: six tabs and read-only navigation in eight locales")
+        return
     if view == "finance":
         if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained")):
             raise AssertionError(f"{label}: finance journey or layout failed: {row}")
