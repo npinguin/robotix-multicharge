@@ -14,6 +14,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
+    started = runtime.platform_setup_started("button")
     # Every logical Charger owns its native actions at registration.
     # Unsupported/uncommissioned actions are unavailable, never missing,
     # and the physical executor remains the only possible command writer.
@@ -25,6 +26,7 @@ async def async_setup_entry(
         for charger in runtime.configuration["chargers"]
         for action in (_SafeStopButton, _PauseButton, _ResumeButton)
     ])
+    runtime._record_performance("setup_button_submit", started)
 
 
 class _SafeStopButton(ButtonEntity):

@@ -39,6 +39,8 @@ CASES = [
     (1600, 10, "admin", "charger", False),
     (1600, 4, "admin", "overview", False),
     (1600, 1, "resident", "charger", True),
+    (390, 1, "admin", "locale", False),
+    (1024, 1, "resident", "locale", True),
     (390, 4, "admin", "finance", False),
     (1024, 4, "resident", "finance", True),
     (390, 4, "admin", "depth", False),
@@ -84,11 +86,12 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
                              + proc.stderr[-600:] + proc.stdout[-400:])
     row = json.loads(unescape(match.group(1)))
     if row.get("fatal"):
-        raise AssertionError(f"{label}: {row['fatal']}")
+        raise AssertionError(f"{label}: {row['fatal']}\n{row.get('stack') or ''}")
     if not row.get("render"):
         raise AssertionError(f"{label}: bundled custom card did not render")
     expected_tabs = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers"]
-    if not (metrics_tag and base_url.endswith("/ux-prior")):
+    if not (metrics_tag and base_url.endswith("/ux-prior")
+            and tuple(map(int, metrics_tag.lstrip("v").split("."))) < (0, 1, 30)):
         expected_tabs.append("Finance & Consumption")
     expected_tabs.append("Settings")
     if row["tabs"] != expected_tabs:
@@ -102,6 +105,11 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: measured chart hosts did not render: {row}")
         print(f"BROWSER EXACT ARTIFACT METRICS {metrics_tag}: {row}")
         return row
+    if view == "locale":
+        if row.get("localeProof") != ["en", "nl", "fr", "da", "nb", "sv", "de", "es"] or not row.get("noWrites"):
+            raise AssertionError(f"{label}: six-view multilingual journey failed: {row}")
+        print(f"BROWSER PASS {label}: six tabs and read-only navigation in eight locales")
+        return
     if view == "finance":
         if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained")):
             raise AssertionError(f"{label}: finance journey or layout failed: {row}")
@@ -126,7 +134,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         print(f"BROWSER PASS {label}: reviewed native setup, observed session, busy refusal and retry")
         return
     if view == "manual":
-        required = ("direct", "adjusted", "opensWithoutWrite", "bounded", "active", "sameControl", "stopped", "automatic", "denied", "cancelled")
+        required = ("direct", "adjusted", "opensWithoutWrite", "bounded", "active", "sameControl", "stopped", "automatic", "denied", "cancelled", "liveDraft")
         if not all(row.get(key) is True for key in required):
             raise AssertionError(f"{label}: manual resident journey failed: {row}")
         if upgrade_tag and row.get("upgradeVersion") is not True:
@@ -268,20 +276,25 @@ def main():
     thread.start()
     try:
         base = f"http://127.0.0.1:{server.server_port}"
-        for case in CASES:
-            run_case(chrome, base, *case)
-        # Same real bundled JS/Shadow DOM as production, three viewports.
-        # These flows prove slow users can type through sensor refreshes.
-        for width in (390, 1024, 1600):
-            run_case(chrome, base, width, 1, "admin", "edit", False)
-        for width in (390, 1024, 1600):
-            run_case(chrome, base, width, 4, "admin", "yaml", False)
-        for width in (390, 1024, 1600):
-            run_case(chrome, base, width, 2, "admin", "goal", False)
-        for width in (390, 1024, 1600):
-            run_case(chrome, base, width, 1, "admin", "setup", False)
-        for width in (390, 1024, 1600):
-            run_case(chrome, base, width, 2, "admin", "manual", False)
+        # Report all independent regressions, not just the first failure.
+        # Keep the overall qualification fail-closed.
+        cases = CASES + [
+            (width, count, "admin", view, False)
+            for view, count in (("edit", 1), ("yaml", 4), ("goal", 2),
+                                ("setup", 1), ("manual", 2))
+            for width in (390, 1024, 1600)
+        ]
+        failures = []
+        for case in cases:
+            try:
+                run_case(chrome, base, *case)
+            except (AssertionError, subprocess.TimeoutExpired) as exc:
+                failures.append(f"{case}: {exc}")
+                print(f"BROWSER FAIL {failures[-1]}", flush=True)
+        if failures:
+            raise AssertionError(
+                f"{len(cases) - len(failures)}/{len(cases)} browser cases PASS; "
+                f"{len(failures)} FAIL:\n" + "\n".join(failures))
     finally:
         server.shutdown()
         server.server_close()

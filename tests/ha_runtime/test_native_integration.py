@@ -86,6 +86,7 @@ def test_expert_reimport_rejects_live_writer_before_entry_mutation():
     }
     executor = SimpleNamespace(
         _sessions={}, _start_pending=set(), _quarantine=set(),
+        _current_pending=set(), _stop_pending=set(), _interrupted_sessions={},
         _inflight={}, _persistence_verified=True,
         _switch=lambda h, key: h.states.get(key),
     )
@@ -320,12 +321,28 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert receipt["actual_energy_kwh"] is None
     # Actual installed HA websocket dispatch uses the same native writer.
     client = await hass_ws_client(hass)
-    await client.send_json({"id": 101, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_start", "duration_minutes": 10})
+    await client.send_json({"id": 100, "type": "robotix_multicharge/get_plan",
+                            "day": "today", "include_history": False})
+    projection = await client.receive_json()
+    assert projection["success"], projection
+    epoch = projection["result"]["command_request_epoch"]
+    command = {"type": "robotix_multicharge/command", "charger_id": "plug",
+               "action": "manual_start", "duration_minutes": 10,
+               "request_id": f"mc1:{epoch}:native-start"}
+    await client.send_json({"id": 101, **command})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
+    await client.send_json({"id": 102, **command})
+    duplicate = await client.receive_json()
+    assert duplicate["success"] and duplicate["result"] == reply["result"]
+    assert issued == ["turn_on", "turn_off", "turn_on"]
+    await client.send_json({"id": 103, **command, "duration_minutes": 11})
+    conflict = await client.receive_json()
+    assert not conflict["success"] and "different command" in conflict["error"]["message"]
+    assert issued == ["turn_on", "turn_off", "turn_on"]
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Manual"
     original_session = runtime.executor.session_snapshot()["plug"]
-    await client.send_json({"id": 102, "type": "robotix_multicharge/command", "charger_id": "plug",
+    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug",
                             "action": "manual_adjust", "session_started_at": original_session["started_at"],
                             "duration_minutes": 20})
     reply = await client.receive_json()
@@ -334,11 +351,11 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert amended["started_at"] == original_session["started_at"]
     assert amended["requested_duration_minutes"] == 20
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 103, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
+    await client.send_json({"id": 105, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Stopped"
-    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
+    await client.send_json({"id": 106, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Automatic"
@@ -349,7 +366,25 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert runtime.charger_states()["plug"]["activation"] == "inactive"
     assert runtime.configuration["chargers"][0]["control_entity"] == "switch.suitable_plug"
+    # An idle owner rebind deliberately updates the existing runtime in place.
+    # Its retry identity must still deduplicate, without any fresh actuation.
+    assert runtime.executor.request_epoch == epoch
+    await client.send_json({"id": 107, **command})
+    rebound = await client.receive_json()
+    assert rebound["success"] and rebound["result"] == duplicate["result"]
     assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
+    previous = runtime
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    assert runtime is not previous and not previous.active
+    assert runtime.executor.request_epoch != epoch
+    assert runtime.configuration["chargers"][0]["control_owner"] == "external"
+    await client.send_json({"id": 108, **command})
+    expired = await client.receive_json()
+    assert not expired["success"] and "REQUEST_EPOCH_EXPIRED" in expired["error"]["message"]
+    assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
+    await client.close()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -480,6 +515,14 @@ async def test_native_concurrent_exact_recorder_reads_share_only_running_query(
     await runtime.read_history(cfg, start, end + timedelta(seconds=1),
                                as_of=end + timedelta(seconds=1))
     assert len(calls) == 3
+    # Older exact ranges may reuse bounded raw history, not recent evidence.
+    historical_end = end - timedelta(minutes=5)
+    historical_start = historical_end - timedelta(minutes=30)
+    historical = await runtime.read_history(cfg, historical_start, historical_end, as_of=end)
+    assert len(calls) == 4
+    assert await runtime.read_history(cfg, historical_start, historical_end, as_of=end) == historical
+    assert len(calls) == 4
+    assert runtime.performance_snapshot()["recorder_completed_cache_hit"]["count"] == 1
     runtime.stop()
 
 
@@ -2264,14 +2307,23 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
         assert runtime.executor.snapshot() == {}
     assert max(samples) <= 2000, (count, samples)
     metrics = runtime.performance_snapshot()
+    for platform in ("sensor", "button", "select", "number", "datetime", "text", "binary_sensor"):
+        for stage in ("dispatch", "submit"):
+            measurement = metrics[f"setup_{platform}_{stage}"]
+            assert measurement["count"] == 1
+            assert 0 <= measurement["last_ms"] <= metrics["setup_platforms"]["last_ms"]
     # The test does not depend on a page or a minute timer to publish.
     print("MC_NATIVE_SCALE", count, "setup_ms", round(setup_ms, 2),
           "publication_batch_max_ms", round(max(samples), 2),
           "cpu_ms", round((process_time()-cpu_start)*1000, 2),
           "runtime", json.dumps(metrics, sort_keys=True))
+    reload_started = perf_counter()
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     replacement = hass.data[DOMAIN][entry.entry_id]
+    print("MC_NATIVE_SCALE_RELOAD", count, "reload_ms",
+          round((perf_counter()-reload_started)*1000, 2),
+          "runtime", json.dumps(replacement.performance_snapshot(), sort_keys=True))
     assert replacement is not runtime and not runtime.active
     assert replacement.configuration == cfg
     assert not runtime._listeners and not runtime._unsubscribers
@@ -3600,7 +3652,7 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
 
 @pytest.mark.asyncio
 async def test_observed_external_session_from_actual_ha_recorder(
-    hass: HomeAssistant, hass_ws_client,
+    hass: HomeAssistant, hass_ws_client, monkeypatch,
 ):
     """Real Recorder plus selected-day WebSocket after restoring retired owners."""
     import asyncio
@@ -3752,6 +3804,52 @@ async def test_observed_external_session_from_actual_ha_recorder(
         assert remainder["covered_cost"] == 0
     assert runtime.executor.completed_sessions() == [receipt]
     assert (await store.async_load())["sessions"] == [receipt]
+    # Concurrent identical native Recorder reads use the real SQLite history,
+    # not the separate delayed test double. Recent evidence remains uncached.
+    from time import perf_counter
+    sources = ["sensor.external_power", "sensor.reference"]
+    from custom_components.robotix_multicharge import runtime as mc_runtime
+    original_reader = mc_runtime.read_recorder_samples
+    target = (first, end, tuple(sorted(sources)))
+    native_queries = 0
+    entered = 0
+    all_entered = asyncio.Event()
+
+    async def observed_reader(hass_arg, a, b, entities):
+        nonlocal native_queries
+        rows = await original_reader(hass_arg, a, b, entities)
+        if (a, b, tuple(entities)) == target:
+            native_queries += 1
+            # Keep the real query's result in flight until all four callers
+            # enter. A fast SQLite query may otherwise finish before a later
+            # caller is scheduled; recent completed reads must NOT be cached.
+            await asyncio.wait_for(all_entered.wait(), timeout=10)
+        return rows
+
+    monkeypatch.setattr(mc_runtime, "read_recorder_samples", observed_reader)
+
+    async def concurrent_read():
+        nonlocal entered
+        entered += 1
+        if entered == 4:
+            all_entered.set()
+        return await runtime._read_recorder_samples(first, end, sources)
+
+    elapsed = []
+    for wave in range(3):
+        entered = 0
+        all_entered.clear()
+        started = perf_counter()
+        samples = await asyncio.wait_for(
+            asyncio.gather(*(concurrent_read() for _ in range(4))), timeout=10)
+        elapsed.append(round((perf_counter()-started)*1000, 3))
+        assert samples[0]["sensor.external_power"]
+        assert all(sample is samples[0] for sample in samples)
+        assert native_queries == wave + 1
+    metrics = runtime.performance_snapshot()
+    assert metrics["recorder_inflight_cache_hit"]["count"] >= 9
+    assert target not in runtime._recorder_inflight
+    print("MC_NATIVE_RECORDER_CONCURRENT", elapsed, json.dumps(metrics, sort_keys=True))
     await client.send_json({
         "id": 402, "type": "robotix_multicharge/get_plan",
         "history_date": day.isoformat(), "day": "today",

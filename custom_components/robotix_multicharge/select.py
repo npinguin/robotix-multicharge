@@ -25,6 +25,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
+    started = runtime.platform_setup_started("select")
     choices = runtime.configuration
     entities = [
         _OwnedSelect(entry, runtime, "controller", choices["controller"], field)
@@ -48,6 +49,7 @@ async def async_setup_entry(
         entities.append(_OwnedSelect(entry, runtime, "charger", charger, "asset"))
         entities.append(_OwnedSelect(entry, runtime, "charger", charger, "control_owner"))
     async_add_entities(entities)
+    runtime._record_performance("setup_select_submit", started)
 
 
 def _saved_weekday_times(asset, site_zone):

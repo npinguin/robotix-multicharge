@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.30",
+  "expected_tag": "v0.1.31",
   "precompile": false,
-  "qualification_scope": "Full approved v0.1.30 ownership and UX simplification batch: six-view compactness, Basic/Advanced/Expert presentation, one-click Start and active-session Adjust, STOP precedence, consistent contextual editing, dedicated Finance & Consumption with period/owner/session drilldown, chart clarity, preserved native functionality and permission/negative-path evidence. Exact candidate qualification required.",
-  "limitations": "HACS TEST only; owner explicitly authorized v0.1.30 on 28 November 2026. Physical field acceptance, Safari/iPad, performance and unattended operation remain separate; not STABLE. Retain native HA backup/database and matching v0.1.29 code; confirm STOP before rollback and restore matching checkpoint; no code-only downgrade or live-state merge.",
+  "qualification_scope": "Charging lifecycle and safe manual/automatic control, consistent six-view dashboard and eight languages, grouped owner settings with native/YAML parity, live status during editing, safe command retries and configuration changes, history/finance continuity and performance improvements.",
+  "limitations": "HACS TEST prerelease only, not STABLE. Physical charger, Safari/iPad and site endurance acceptance remain separate. Before rollback retain a native Home Assistant backup/database and the matching v0.1.30 code; confirm STOP and restore the matching checkpoint. Do not downgrade code alone or merge live state.",
   "rollback_evidence": {
-    "tag": "v0.1.29",
-    "source_sha": "41863c9e38a1e2b25881e7f7cf8b879298b88eee",
-    "artifact": "robotix_multicharge-0.1.29.zip",
-    "sha256": "a6bb5c73d78135496c068ae4798b8ca4e238a79e3c66fc31dc5a0cc34b18148d",
+    "tag": "v0.1.30",
+    "source_sha": "a17097b1c5d34be475e306d6b046e9be23901251",
+    "artifact": "robotix_multicharge-0.1.30.zip",
+    "sha256": "8390f0c5a536a806928004139c383bc80411b8221cbb094be166f40bf851cb1c",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }

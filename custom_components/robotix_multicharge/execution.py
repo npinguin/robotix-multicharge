@@ -17,7 +17,8 @@ from time import monotonic, perf_counter
 
 from .source_evidence import Evidence, binding, connection, intervals, number, soc_with_health, session_status
 from .configuration import (plan_authority_unchanged, charger_activation_reason,
-                            charger_is_active, charger_operating_grid)
+                            charger_is_active, charger_operating_grid,
+                            is_plan_presentation_only_change, is_in_place_runtime_preference_change)
 from .const import (DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, MIN_AC_CURRENT_A,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
                     DEFAULT_OPPORTUNISTIC_KIND)
@@ -31,6 +32,9 @@ STOP_POWER_KW = 0.05
 READBACK_SECONDS = 45
 NATIVE_SERVICE_TIMEOUT_SECONDS = 45
 DEFAULT_MANUAL_DURATION_MINUTES = 30
+REQUEST_EPOCH_CAPACITY = 4096
+LEGACY_REQUEST_CAPACITY = 4096
+REQUEST_EPOCH_PREFIX = "mc1:"
 
 
 def stop_power_limit(charger):
@@ -45,6 +49,141 @@ def start_power_limit(charger):
                min(START_POWER_KW, float(charger["rated_power_kw"]) * 0.25))
 
 
+def _assert_safe_expert_import(runtime, updated, *, source_changed=False):
+    """Refuse structural import while any affected writer cannot prove idle.
+
+    Inspect BOTH the currently installed writer and proposed owner/wiring.
+    A new MultiCharge owner cannot take control of an externally active EVSE.
+    No import may consume unresolved stored commands as if they were idle.
+    """
+    current = runtime.configuration
+    if not source_changed and updated == current:
+        return
+    if getattr(runtime, "_control_restore_failed", False):
+        raise ValueError("CONTROL_STATE_UNVERIFIED: recover the original control Store and reload")
+    if not source_changed and is_plan_presentation_only_change(current, updated):
+        return
+    before = {item["id"]: item for item in current["chargers"]}
+    after = {item["id"]: item for item in updated["chargers"]}
+    # The reconciliation gate protects physical writers, not harmless edits
+    # to a monitoring-only site. No Charger is commissioned by editing a
+    # name, price source or uncommissioned external Charger mapping.
+    physical_writer = any(
+        charger_is_active(row)
+        for row in [*before.values(), *after.values()]
+    )
+    if not physical_writer:
+        return
+    executor = runtime.executor
+    if (not executor._persistence_verified or executor._inflight
+            or executor._start_pending or executor._current_pending
+            or executor._stop_pending or executor._interrupted_sessions
+            or executor._quarantine):
+        raise ValueError("EXPERT_IMPORT_REQUIRES_RECONCILED_CONTROL_STATE")
+    now = datetime.now(timezone.utc)
+    for uid in before.keys() | after.keys():
+        old = before.get(uid)
+        proposed = after.get(uid)
+        checked = [
+            row for row in (old, proposed)
+            if row and charger_is_active(row)
+        ]
+        if not checked:
+            continue
+        if uid in executor._sessions:
+            raise ValueError(f"EXPERT_IMPORT_REQUIRES_VERIFIED_IDLE_CHARGERS: {uid} has an open MultiCharge session")
+        for charger in checked:
+            switch = executor._switch(
+                runtime.hass, charger.get("control_entity")
+            )
+            power = number(
+                runtime.hass, charger.get("power_entity"), "power", now
+            )
+            if (switch is None or switch.state != "off"
+                    or (charger.get("power_entity") and (power.quality != "ok"
+                        or power.value > stop_power_limit(charger)))):
+                raise ValueError(f"EXPERT_IMPORT_REQUIRES_VERIFIED_IDLE_CHARGERS: {charger['name']} ({uid}) must be idle for structural reload")
+
+
+def _assert_safe_yaml_ui_commit(runtime, updated):
+    """Recheck source and safety immediately before native Options Save."""
+    before = runtime.configuration
+    if before == updated:
+        return
+    if getattr(runtime, "_control_restore_failed", False):
+        raise ValueError("CONTROL_STATE_UNVERIFIED: recover the original control Store and reload")
+    # Existing preferences apply in place: no unload, no authority transfer.
+    # Runtime execution/supervision enforces the updated goals and limits.
+    in_place = (is_plan_presentation_only_change(before, updated)
+                or is_in_place_runtime_preference_change(before, updated))
+    if not in_place:
+        # Structural changes still reload the HA platforms. Protect all
+        # managed writers affected by that actual reload, not external EVSEs.
+        _assert_safe_expert_import(runtime, updated)
+    existing = {row["id"]: row for row in before["chargers"]}
+    revised = {row["id"]: row for row in updated["chargers"]}
+    old_assets = {a["id"]: a for a in before["assets"]}
+    new_assets = {a["id"]: a for a in updated["assets"]}
+    session_fields = ("requested_kwh", "requested_duration_minutes",
+                      "requested_budget_amount", "requested_budget_currency",
+                      "ready_by", "ready_by_repeat", "ready_by_weekdays",
+                      "capacity_kwh", "charge_efficiency")
+    for uid, old in existing.items():
+        new = revised.get(uid)
+        if uid in runtime.executor._interrupted_sessions:
+            # Presentation-only edits do not alter the source or intent
+            # used for recovery and must not force a manual reconciliation.
+            def recovery_fields(row):
+                return {k: v for k, v in (row or {}).items()
+                        if k not in ("name", "plan_color")}
+            if (recovery_fields(new) != recovery_fields(old)
+                    or recovery_fields(old_assets.get(old.get("asset")))
+                    != recovery_fields(new_assets.get(old.get("asset")))):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) reconcile interrupted session first")
+        if uid in runtime.executor._sessions or uid in runtime.executor._start_pending:
+            old_asset = old_assets.get(old.get("asset"), {})
+            new_asset = new_assets.get(old.get("asset"), {})
+            session = runtime.executor._sessions.get(uid, {})
+            target_changed = old_asset.get("target_soc") != new_asset.get("target_soc")
+            direct_soc_edit = (session.get("soc_target") is not None
+                               and new_asset.get("target_soc") is not None)
+            if (any(old_asset.get(k) != new_asset.get(k) for k in session_fields)
+                    or (target_changed and not direct_soc_edit)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) stop before replacing the active finite intent")
+        if new is not None and old.get("control_owner") != new.get("control_owner"):
+            executor = runtime.executor
+            if (not executor._persistence_verified or uid in executor._sessions
+                    or uid in executor._start_pending or uid in executor._quarantine
+                    or f"charger:{uid}" in executor._inflight
+                    or (old.get("asset") is not None and old["asset"] in executor._inflight)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) reconcile its own session first")
+            switch = executor._switch(runtime.hass, old.get("control_entity"))
+            measured = number(runtime.hass, old.get("power_entity"), "power",
+                              datetime.now(timezone.utc))
+            if (switch is not None and switch.state == "on") or (
+                    measured.quality == "ok" and measured.value > stop_power_limit(old)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) stop before changing activation")
+        # Selection/attribution is independent of names and user preferences.
+        if new is None or (old.get("asset") == new.get("asset")
+                           and old.get("dedicated_asset_id") == new.get("dedicated_asset_id")):
+            continue
+        executor = runtime.executor
+        if uid in executor._sessions or uid in executor._start_pending:
+            raise ValueError(f"charger_busy: {old['name']} ({uid}) has an open session")
+        power = number(runtime.hass, old.get("power_entity"), "power",
+                       datetime.now(timezone.utc))
+        switch = executor._switch(runtime.hass, old.get("control_entity"))
+        owned = (charger_is_active(old))
+        # An assignment affects actual energy attribution, not hardware
+        # certification. Keep the existing verified-idle rebind contract.
+        if ((old.get("power_entity") and power.quality != "ok")
+                or (power.quality == "ok" and power.value > stop_power_limit(old))
+                or (switch is not None and switch.state != "off")
+                or (owned and switch is None)
+                or (switch is None and power.quality != "ok")):
+            raise ValueError(f"charger_busy: {old['name']} ({uid}) assignment needs idle evidence")
+
+
 class NativeSwitchExecutor:
     """Serialized physical command path for one controller, never a second planner."""
 
@@ -52,7 +191,9 @@ class NativeSwitchExecutor:
         self.runtime = runtime
         self._lock = asyncio.Lock()
         self._outcomes = {}
-        self._requests = {}
+        self._requests = {}  # legacy explicit IDs, never silently evicted
+        self._epoch_requests = {}
+        self.request_epoch = uuid4().hex
         self._quarantine = set()
         # A user Pause is a durable, charger-scoped admission hold. It is
         # neither a second planner nor an optimistic physical STOP receipt.
@@ -556,9 +697,10 @@ class NativeSwitchExecutor:
             # partially alter pause, intent or attribution on this runtime.
             self._completed = dict(completed)
             self._inflight = dict(inflight)
-            # Reconcile interrupted resident commands without replaying them.
-            self._paused = set(paused) | {uid for uid, row in interrupted.items()
-                                         if row["session"].get("resident_override")}
+            # Recovery checkpoints independently block admission until a
+            # verified STOP reconciles them. Never turn a restart into an
+            # explicit resident automation hold or replay the old session.
+            self._paused = set(paused)
             self._accepted_history = history
             self._session_history = receipts
             self._interrupted_sessions = interrupted
@@ -840,29 +982,19 @@ class NativeSwitchExecutor:
             resident_goals = {}
             for goal, request in (("goal", {}), ("duration", {"duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES}),
                                   ("energy", {"energy_kwh": 1}), ("budget", {"cost_amount": 1, "currency": "EUR"})):
-                reason_local = None
-                if self._stopped or self._draining or not self._persistence_verified:
-                    reason_local = "CONTROL_STATE_UNVERIFIED"
-                elif charger_activation_reason(charger):
-                    reason_local = charger_activation_reason(charger)
-                elif self._switch(self.runtime.hass, charger.get("control_entity")) is None:
-                    reason_local = "NATIVE_SWITCH_UNAVAILABLE"
-                elif self._switch(self.runtime.hass, charger.get("control_entity")).state != "off":
-                    reason_local = "SWITCH_ALREADY_ON"
-                elif uid in self._quarantine:
-                    reason_local = "PREVIOUS_COMMAND_UNCONFIRMED"
-                else:
-                    reason_local = self._admit_start(charger, at, target_current=minimum_current if charger.get("kind") == "variable_current" else None,
-                                                     manual_request={**request, "_resident": True})
+                reason_local = self._resident_start_reason(charger, at, request)
                 resident_goals[goal] = reason_local or "READY"
+            default_kind = self._resident_default_kind(charger, resident_goals["goal"])
             control = ("Unknown" if not self._persistence_verified or uid in self._quarantine or uid in self._interrupted_sessions else
-                       "Stopped" if uid in self._paused else
-                       "Manual" if self._sessions.get(uid, {}).get("manual_mode") is not None else "Automatic")
+                       "Manual" if self._sessions.get(uid, {}).get("manual_mode") is not None else
+                       "Stopped" if uid in self._paused else "Automatic")
             result[uid] = {
                 "control_mode": control,
+                "automation_enabled": (uid not in self._paused if control != "Unknown" else None),
+                "resident_manual_active": bool(self._sessions.get(uid, {}).get("resident_override")),
                 "resident_goal_reasons": resident_goals,
-                "resident_default_kind": self._resident_default_kind(charger),
-                "resident_default_reason": resident_goals[self._resident_default_kind(charger)],
+                "resident_default_kind": default_kind,
+                "resident_default_reason": resident_goals[default_kind],
                 "resident_duration_default_minutes": DEFAULT_MANUAL_DURATION_MINUTES,
                 "resident_start_allowed": "READY" in resident_goals.values(),
                 "resident_adjust_allowed": bool(stop_allowed and control == "Manual" and
@@ -1122,8 +1254,36 @@ class NativeSwitchExecutor:
         return None
 
 
-    def _resident_default_kind(self, charger):
-        """One default intent; never substitute duration for a blocked goal."""
+    def _resident_start_reason(self, charger, at, request):
+        """Same resident admission preflight for projection and locked default."""
+        if self._stopped or self._draining or not self._persistence_verified:
+            return "CONTROL_STATE_UNVERIFIED"
+        activation = charger_activation_reason(charger)
+        if activation:
+            return activation
+        switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+        if switch is None:
+            return "NATIVE_SWITCH_UNAVAILABLE"
+        if switch.state != "off":
+            return "SWITCH_ALREADY_ON"
+        if charger["id"] in self._quarantine:
+            return "PREVIOUS_COMMAND_UNCONFIRMED"
+        grid = charger_operating_grid(charger)
+        minimum = grid[0] if grid else charger.get("min_current_a")
+        return self._admit_start(
+            charger, at,
+            target_current=minimum if charger.get("kind") == "variable_current" else None,
+            manual_request={**request, "_resident": True},
+        )
+
+    def _resident_default_kind(self, charger, goal_reason=None):
+        """Only verified completion permits the explicit manual default override.
+
+        Without an admission reason this also describes the configured goal
+        for session adjustment, not its current eligibility.
+        """
+        if goal_reason == "TARGET_ALREADY_MET":
+            return "duration"
         asset = next((a for a in self.runtime.configuration["assets"]
                       if a["id"] == charger.get("asset")), None)
         return "goal" if asset is not None and any(
@@ -2782,8 +2942,12 @@ class NativeSwitchExecutor:
             wrong_mode = True
         if mode == "Force Charge" and accepted is not None:
             wrong_mode = True
+        # An existing explicit automation hold does not prohibit a separately
+        # admitted resident session. A new STOP/Pause still uses the physical
+        # preemption path; never bypass uncertainty or electrical protection.
+        automation_hold = uid in self._paused and not self._sessions.get(uid, {}).get("resident_override")
         unsafe = (
-            not self._persistence_verified or uid in self._paused or wrong_mode
+            not self._persistence_verified or automation_hold or wrong_mode
             or ((not duration_without_connection or not self.duration_connection_allowed(cable))
                 and (cable.quality != "ok" or cable.value is not True))
             or ((not switch_only and not duration_without_connection) and power.quality != "ok")
@@ -2792,7 +2956,7 @@ class NativeSwitchExecutor:
         )
         if unsafe and session_reason is None:
             session_reason = ("PERSISTENCE_UNVERIFIED" if not self._persistence_verified else
-                              "USER_STOP_HOLD" if uid in self._paused else
+                              "USER_STOP_HOLD" if automation_hold else
                               "CURRENT_QUARTER_GRANT_MISSING_OR_INVALID" if no_plan and wrong_mode else
                               "CONTROL_MODE_CHANGED" if wrong_mode else
                               "CONNECTION_EVIDENCE_UNQUALIFIED" if cable.quality != "ok" or cable.value is not True else
@@ -2874,7 +3038,13 @@ class NativeSwitchExecutor:
                     )
         completion = ((completed_asset, completed_intent, session_reason)
                       if completed_asset is not None and completed_intent is not None else None)
-        outcome = await self.execute(uid, "manual_stop" if self._sessions.get(uid, {}).get("resident_override") else "stop", completion=completion,
+        normal_completion = session_reason in (
+            "REQUESTED_ENERGY_COMPLETE", "REQUESTED_DURATION_COMPLETE",
+            "REQUESTED_BUDGET_COMPLETE", "SOC_TARGET_REACHED",
+            "SESSION_SAFETY_DEADLINE_REACHED",
+        )
+        resident = self._sessions.get(uid, {}).get("resident_override")
+        outcome = await self.execute(uid, "manual_stop" if resident and not normal_completion else "stop", completion=completion,
                                      stop_decision=session_reason or "PROTECTIVE_LIMIT_OR_EVIDENCE")
         if outcome["status"] != "confirmed":
             _LOGGER.error("Protective charger STOP not physically confirmed: %s %s",
@@ -3106,7 +3276,13 @@ class NativeSwitchExecutor:
         if request_id is None:
             return await self._execute_once(charger_id, action, uuid4().hex, **kwargs)
         identity = (charger_id, action, current_a, kwargs["manual_request"])
-        previous = self._requests.get(request_id)
+        scoped = request_id.startswith(REQUEST_EPOCH_PREFIX)
+        if scoped:
+            parts = request_id.split(":")
+            if len(parts) != 3 or parts[1] != self.request_epoch or not parts[2]:
+                raise ValueError("REQUEST_EPOCH_EXPIRED: refresh before a new explicit command")
+        registry = self._epoch_requests if scoped else self._requests
+        previous = registry.get(request_id)
         if previous is not None:
             original, finished = previous
             if original != identity:
@@ -3115,8 +3291,11 @@ class NativeSwitchExecutor:
             if outcome is None:
                 raise ValueError("previous request interrupted; reconcile physical state")
             return dict(outcome)
+        capacity = REQUEST_EPOCH_CAPACITY if scoped else LEGACY_REQUEST_CAPACITY
+        if len(registry) >= capacity:
+            raise ValueError("REQUEST_RETRY_CAPACITY: use a fresh runtime epoch or an explicit non-retry command")
         finished = asyncio.get_running_loop().create_future()
-        self._requests[request_id] = (identity, finished)
+        registry[request_id] = (identity, finished)
         try:
             outcome = await self._execute_once(charger_id, action, request_id, **kwargs)
             finished.set_result(dict(outcome))
@@ -3125,6 +3304,13 @@ class NativeSwitchExecutor:
             # Cancellation or an unexpected error must never replay the writer.
             if not finished.done():
                 finished.set_result(None)
+            # Rotate as one atomic volatile identity boundary. Never evict
+            # individual receipts while their epoch could still admit retries.
+            # Physical intent/recovery is owned by the existing durable Store.
+            if (scoped and len(registry) >= capacity
+                    and all(future.done() for _, future in registry.values())):
+                self.request_epoch = uuid4().hex
+                registry.clear()
 
     async def _execute_once(self, charger_id, action, request_id, *, context,
                             readback_seconds, current_a, plan_slot, manual_request,
@@ -3181,6 +3367,19 @@ class NativeSwitchExecutor:
                                          completion=completion, stop_decision=stop_decision if action in ("stop", "pause") else None, **extras)
                 self.runtime._record_performance("command_" + action + "_outcome", started)
                 return recorded
+            async def persist_confirmed_stop(outcome):
+                release = return_auto and charger_id in self._paused
+                if release:
+                    self._paused.discard(charger_id)
+                if not await self.runtime.persist_control_state():
+                    self._persistence_verified = False
+                    if release:
+                        self._paused.add(charger_id)
+                        return result("execution_unknown", "PAUSE_RELEASE_NOT_PERSISTED")
+                elif release:
+                    self.runtime.refresh()
+                return outcome
+
             if active_regulation and (action != "set_current" or not self._regulating
                                       or not self._active_grant_is_current(plan_slot, at)):
                 return result("rejected", "ACTIVE_REGULATION_NOT_AUTHORIZED")
@@ -3189,7 +3388,13 @@ class NativeSwitchExecutor:
             charger = self.effective_charger(charger)
             # Resolve the default only under the same lock as live admission.
             if resident_start and self._manual_goal(manual_request)[1] is None:
-                if self._resident_default_kind(charger) == "duration":
+                default_kind = self._resident_default_kind(charger)
+                if default_kind == "goal":
+                    goal_reason = self._resident_start_reason(charger, at, {})
+                    default_kind = self._resident_default_kind(charger, goal_reason)
+                if default_kind == "duration":
+                    # All ordinary duration admission and physical readback
+                    # checks still run below; never grant an unsafe fallback.
                     manual_request = {"_resident": True, "duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES}
             if self._stopped:
                 return result("rejected", "INTEGRATION_UNLOADED")
@@ -3218,10 +3423,10 @@ class NativeSwitchExecutor:
                 if current_a is not None and charger["kind"] != "variable_current":
                     return result("rejected", "ON_OFF_CANNOT_MODULATE")
                 if completion_reason:
-                    # The same physical STOP/hold path closes a reached goal.
+                    # Normal session completion does not create an automation hold.
                     self._sessions[charger_id] = adjusted_session
                     action = "stop"
-                    resident_stop = True
+                    resident_stop = False
                     stop_decision = completion_reason
                 elif current_a is not None and current_a != adjusted_session.get("target_current_a"):
                     # Reuse the native setpoint writer and its independent
@@ -3261,10 +3466,10 @@ class NativeSwitchExecutor:
                 if charger_id in self._quarantine or charger_id in self._interrupted_sessions:
                     return result("rejected", "PREVIOUS_COMMAND_UNCONFIRMED")
                 self._grants.pop(charger_id, None)
-                if charger_id in self._paused:
-                    action = "resume"
-                elif self._sessions.get(charger_id, {}).get("manual_mode") is not None:
+                if self._sessions.get(charger_id, {}).get("manual_mode") is not None:
                     action = "stop"
+                elif charger_id in self._paused:
+                    action = "resume"
                 elif charger_id in self._quarantine or charger_id in self._interrupted_sessions:
                     return result("rejected", "PREVIOUS_COMMAND_UNCONFIRMED")
                 else:
@@ -3576,17 +3781,13 @@ class NativeSwitchExecutor:
                             and (since is None or switch_at is not None and switch_at >= since)):
                         outcome = result("confirmed", "NATIVE_SWITCH_STATE",
                                          observed_at=switch_at)
-                        if not await self.runtime.persist_control_state():
-                            self._persistence_verified = False
-                        return outcome
+                        return await persist_confirmed_stop(outcome)
                     if (power.quality == "ok" and power.value <= stop_power_limit(charger)
                             and (since is None or power.observed_at is not None and power.observed_at >= since)):
                         outcome = result("confirmed", "ALREADY_PHYSICALLY_STOPPED",
                                          observed_at=power.observed_at,
                                          measured_kw=power.value)
-                        if not await self.runtime.persist_control_state():
-                            self._persistence_verified = False
-                        return outcome
+                        return await persist_confirmed_stop(outcome)
                 bounded_switch = charger["kind"] == "on_off" and (
                     (manual_request is not None and manual_request.get("duration_minutes") is not None)
                     or (action == "start" and any(a["id"] == charger.get("asset")
@@ -3692,12 +3893,8 @@ class NativeSwitchExecutor:
                                 self._sessions[charger_id]["switch_on_since"] = (
                                     changed.isoformat() if changed is not None else None)
                                 self._interrupted_sessions.pop(charger_id, None)
-                                was_held = charger_id in self._paused
-                                if resident_start:
-                                    self._paused.discard(charger_id)
+                                # Preserve the independent automation hold.
                                 if not await self.runtime.persist_control_state():
-                                    if was_held:
-                                        self._paused.add(charger_id)
                                     self._persistence_verified = False
                                     reason = "SESSION_CHECKPOINT_NOT_PERSISTED"
                             if reason is not None:
@@ -3714,8 +3911,8 @@ class NativeSwitchExecutor:
                                       observed_at=observed.observed_at,
                                       measured_kw=observed.value,
                                       service_sent=True)
-                        if action in ("stop", "pause") and not await self.runtime.persist_control_state():
-                            self._persistence_verified = False
+                        if action in ("stop", "pause"):
+                            return await persist_confirmed_stop(outcome)
                         return outcome
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:

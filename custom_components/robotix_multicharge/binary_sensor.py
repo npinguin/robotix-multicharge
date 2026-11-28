@@ -16,11 +16,13 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
+    started = runtime.platform_setup_started("binary_sensor")
+    async_add_entities([
         _ChargerBinary(charger, runtime, metric)
         for charger in runtime.configuration["chargers"]
         for metric in ("plugged", "charging")
-    )
+    ])
+    runtime._record_performance("setup_binary_sensor_submit", started)
 
 
 class _ChargerBinary(BinarySensorEntity):

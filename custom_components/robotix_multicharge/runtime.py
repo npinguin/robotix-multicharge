@@ -110,6 +110,7 @@ class MultiChargeRuntime:
         self._closed_cost_days = set()
         self.statistics_namespace = None
         self._session_cost_identity = None
+        self._cost_snapshot_at = None
         self.nordpool_prices = None
         self.executor = NativeSwitchExecutor(self)
         self._control_store = None
@@ -130,6 +131,14 @@ class MultiChargeRuntime:
         self._recorder_completed = {}
         self._recorder_cache_identity = None
         self.active = True
+
+    def platform_setup_started(self, name):
+        """Distinguish native platform dispatch/import wait from local build."""
+        started = perf_counter()
+        forwarded = getattr(self, "_platform_forward_started", None)
+        if forwarded is not None:
+            self._record_performance("setup_" + name + "_dispatch", forwarded)
+        return started
 
     def _record_performance(self, operation, started):
         elapsed_ms = (perf_counter() - started) * 1000
@@ -173,6 +182,8 @@ class MultiChargeRuntime:
             self._record_performance("recorder_completed_cache_hit", started)
             return rows
         task = self._recorder_inflight.get(key)
+        if task is not None and not task.done():
+            self._record_performance("recorder_inflight_cache_hit", perf_counter())
         if task is None or task.done():
             async def query():
                 started = perf_counter()
@@ -207,7 +218,8 @@ class MultiChargeRuntime:
         started = perf_counter()
         try:
             return await read_actual_history(self.hass, configuration, start, end,
-                                             read_samples=self._read_recorder_samples, **kwargs)
+                                             read_samples=self._read_recorder_samples,
+                                             record_performance=self._record_performance, **kwargs)
         finally:
             self._record_performance("history_projection", started)
 
@@ -237,6 +249,16 @@ class MultiChargeRuntime:
         available = ({day: deepcopy(row) for day, row in self._daily_costs.items()
                       if day in days} if self._cost_time_zone == zone else {})
         today = next(reversed(civil_cost_days(at, zone)))
+        # The daily projection is a snapshot, not a live meter. Never stretch
+        # its observation boundary to the later browser request time or reuse
+        # an earlier session/configuration identity as a current total.
+        if today in available:
+            cutoff = self._cost_snapshot_at
+            if (self._session_cost_identity != identity or cutoff is None
+                    or not days[today][0] <= cutoff <= days[today][1]):
+                available.pop(today)
+            else:
+                days[today] = (days[today][0], cutoff)
         incomplete_days = set()
         # Existing daily projections take precedence; native statistics may
         # provide older closed days, read in the same 31-day bound as backfill.
@@ -326,7 +348,9 @@ class MultiChargeRuntime:
         )
         if not self.active or identity != self._current_session_cost_identity():
             return
+        self._daily_costs.pop(today, None)
         self._daily_costs.update(daily)
+        self._cost_snapshot_at = at if today in daily else None
         self.period_costs = civil_period_costs(days, self._daily_costs)
         self.session_costs = session_costs(receipts, active, observed, estimates, metrics)
         self._session_cost_identity = identity
@@ -664,6 +688,7 @@ class MultiChargeRuntime:
             self.session_costs = {}
             self.period_costs = {}
             self._session_cost_identity = None
+            self._cost_snapshot_at = None
         # Native entity listeners share one projection during this synchronous dispatch.
         self._notification_capabilities = self.executor.capabilities() if self._listeners else None
         self._notification_live = self.live_state() if self._listeners else None
@@ -678,7 +703,13 @@ class MultiChargeRuntime:
 
     def projected_capabilities(self):
         cached = getattr(self, "_notification_capabilities", None)
-        return cached if cached is not None else self.executor.capabilities()
+        if cached is not None:
+            return cached
+        started = perf_counter()
+        try:
+            return self.executor.capabilities()
+        finally:
+            self._record_performance("uncached_capability_projection", started)
 
     def stop(self):
         self.active = False
@@ -1349,7 +1380,10 @@ class MultiChargeRuntime:
             else:
                 activity = "unknown"
             capability = capabilities.get(uid, {})
-            duration_default = capability.get("resident_default_kind") == "duration"
+            # A temporary manual fallback must not redefine the permanent
+            # asset goal or equipment readiness projection.
+            duration_default = (capability.get("resident_default_kind") == "duration"
+                                and capability.get("resident_goal_reasons", {}).get("goal") != "TARGET_ALREADY_MET")
             goal_reason = (capability.get("resident_default_reason") if duration_default
                            else capability.get("reason"))
             if goal_reason == "MANUAL_START_REQUIRES_FORCE_CHARGE" and charger.get("asset") is not None:
@@ -1774,6 +1808,7 @@ class MultiChargeRuntime:
             },
             "command_outcomes": self.executor.snapshot(),
             "command_capabilities": capabilities,
+            "command_request_epoch": self.executor.request_epoch,
             "charger_states": self.charger_states(capabilities),
             "connection_identity": {
                 c["id"]: self.executor.connection_confirmation(c, datetime.now(timezone.utc))

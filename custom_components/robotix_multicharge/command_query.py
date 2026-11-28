@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
-from uuid import uuid4
 
 import voluptuous as vol
 
@@ -21,6 +20,7 @@ from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
 from .const import DOMAIN
+from .execution import _assert_safe_yaml_ui_commit
 
 
 @websocket_api.require_admin
@@ -71,7 +71,7 @@ async def websocket_charge_command(
     try:
         result = await runtimes[0].executor.execute(
             msg["charger_id"], msg["action"],
-            request_id=msg.get("request_id", uuid4().hex), context=connection.context(msg),
+            request_id=msg.get("request_id"), context=connection.context(msg),
             current_a=msg.get("current_a"), manual_request=manual_request or None,
         )
     except ValueError as exc:
@@ -113,7 +113,6 @@ async def commit_ui_configuration_locked(hass, entry, runtime, updated, *,
         raise ValueError("stale_settings")
     updated = validate_configuration(updated)
     expected = configuration_revision(updated)
-    from .config_flow import _assert_safe_yaml_ui_commit
     from .configuration import charger_is_active
     if runtime is None:
         # The Options Flow may edit an entirely external configuration before

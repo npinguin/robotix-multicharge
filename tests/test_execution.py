@@ -639,6 +639,44 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                          cap["resident_duration_default_minutes"])
         self.assertEqual([call[1] for call in services.calls], ["turn_on"])
 
+    async def test_resident_default_completed_soc_starts_bounded_manual_session(self):
+        rt, sources, services = rig(mode="Automatic")
+        asset = rt.configuration["assets"][0]
+        asset.pop("requested_kwh")
+        asset.update(soc_entity="sensor.soc", target_soc=90,
+                     capacity_kwh=20, charge_efficiency=0.9)
+        sources["sensor.soc"] = state(92, "%")
+        rt.refresh()
+        original = asset.copy()
+        cap = rt.executor.capabilities()["evse"]
+        self.assertEqual(cap["resident_goal_reasons"]["goal"], "TARGET_ALREADY_MET")
+        self.assertEqual(cap["resident_default_kind"], "duration")
+        self.assertEqual(cap["resident_default_reason"], "READY")
+        outcome = await rt.executor.execute("evse", "manual_start")
+        self.assertEqual(outcome["status"], "confirmed", outcome)
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_duration_minutes"],
+                         cap["resident_duration_default_minutes"])
+        self.assertEqual(asset, original)
+        self.assertEqual(rt.configuration["controller"]["mode"], "Automatic")
+        self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+
+    async def test_resident_default_completed_soc_does_not_override_unknown_or_disconnected(self):
+        for soc, connected in (("unavailable", "on"), (92, "off")):
+            with self.subTest(soc=soc, connected=connected):
+                rt, sources, services = rig(mode="Automatic")
+                asset = rt.configuration["assets"][0]
+                asset.pop("requested_kwh")
+                asset.update(soc_entity="sensor.soc", target_soc=90,
+                             capacity_kwh=20, charge_efficiency=0.9)
+                sources["sensor.soc"] = state(soc, "%")
+                sources["binary_sensor.cable"] = state(connected)
+                rt.refresh()
+                cap = rt.executor.capabilities()["evse"]
+                self.assertNotEqual(cap["resident_default_reason"], "READY")
+                outcome = await rt.executor.execute("evse", "manual_start")
+                self.assertEqual(outcome["status"], "rejected", outcome)
+                self.assertEqual(services.calls, [])
+
     async def test_resident_default_does_not_replace_blocked_configured_goal(self):
         rt, sources, services = rig(mode="Automatic")
         sources["sensor.meter"].state = "unavailable"
@@ -667,11 +705,46 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         result = await rt.executor.execute("evse", "manual_start",
                                            manual_request={"duration_minutes": 1})
         self.assertEqual(result["status"], "confirmed", result)
-        self.assertFalse(rt.executor.capabilities()["evse"]["paused"])
+        self.assertTrue(rt.executor.capabilities()["evse"]["paused"])
+        self.assertFalse(rt.executor.capabilities()["evse"]["automation_enabled"])
+        self.assertTrue(rt.executor.capabilities()["evse"]["resident_manual_active"])
+        await rt.executor.supervise()
+        self.assertEqual(sources["switch.evse_control"].state, "on")
         rt.executor._sessions["evse"]["hard_stop_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
         await rt.executor.supervise()
         self.assertEqual(sources["switch.evse_control"].state, "off")
         self.assertEqual(rt.executor.capabilities()["evse"]["control_mode"], "Stopped")
+
+    async def test_resident_manual_completion_keeps_automatic_enabled(self):
+        rt, sources, services = rig(mode="Automatic")
+        result = await rt.executor.execute("evse", "manual_start",
+                                           manual_request={"duration_minutes": 1})
+        self.assertEqual(result["status"], "confirmed", result)
+        cap = rt.executor.capabilities()["evse"]
+        self.assertTrue(cap["automation_enabled"])
+        self.assertTrue(cap["resident_manual_active"])
+        rt.executor._sessions["evse"]["hard_stop_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await rt.executor.supervise()
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+        cap = rt.executor.capabilities()["evse"]
+        self.assertTrue(cap["automation_enabled"])
+        self.assertFalse(cap["resident_manual_active"])
+        self.assertEqual(cap["control_mode"], "Automatic")
+        self.assertEqual(rt.executor.export_state()["paused"], [])
+        self.assertEqual([c[1] for c in services.calls], ["turn_on", "turn_off"])
+
+    async def test_return_auto_during_manual_with_prior_hold_releases_after_stop(self):
+        rt, sources, services = rig(mode="Automatic")
+        self.assertEqual((await rt.executor.execute("evse", "manual_stop"))["status"], "confirmed")
+        result = await rt.executor.execute("evse", "manual_start",
+                                           manual_request={"duration_minutes": 30})
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertFalse(rt.executor.capabilities()["evse"]["automation_enabled"])
+        result = await rt.executor.execute("evse", "auto")
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+        self.assertEqual(rt.executor.export_state()["paused"], [])
+        self.assertTrue(rt.executor.capabilities()["evse"]["automation_enabled"])
 
     async def test_adjust_resident_session_preserves_identity_and_meter(self):
         rt, sources, services = rig(mode="Automatic")
@@ -728,7 +801,8 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         restored, observed, services = rig(mode="Automatic")
         restored.executor.restore_state(snapshot)
         self.assertEqual(restored.executor.export_state()["interrupted_sessions"]["evse"]["session"], checkpoint)
-        self.assertTrue(restored.executor.capabilities()["evse"]["paused"])
+        self.assertFalse(restored.executor.capabilities()["evse"]["paused"])
+        self.assertIsNone(restored.executor.capabilities()["evse"]["automation_enabled"])
         self.assertFalse(restored.executor.capabilities()["evse"]["auto_allowed"])
         self.assertEqual(restored.executor.session_snapshot(), {})
         self.assertEqual(services.calls, [])
@@ -3774,6 +3848,125 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "different command"):
             await rt.executor.execute("evse", "set_current", current_a=11, request_id="amps")
         self.assertEqual(services.calls, [])
+
+    async def test_shared_configuration_guard_preserves_live_writer_and_recovery(self):
+        from copy import deepcopy
+        from multicharge_physical_execution_test.execution import (
+            _assert_safe_expert_import, _assert_safe_yaml_ui_commit,
+        )
+
+        rt, sources, services = rig()
+        updated = deepcopy(rt.configuration)
+        updated["chargers"][0]["power_entity"] = "sensor.replacement_power"
+        sources["sensor.replacement_power"] = state(0, "W")
+        _assert_safe_expert_import(rt, updated)
+        _assert_safe_yaml_ui_commit(rt, updated)
+        for pending in (rt.executor._current_pending, rt.executor._stop_pending):
+            pending.add("evse")
+            with self.assertRaisesRegex(ValueError, "RECONCILED_CONTROL_STATE"):
+                _assert_safe_yaml_ui_commit(rt, updated)
+            pending.clear()
+        rt.executor._interrupted_sessions["evse"] = {"pending": True}
+        with self.assertRaisesRegex(ValueError, "RECONCILED_CONTROL_STATE"):
+            _assert_safe_expert_import(rt, updated)
+        rt.executor._interrupted_sessions.clear()
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        for guard in (_assert_safe_expert_import, _assert_safe_yaml_ui_commit):
+            with self.assertRaisesRegex(ValueError, "RECONCILED_CONTROL_STATE|VERIFIED_IDLE"):
+                guard(rt, updated)
+        renamed = deepcopy(rt.configuration)
+        renamed["chargers"][0]["name"] = "Renamed EVSE"
+        _assert_safe_yaml_ui_commit(rt, renamed)
+        self.assertEqual((await rt.executor.execute("evse", "stop"))["status"], "confirmed")
+        sources["sensor.replacement_power"] = state("unavailable", "W")
+        for guard in (_assert_safe_expert_import, _assert_safe_yaml_ui_commit):
+            with self.assertRaisesRegex(ValueError, "VERIFIED_IDLE"):
+                guard(rt, updated)
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+
+    async def test_scoped_request_epoch_rotation_never_replays_old_start(self):
+        from unittest.mock import patch
+
+        rt, _, services = rig()
+        ex = rt.executor
+        epoch = ex.request_epoch
+        start = f"mc1:{epoch}:start"
+        stop = f"mc1:{epoch}:stop"
+        now = datetime.now(timezone.utc)
+        self.assertEqual(rt.read_plan(now, now + timedelta(hours=1))["command_request_epoch"], epoch)
+        with patch(ROOT + ".execution.REQUEST_EPOCH_CAPACITY", 2):
+            first = await ex.execute("evse", "start", request_id=start)
+            self.assertEqual(first["status"], "confirmed")
+            self.assertEqual(await ex.execute("evse", "start", request_id=start), first)
+            self.assertEqual((await ex.execute("evse", "stop", request_id=stop))["status"], "confirmed")
+            self.assertNotEqual(ex.request_epoch, epoch)
+            self.assertEqual(ex._epoch_requests, {})
+            for action, key in (("start", start), ("stop", stop)):
+                with self.assertRaisesRegex(ValueError, "REQUEST_EPOCH_EXPIRED"):
+                    await ex.execute("evse", action, request_id=key)
+            self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+            fresh = f"mc1:{ex.request_epoch}:new"
+            # A new explicit bounded resident intent is distinct from the
+            # completed/stopped legacy automatic goal.
+            outcome = await ex.execute("evse", "manual_start", request_id=fresh,
+                                       manual_request={"duration_minutes": 5})
+            self.assertEqual(outcome["status"], "confirmed", outcome)
+            await ex.execute("evse", "stop")
+            restored, _, restored_services = rig()
+            restored.executor.restore_state(ex.export_state())
+            with self.assertRaisesRegex(ValueError, "REQUEST_EPOCH_EXPIRED"):
+                await restored.executor.execute("evse", "manual_start", request_id=fresh,
+                                                manual_request={"duration_minutes": 5})
+            self.assertEqual(restored_services.calls, [])
+
+    async def test_scoped_capacity_preserves_pending_waiters_and_native_stop(self):
+        from unittest.mock import patch
+
+        rt, _, services = rig()
+        ex = rt.executor
+        epoch = ex.request_epoch
+        key = f"mc1:{epoch}:pending"
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = services.async_call
+
+        async def delayed(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            await original(*args, **kwargs)
+
+        services.async_call = delayed
+        with patch(ROOT + ".execution.REQUEST_EPOCH_CAPACITY", 1):
+            first = asyncio.create_task(ex.execute("evse", "start", request_id=key))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            retry = asyncio.create_task(ex.execute("evse", "start", request_id=key))
+            await asyncio.sleep(0)
+            with self.assertRaisesRegex(ValueError, "REQUEST_RETRY_CAPACITY"):
+                await ex.execute("evse", "start", request_id=f"mc1:{epoch}:other")
+            self.assertEqual(ex.request_epoch, epoch)
+            self.assertEqual(len(ex._epoch_requests), 1)
+            release.set()
+            result, repeated = await asyncio.wait_for(asyncio.gather(first, retry), timeout=2)
+            self.assertEqual(result, repeated)
+            self.assertNotEqual(ex.request_epoch, epoch)
+            await ex.execute("evse", "stop")
+            self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+
+    async def test_legacy_capacity_fails_closed_without_blocking_new_native_stop(self):
+        from unittest.mock import patch
+
+        rt, _, services = rig()
+        ex = rt.executor
+        with patch(ROOT + ".execution.LEGACY_REQUEST_CAPACITY", 1):
+            first = await ex.execute("evse", "start", request_id="legacy")
+            self.assertEqual(first["status"], "confirmed")
+            with self.assertRaisesRegex(ValueError, "REQUEST_RETRY_CAPACITY"):
+                await ex.execute("evse", "start", request_id="another-legacy")
+            self.assertEqual(await ex.execute("evse", "start", request_id="legacy"), first)
+            self.assertEqual((await ex.execute("evse", "stop"))["status"], "confirmed")
+            self.assertEqual(await ex.execute("evse", "start", request_id="legacy"), first)
+            self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+            self.assertEqual(len(ex._requests), 1)
+            self.assertEqual(ex._epoch_requests, {})
 
     async def test_external_writer_default_blocks_start_and_stop(self):
         rt, _, services = rig(owner="external", commissioned=False)
