@@ -401,10 +401,12 @@ async function main(){
   });
   assert.equal(chargerFolds.length,3,
     "Every persisted Charger group must remain in its owning foldable row");
-  assert.ok(chargerFolds.every(row=>row.open===false));
+  assert.equal(chargerFolds.filter(row=>row.open).length,1,"Identity is directly editable; technical groups initially collapsed");
   assert.ok(!evseText.includes("historical_guest"),"Operational cards do not duplicate historical receipt detail");
-  assert.ok(evseText.includes("sensor.charge_energy"));
-  assert.ok(evseText.includes("garage"));
+  const chargerEditor=ownerDraft(evse.shadowRoot,"charger:drive");
+  assert.ok(chargerEditor);
+  assert.equal(find(ownerDraftField(chargerEditor,"charger:drive:energy_entity"),"input").value,"sensor.charge_energy");
+  assert.equal(find(ownerDraftField(chargerEditor,"charger:drive:circuit_id"),"input").value,"garage");
   find(evse.shadowRoot,"button","Last charging session").click();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(evse._tab,"Finance & Consumption");
@@ -1137,8 +1139,8 @@ async function main(){
   find(adjustableCard.shadowRoot,"button","Chargers").click();
   find(adjustableCard.shadowRoot,"summary","Charger settings").click();
   const adjustableText=content(adjustableCard.shadowRoot);
-  assert.ok(adjustableText.includes("Minimum charging power"));
-  assert.ok(adjustableText.includes("Maximum charging power"));
+  assert.ok(ownerDraftField(adjustableCard.shadowRoot,"charger:drive:min_charging_power_kw"));
+  assert.ok(ownerDraftField(adjustableCard.shadowRoot,"charger:drive:max_charging_power_kw"));
   assert.ok(adjustableText.includes("Set charging power"));
   const fixedCard=new Card();
   fixedCard.setConfig({});
@@ -1971,20 +1973,32 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   card._tab="Chargers";card._open="";card.render();
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
-  assert.ok(content(card.shadowRoot).includes("Plan color"));
-  let chargerColor;
-  visit(card.shadowRoot,x=>{
-    if(x.tag==="select"&&String(x.attributes.id||"").startsWith("multicharge-plan-color-"))chargerColor=x;
-    // The selected vehicle belongs to the native Charger device, not a copy.
-  });
+  const chargerSettings=ownerDraft(card.shadowRoot,"charger:drive");
+  const chargerColor=find(ownerDraftField(chargerSettings,"charger:drive:plan_color"),"select");
   assert.ok(chargerColor,"charger owns its configurable plan color");
   assert.ok(content(card.shadowRoot).includes("Selected vehicle"),
     "Charger shows its selected vehicle on its own detail view");
-  chargerColor.value="pink";
-  saveNativeDraft(card,chargerColor,nativeCalls);
+  const previousWS=card._hass.callWS;
+  const previousRevision=card._data.configuration_revision;
+  const colorWrites=[];
+  card._hass.callWS=async req=>{
+    if(req.type==="robotix_multicharge/update_settings"){
+      colorWrites.push(req);fixture.configuration.chargers[0].plan_color=req.changes.plan_color;
+      fixture.configuration_revision="charger-color-confirmed";
+      return {status:"accepted_unconfirmed",expected_revision:"charger-color-confirmed"};
+    }
+    return previousWS(req);
+  };
+  chargerColor.value="pink";chargerColor.events.change();
+  assert.equal(colorWrites.length,0);
+  find(chargerSettings,"button","Save").click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(nativeCalls.some(c=>c.args.entity_id==="select.drive_color"&&
-    c.args.option==="pink"),"charger color is a native owner setting");
+  assert.equal(colorWrites.length,1);
+  assert.deepEqual(colorWrites[0].changes,{plan_color:"pink"});
+  assert.equal(colorWrites[0].scope,"charger");
+  assert.equal(colorWrites[0].expected_revision,previousRevision);
+  assert.equal(card._settingsFeedback.status,"confirmed");
+  card._hass.callWS=previousWS;
   card._hass.language="nl";card.render();
   assert.ok(content(card.shadowRoot).includes("Laadpalen"),"Dutch card labels");
   card._hass.language="fr";card.render();
