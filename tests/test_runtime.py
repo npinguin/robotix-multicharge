@@ -933,6 +933,52 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
             await rt._read_recorder_samples(first, now, entities)
             self.assertEqual(reader.await_count, 6)
 
+    async def test_concurrent_history_isolation_and_bounded_completed_cache(self):
+        import asyncio
+        from unittest.mock import patch
+        from multicharge_runtime_test import runtime as module
+
+        rt = _ProductionRuntime(None, sample())
+        readings = {"sensor.soc": state("50", "%"), "sensor.power": state("0", "W"),
+                    "binary_sensor.cable": state("on")}
+        rt.hass = SimpleNamespace(async_create_task=asyncio.create_task,
+                                  states=SimpleNamespace(get=readings.get))
+        now = datetime.now(timezone.utc)
+        start, end = now-timedelta(days=2), now-timedelta(days=1)
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def read(hass, a, b, entities):
+            calls.append((a, b, entities))
+            entered.set()
+            await release.wait()
+            return {"sensor.power": [1]}
+
+        with patch.object(module, "read_recorder_samples", side_effect=read):
+            first = asyncio.create_task(rt._read_recorder_samples(start, end, ["sensor.power"]))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            second = asyncio.create_task(rt._read_recorder_samples(start, end, ["sensor.power"]))
+            cancelled = asyncio.create_task(rt._read_recorder_samples(start, end, ["sensor.power"]))
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await cancelled
+            self.assertEqual(len(calls), 1)
+            rt.refresh(NOW)
+            self.assertEqual(rt.performance_snapshot()["full_refresh"]["count"], 1)
+            self.assertFalse(first.done())
+            release.set()
+            self.assertEqual(await first, await second)
+            self.assertEqual(rt._recorder_inflight, {})
+            self.assertEqual(rt.performance_snapshot()["recorder_inflight_cache_hit"]["count"], 2)
+            for i in range(1, 12):
+                await rt._read_recorder_samples(start+timedelta(minutes=i), end, ["sensor.power"])
+            self.assertEqual(len(rt._recorder_completed), 4)
+            self.assertEqual(len(calls), 12)
+            self.assertEqual(rt._recorder_inflight, {})
+        rt.stop()
+        self.assertEqual(rt._recorder_completed, {})
+
     async def test_current_finance_period_keeps_actual_evidence_cutoff_and_rejects_stale_identity(self):
         from multicharge_runtime_test import runtime as module
         from multicharge_runtime_test.history import _cost_bucket
