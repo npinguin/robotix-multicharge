@@ -8,11 +8,11 @@
 
 Robotix MultiCharge is an open-source Home Assistant integration being built to coordinate charging for electric cars, e-bikes and other compatible rechargeable assets. The goal: make smart use of electricity prices, solar energy, available power and charging deadlines—without locking you to a vehicle, charger or energy provider.
 
-> **HACS TEST v0.1.29 is the published baseline. v0.1.30 is the development candidate, not STABLE.**
+> **HACS TEST v0.1.30 is the published baseline. v0.1.31 is the development candidate, not STABLE.**
 >
-> Current owner-approved v0.1.30 scope includes exact ownership, one-click manual charging with active-session adjustment and a dedicated sixth **Finance & Consumption** tab for total/vehicle/charger period and session analysis. These changes are development targets, not available-release claims. Reuse existing Recorder/valuation and owner contracts; see [Functional Specification](docs/FUNCTIONAL_SPECIFICATION.md) and [PR #37](https://github.com/npinguin/robotix-multicharge/pull/37).
+> The owner-approved v0.1.31 batch covers charging lifecycle, consistent six-view UX, grouped owner configuration, live rendering, backend reliability and history performance. See the [Functional Specification](docs/FUNCTIONAL_SPECIFICATION.md) and [PR #39](https://github.com/npinguin/robotix-multicharge/pull/39) for scope and qualification.
 >
-> The current development batch strengthens autonomous reconciliation of physical switch/current/power, vehicle waiting, source and Store recovery, and preserves native control and measured history. It removes redundant planning/history work and bounds diagnostic samples, reuses the existing five views, and retains a single planner/executor/Config Entry. Persistent competing autonomous controllers are unsupported. See [PR #30](https://github.com/npinguin/robotix-multicharge/pull/30) and [Issue #1](https://github.com/npinguin/robotix-multicharge/issues/1) for qualification evidence and blockers. Install only immutable published [HACS releases](https://github.com/npinguin/robotix-multicharge/releases).
+> The current development batch strengthens autonomous reconciliation of physical switch/current/power, vehicle waiting, source and Store recovery, and preserves native control and measured history. It removes redundant planning/history work and bounds diagnostic samples, reuses the existing six views, and retains a single planner/executor/Config Entry. Persistent competing autonomous controllers are unsupported. See [PR #39](https://github.com/npinguin/robotix-multicharge/pull/39) and [Issue #1](https://github.com/npinguin/robotix-multicharge/issues/1) for qualification evidence and blockers. Install only immutable published [HACS releases](https://github.com/npinguin/robotix-multicharge/releases).
 
 ## Functional product authority
 
@@ -31,23 +31,23 @@ Robotix MultiCharge is an open-source Home Assistant integration being built to 
 
 ### Object-oriented native charging UX (development batch)
 
-The same five Home Assistant views now keep each setting and observation with its owning object. **Overview** presents actual state, the chosen vehicle's real SoC/kWh/minutes/EUR goal, planning/calendar actions and a safely eligible Charger STOP. **Charging Plan** combines the time-based site kW and currency-qualified price graph with Vehicle/Charger detail lanes. **Chargeable Assets** keeps Guest or Vehicle identity, scheduled weekday/local charging windows, battery/SoC source, preferences, price thresholds, history and Charger assignment on that Vehicle. **Chargers** keeps physical state, activation, native connection/power/energy sources, circuit/phase/current bounds, commands and original session attribution on the Charger. **Settings** owns the ChargeController: site limits, modes and all native solar/grid/tariff/meter references.
+The six Home Assistant views now keep each setting and observation with its owning object. **Overview** presents actual state, the chosen vehicle's real SoC/kWh/minutes/EUR goal, planning/calendar actions and a safely eligible Charger STOP. **Charging Plan** combines the time-based site kW and currency-qualified price graph with Vehicle/Charger detail lanes. **Chargeable Assets** keeps Guest or Vehicle identity, scheduled weekday/local charging windows, battery/SoC source, preferences, price thresholds, history and Charger assignment on that Vehicle. **Chargers** keeps physical state, activation, native connection/power/energy sources, circuit/phase/current bounds, commands and original session attribution on the Charger. **Finance & Consumption** presents qualified read-only period, owner and session evidence from the same Recorder/valuation authority. **Settings** owns the ChargeController: site limits, modes and all native solar/grid/tariff/meter references.
 
 One existing **Details** disclosure on each object also shows **every persisted Config Entry key** in named groups (including unconfigured keys and future additive keys). Source selection and structural hardware changes use the guarded typed controls in MultiCharge's own dashboard and the same validated Config Entry; no Home Assistant Options detour or second preference store is required. Frontend/native settings services require a genuine HA administrator; read-only users retain observation visibility and never inherit actuation rights. Developer checks statically enforce the configuration-field-to-owning-object correspondence and installed HA tests verify actual native Registry entities and administrator authorization.
 
 **Input stability:** Every native and in-dashboard Controller, Charger, Asset, Guest, schedule, YAML textarea and activation field stays open while the user focuses or enters data. Background Home Assistant sensor updates, the source-refresh coalescer and delayed get_plan responses continue updating observations without replacing the active form, erasing unsubmitted input or dismissing an iPad keyboard. There is **no inactivity-based editor timeout**. Only explicit Save, Cancel, navigation or Refresh may repaint the user's open form; rejected Save preserves the typed value and shows an in-place error. This is covered by automated source/browser regressions; actual Wessels Safari acceptance is separate.
 
-**Release distinction:** source, isolated-HA and Chromium tests do not establish actual Safari/iPad behavior, real provider readings or physical STOP. Publishing TEST requires exact-dev, merged-main and artifact qualification. For v0.1.30, use the matching v0.1.29 checkpoint backup for rollback, not a code-only downgrade. The approved TEST recovery path is to take and retain a native HA backup before upgrade, verify owned outputs stopped before rollback, take a separate backup of the upgraded state, and restore the pre-upgrade HA backup and its matching immutable integration. This restores the prior checkpoint, not all intervening changes. Reinstalling the newer version and restoring its separate backup is the forward recovery route; never combine Store files or activate two writers. The exact artifact gate exercises the native HA Core backup archive and startup restore in isolation. Site backup/restore and physical STOP must still be verified on the installation. The owner approved this checkpoint-based TEST rollback on 25 November 2026.
+**Release distinction:** source, isolated-HA and Chromium tests do not establish actual Safari/iPad behavior, real provider readings or physical STOP. Publishing TEST requires exact-dev, merged-main and artifact qualification. For v0.1.31, use the matching v0.1.30 checkpoint backup for rollback, not a code-only downgrade. The approved TEST recovery path is to take and retain a native HA backup before upgrade, verify owned outputs stopped before rollback, take a separate backup of the upgraded state, and restore the pre-upgrade HA backup and its matching immutable integration. This restores the prior checkpoint, not all intervening changes. Reinstalling the newer version and restoring its separate backup is the forward recovery route; never combine Store files or activate two writers. The exact artifact gate exercises the native HA Core backup archive and startup restore in isolation. Site backup/restore and physical STOP must still be verified on the installation. The owner approved this checkpoint-based TEST rollback on 25 November 2026.
 
 ### Beginner-first UX and combined charging graph (dev)
 
-The same five-tab user experience now has direct resident-readable actions: an Asset card provides **SoC / kWh / minutes / EUR** with a single authorized **Save charging goal** transaction, plus one clearly labelled **Schedule charging** action for selected weekdays and allowed charging hours. Overview links directly to each vehicle's goal/plan, offers one-step Guest creation, and exposes STOP only when the native Charger reports safe stop capability. Less common native price limits, low-SoC policy, opportunistic strategy, power limits, source configuration and diagnostics remain discoverable on the owning card one deliberate detail step away; no extra wizard, tracker, physical writer or browser-owned preference.
+The same six-tab user experience now has direct resident-readable actions: an Asset card provides **SoC / kWh / minutes / EUR** with a single authorized **Save charging goal** transaction, plus one clearly labelled **Schedule charging** action for selected weekdays and allowed charging hours. Overview links directly to each vehicle's goal/plan, offers one-step Guest creation, and exposes STOP only when the native Charger reports safe stop capability. Less common native price limits, low-SoC policy, opportunistic strategy, power limits, source configuration and diagnostics remain discoverable on the owning card one deliberate detail step away; no extra wizard, tracker, physical writer or browser-owned preference.
 
 The **Charging Plan** combines Wessels Mobility Basic's simple, separate-scale *power + price* overview and Today/Tomorrow/48h period choices with MultiCharge's source-neutral, dynamically rendered **one row per Vehicle/Charger pairing**. Actual (native Recorder), accepted, proposed and disconnected indicative are not the same thing and remain visually distinct. The overview never assigns anonymous actual kW to the current Vehicle, never prices missing intervals at zero and never calls spot/reference prices a bill. The 48h choice is **two actual local civil days**, which can contain 47 or 49 real hours across DST, not always 48 UTC hours. No Basic YAML, ApexCharts add-on or external dependency is required. Real HA browser/mobile and native provider acceptance is still separate from passing source tests.
 
 ### Development progress — differentiated scheduling and flexible charging
 
-In the current independently distributed integration, the existing one-controller architecture now includes source-tested **Specific days** vehicle Ready By schedules (any selected weekdays, separate local times), optional allowed weekday/hour charging windows, and finite goals of **measured kWh, charging duration or EUR budget**, plus the existing independently adjustable kW hardware cap where safe. A Guest can be created with a normal relative expiry, while unassigned Charger-only sessions retain an optional finite goal with no invented vehicle. Native HA owner entities, the bundled five-tab card and the same guarded physical executor are the only SET/command surfaces. Readback, historical attribution and restart safety remain separate from requested intent.
+In the current independently distributed integration, the existing one-controller architecture now includes source-tested **Specific days** vehicle Ready By schedules (any selected weekdays, separate local times), optional allowed weekday/hour charging windows, and finite goals of **measured kWh, charging duration or EUR budget**, plus the existing independently adjustable kW hardware cap where safe. A Guest can be created with a normal relative expiry, while unassigned Charger-only sessions retain an optional finite goal with no invented vehicle. Native HA owner entities, the bundled six-tab card and the same guarded physical executor are the only SET/command surfaces. Readback, historical attribution and restart safety remain separate from requested intent.
 
 **Original upstream v2.6.1 capabilities on dev:** The same Asset and 15-minute Controller planner also expose a native **continuous versus split-quarter** preference, earliest start, minimum-SoC before applying an explicit price limit, low-SoC and low-price triggers, and both original opportunistic price-cap calculations. These policies are source-checked at the physical executor as well as in proposed slots; if price, SoC or current connection becomes unqualified, the executor holds or physically stops instead of granting an unsafe override. The optional upstream **Keep charger on for preconditioning** is **not falsely claimed as supported**: ordinary on/off Charger hardware does not prove that energizing it will only precondition and not continue battery charging. An independently qualified hardware-specific safe capability and real-device acceptance are prerequisites. The existing integration never silently takes over the old physical owner.
 
@@ -81,10 +81,10 @@ schema validation, stale-revision detection and physical ownership protection
 remain server-side. Configuring sources does **not** command
 hardware. Existing imported file-owned configurations remain read-only.
 
-The automatic sidebar at `/robotix-multicharge` uses the same five
+The automatic sidebar at `/robotix-multicharge` uses the same six
 tabs for novice and expert use:
 
-- **Overview:** site status and mode first, then per-vehicle goals, schedule, charger assignment and explicit connection confirmation, all without leaving the vehicle card. STOP is visible where allowed.
+- **Overview:** site status and mode first, then per-vehicle goals, schedule, charger assignment and source-qualified connection status, all without leaving the vehicle card. STOP is visible where allowed.
 - **Charging Plan:** source-qualified measured, accepted, proposed and indicative
   15-minute timelines in locally bundled ApexCharts, with independently labelled
   tariff information. Unavailable measurements are never fabricated.
@@ -101,6 +101,9 @@ tabs for novice and expert use:
   explicit Save with idle handover checks and authoritative readback. Observed external
   charging runs show measured energy or a power-derived portion, duration, power and
   qualified reference cost estimates without guessing vehicle identity.
+- **Finance & Consumption:** common period and owner selection, measured energy,
+  qualified reference costs, coverage and original session drilldown. Missing
+  evidence stays unknown; this is not a billing ledger or a command surface.
 - **Settings:** Controller site name, strategy, site power and parallel limits,
   Solar, tariff, whole-home and grid native entity sources, meter direction,
   safety, diagnostics and **Edit YAML → Save**.
@@ -129,7 +132,7 @@ no other charging integration is required, inspected or managed.
 Robotix MultiCharge is a **single MIT-licensed community integration**. It installs
 from source; no precompiled runtime, paid Robotix services or separate mirror.
 
-For the v0.1.30 HACS TEST candidate (v0.1.29 **with the matching pre-upgrade HA backup** is the rollback), only after the authorized GitHub prerelease is available, open HACS in Home Assistant and add
+For the v0.1.31 HACS TEST candidate (v0.1.30 **with the matching pre-upgrade HA backup** is the rollback), only after the authorized GitHub prerelease is available, open HACS in Home Assistant and add
 `https://github.com/npinguin/robotix-multicharge` as a **custom Integration
 repository**, enable prerelease/beta versions where applicable, and install
 the published TEST prerelease. Restart Home Assistant and use the MultiCharge dashboard to configure all objects; do not create a second integration entry.
@@ -145,9 +148,7 @@ quarter or explicitly approved manual START may do that. Failed STOP or
 unverified delivery remains held. These changes are **not** present in the previous immutable v0.1.2 TEST.
 
 During testing, the native Charger device exposes current connection and
-physical readback. Select the actual vehicle and use **Confirm connected
-vehicle** after each real connection, then use real modes/commands and observe
-independent physical readback. This is not a demo or simulation path.
+physical readback. Select the actual vehicle; ordinary assignment and fresh qualified physical connection are sufficient when the existing admission rules allow it. Explicit confirmation remains available for unresolved identity. Use real modes/commands and observe independent physical readback. This is not a demo or simulation path.
 Select Active on the desired Charger; configure applicable limits and observe
 MultiCharge's own command results. Device suitability is the user's responsibility.
 
