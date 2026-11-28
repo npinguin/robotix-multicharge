@@ -1349,7 +1349,10 @@ class MultiChargeRuntime:
             else:
                 activity = "unknown"
             capability = capabilities.get(uid, {})
-            duration_default = capability.get("resident_default_kind") == "duration"
+            # A temporary manual fallback must not redefine the permanent
+            # asset goal or equipment readiness projection.
+            duration_default = (capability.get("resident_default_kind") == "duration"
+                                and capability.get("resident_goal_reasons", {}).get("goal") != "TARGET_ALREADY_MET")
             goal_reason = (capability.get("resident_default_reason") if duration_default
                            else capability.get("reason"))
             if goal_reason == "MANUAL_START_REQUIRES_FORCE_CHARGE" and charger.get("asset") is not None:
