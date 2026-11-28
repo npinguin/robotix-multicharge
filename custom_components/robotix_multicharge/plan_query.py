@@ -8,7 +8,8 @@ from zoneinfo import ZoneInfo
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
 
 from .const import DOMAIN, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
 from .history import session_financial_evidence
@@ -296,23 +297,10 @@ async def websocket_get_plan(
         result["snapshot_at"] = snapshot_at.isoformat()
         day_partition = None
         if msg.get("include_history", True):
-            history_end = min(end.astimezone(timezone.utc), snapshot_at)
-            history_start = min(start.astimezone(timezone.utc), history_end-timedelta(hours=48))
-            receipts = runtime.executor.completed_sessions(
-                start=history_start, end=history_end, charger_id=msg.get("charger_id"),
-            )
-            history_result = await runtime.read_history(
-                result["configuration"], start, end,
+            history_result = await _read_interval_history(
+                runtime, result, start, end, snapshot_at,
                 charger_id=msg.get("charger_id"), asset_id=msg.get("asset_id"),
-                session_receipts=receipts,
-                price_slots=deepcopy(runtime.price_slots), include_valuations=True,
-                power_bindings=deepcopy(runtime.power_bindings), energy_bindings=deepcopy(runtime.energy_bindings),
-                tariff_bindings=deepcopy(runtime.tariff_bindings),
-                include_observed_sessions=True, active_sessions=result["active_sessions"],
-                tariff_entity=forecast_tariff_source(result["configuration"]["controller"]),
-                as_of=snapshot_at, include_retired_chargers="history_date" in msg,
-                include_quarters="history_date" not in msg,
-                include_session_partition="history_date" in msg,
+                day_partition="history_date" in msg,
             )
             actual, quality, estimates, observed_sessions, session_metrics = history_result[:5]
             if "history_date" in msg:
@@ -376,6 +364,115 @@ async def websocket_get_plan(
     connection.send_result(msg["id"], result)
 
 
+async def _read_interval_history(
+    runtime, result, start, end, snapshot_at, *,
+    charger_id=None, asset_id=None, day_partition=False, include_valuations=True,
+):
+    """One bounded Recorder and receipt projection for both native consumers."""
+    history_end = min(end.astimezone(timezone.utc), snapshot_at)
+    history_start = min(start.astimezone(timezone.utc), history_end-timedelta(hours=48))
+    receipts = runtime.executor.completed_sessions(
+        start=history_start, end=history_end, charger_id=charger_id,
+    )
+    return await runtime.read_history(
+        result["configuration"], start, end,
+        charger_id=charger_id, asset_id=asset_id, session_receipts=receipts,
+        price_slots=deepcopy(runtime.price_slots), include_valuations=include_valuations,
+        power_bindings=deepcopy(runtime.power_bindings),
+        energy_bindings=deepcopy(runtime.energy_bindings),
+        tariff_bindings=deepcopy(runtime.tariff_bindings),
+        include_observed_sessions=True, active_sessions=result["active_sessions"],
+        tariff_entity=forecast_tariff_source(result["configuration"]["controller"]),
+        as_of=snapshot_at, include_retired_chargers=day_partition,
+        include_quarters=not day_partition, include_session_partition=day_partition,
+    )
+
+
+TECHNICAL_PLAN_SCHEMA = vol.Schema({
+    vol.Optional("controller_id"): str,
+    vol.Required("start"): str,
+    vol.Required("end"): str,
+    vol.Optional("charger_id"): str,
+    vol.Optional("asset_id"): str,
+    vol.Optional("include_history", default=True): bool,
+})
+
+
+async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> dict:
+    """Response-only native HA action; never schedules or issues a command.
+
+    Reuse the existing canonical interval/receipt query. No private consumer
+    schema, UI discovery, settings authoring, second Store or timeline sensor.
+    """
+    data = call.data
+    matches = [
+        (entry_id, runtime)
+        for entry_id, runtime in hass.data.get(DOMAIN, {}).items()
+        if runtime.active and data.get("controller_id") in (
+            None, runtime.configuration["controller"]["id"]
+        )
+    ]
+    if len(matches) != 1:
+        raise ServiceValidationError("Exactly one loaded matching controller is required")
+    entry_id, runtime = matches[0]
+    try:
+        start = datetime.fromisoformat(data["start"].replace("Z", "+00:00"))
+        end = datetime.fromisoformat(data["end"].replace("Z", "+00:00"))
+        result = deepcopy(runtime.read_plan(
+            start, end, charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
+        ))
+        snapshot_at = datetime.now(timezone.utc)
+        if data.get("include_history", True):
+            history = await _read_interval_history(
+                runtime, result, start, end, snapshot_at,
+                charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
+                include_valuations=False,
+            )
+            actual, quality, _, observed, metrics = history[:5]
+        else:
+            actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
+        entry = hass.config_entries.async_get_entry(entry_id)
+        if (not runtime.active or hass.data.get(DOMAIN, {}).get(entry_id) is not runtime
+                or entry is None or effective_configuration(entry) != result["configuration"]):
+            raise ServiceValidationError("Configuration changed while reading plan; retry")
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        raise ServiceValidationError("Invalid plan scope, filter or interval") from exc
+
+    # Preserve producer-owned times/attribution. Do not expose resident settings,
+    # command admission capabilities or monetary aggregates in the technical API.
+    response = {key: result[key] for key in (
+        "schema_major", "controller_id", "configuration_revision", "revision",
+        "history_revision", "generated_at", "valid_until", "timezone",
+        "start", "end", "status", "coverage", "strategy_by_charger", "reasons",
+        "slots", "forecast_slots", "forecast_status", "forecast_assumptions",
+        "forecast_reasons", "goal_assessments", "shortfall_kwh", "quality",
+    )}
+    response.update(snapshot_at=snapshot_at.isoformat(), actual_slots=actual,
+                    actual_history_quality=quality, observed_sessions=observed)
+    active = {}
+    for uid, receipt in result["active_sessions"].items():
+        if data.get("charger_id") not in (None, uid):
+            continue
+        if data.get("asset_id") not in (None, receipt.get("asset_id")):
+            continue
+        active[uid] = {**receipt, **metrics.get((uid, receipt["started_at"], None), {})}
+    response["active_sessions"] = active
+    response["completed_sessions"] = [
+        {**receipt, **metrics.get((receipt["charger_id"], receipt["started_at"],
+                                  receipt["ended_at"]), {})}
+        for receipt in result["completed_sessions"]
+    ]
+    return response
+
+
 def register_plan_query(hass: HomeAssistant) -> None:
     """Register once at integration bootstrap, independent of config entries."""
     websocket_api.async_register_command(hass, websocket_get_plan)
+
+    async def get_plan(call: ServiceCall) -> dict:
+        return await async_get_technical_plan(hass, call)
+
+    hass.services.async_register(
+        DOMAIN, "get_plan", get_plan, schema=TECHNICAL_PLAN_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
