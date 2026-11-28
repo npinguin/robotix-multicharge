@@ -1929,6 +1929,10 @@ async function main(){
     "Unassigned asset offers assignment directly on Overview");
   // Preserve the independent native Charger-side workflow.
   card._tab="Chargers";card._open="";card.render();
+  assert.equal(card._editingField,"charger:drive:asset","Do not close a pending native selection as if confirmed");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"none",attributes:{options:["none","Family car"]}}}};
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(card._editingField,"","Actual native readback closes the assignment editor");
   assignmentEdit().click();
   const nativeQuick=[];
   visit(card.shadowRoot,node=>{
@@ -1938,6 +1942,8 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(fixture.configuration.chargers[0].asset,"car",
     "Native Charger selection persists in the canonical object");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"]}}}};
+  await new Promise(resolve=>setImmediate(resolve));
   card._tab="Chargers";card._open="";card.render();
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
   assert.ok(content(card.shadowRoot).includes("Plan color"));

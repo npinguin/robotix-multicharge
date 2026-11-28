@@ -1270,6 +1270,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._filter="";
     this._preferenceKey=null;
     this._detailLevel="Basic";
+    this._gridLayouts={};
+    this._gridObserver=null;
     this._restoredFilter=null;
     this._noEntry=false;
     this._open="";
@@ -1446,6 +1448,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   disconnectedCallback(){
     if(this._detached)return;
     this._detached=true;this._viewEpoch++;this._historyPending=null;
+    this._gridObserver?.disconnect();this._gridObserver=null;
     if(this._refreshTimer!==null)clearTimeout(this._refreshTimer);
     this._refreshTimer=null;this._refreshPending=false;
     const root=this.shadowRoot;
@@ -1462,8 +1465,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(this._detached)return;
     if(this._pendingNative&&value?.states?.[this._pendingNative.entity]?.state===
         this._pendingNative.expected){
+      const pending=this._pendingNative;
       this._pendingNative=null;
+      if(pending.editorKey&&this._editingField===pending.editorKey&&!this._unsavedInput)this._editingField="";
       this._settingsFeedback={status:"confirmed",message:"Saved"};
+      this.passiveRender();
     }
     const changed=before&&this._data&&this.watchedEntities().some(
       id=>before.states?.[id]!==value.states?.[id]
@@ -1948,7 +1954,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       await this._hass.callService("select","select_option",{
         entity_id:entity,option:expected
       });
-      this._pendingNative={entity,expected};
+      this._pendingNative={entity,expected,editorKey:scope==="charger"&&field==="asset"?"charger:"+uid+":asset":null};
       this._last=0;
       await this.load();
       if(this._hass?.states?.[entity]?.state===expected){
@@ -2319,6 +2325,31 @@ class RobotixMultiChargeCard extends HTMLElement {
     link.setAttribute("aria-label",mcTr("Home Assistant"));
     container.append(link);
   }
+  packObjectGrid(root){
+    if(typeof ResizeObserver!=="function"||typeof root.querySelector!=="function")return;
+    const grid=root.querySelector(".object-grid");if(!grid||!grid.children.length)return;
+    const cards=[...grid.children],tab=this._tab;
+    const layout=()=>{
+      if(!grid.isConnected||!grid.clientWidth)return;
+      const gap=10,row=4,columns=Math.min(cards.length,Math.max(1,Math.floor((grid.clientWidth+gap)/(380+gap))));
+      grid.style.gridTemplateColumns=`repeat(${columns},minmax(0,1fr))`;
+      grid.style.gridAutoRows=row+"px";
+      const signature=JSON.stringify([columns,...cards.map(card=>card.getAttribute("data-mc-object"))]);
+      let saved=this._gridLayouts[tab];
+      if(saved?.signature!==signature)saved=this._gridLayouts[tab]={signature,columns:[]};
+      const next=Array(columns).fill(1);
+      cards.forEach((card,index)=>{
+        const col=saved.columns[index]??next.indexOf(Math.min(...next));
+        saved.columns[index]=col;
+        card.style.gridColumnStart=String(col+1);
+        const span=Math.max(1,Math.ceil((card.getBoundingClientRect().height+gap)/(row+gap)));
+        card.style.gridRowStart=String(next[col]);card.style.gridRowEnd="span "+span;
+        next[col]+=span;
+      });
+    };
+    layout();this._gridObserver=new ResizeObserver(layout);
+    this._gridObserver.observe(grid);for(const card of cards)this._gridObserver.observe(card);
+  }
   render(){
     // Explicit Save/Cancel/navigation may repaint; passive refresh may not.
     this._unsavedInput=false;
@@ -2326,6 +2357,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     mcLanguage=String(this._hass?.locale?.language||this._hass?.language||"en").slice(0,2).toLowerCase();
     if(!this.shadowRoot)return;
     const root=this.shadowRoot;
+    this._gridObserver?.disconnect();this._gridObserver=null;
     const oldCard=typeof root.querySelectorAll==="function"?
       [...root.querySelectorAll("[data-mc-object]")].find(el=>{
         const rect=el.getBoundingClientRect?.();
@@ -2387,6 +2419,7 @@ class RobotixMultiChargeCard extends HTMLElement {
 
     }
     root.append(shell);
+    this.packObjectGrid(root);
     if(typeof root.querySelectorAll==="function"){
       for(const plot of root.querySelectorAll(".mc-apex")){
         const existing=previousCharts.find(old=>old._mcApex&&old._mcSignature===plot._mcSignature&&typeof plot.replaceWith==="function");
@@ -2466,10 +2499,18 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const site=mcEl("section","card charging-site-overview");
     const primary=mcEl("div","grid site-metrics"),technical=mcEl("div"),live=mcEl("div","grid"),folds=mcEl("div");
-    Array.from(metrics.children).forEach((cell,index)=>(index<5?primary:live).append(cell));
+    const cells=Array.from(metrics.children);
+    const limit=c.controller?.max_power_kw;
+    if(Number.isFinite(limit))cells[3].append(mcEl("p","muted small",mcTr("Maximum group power")+" · "+limit.toFixed(2)+" kW"));
+    cells.slice(3,5).forEach(cell=>primary.append(cell));cells.slice(5).forEach(cell=>live.append(cell));
     technical.append(live);
     site.append(mcEl("h3","",mcTr("Charging site")),primary);
     this.financialSummary(primary,"controller","site",folds);
+    const counts=mcEl("div","row site-counts");
+    for(const [name,value] of [["Managed chargers",activated],["Connected chargers",connected],["Charging now",active]]){
+      counts.append(mcEl("span","muted small",mcTr(name)+" · "+value+(name==="Charging now"&&Number.isFinite(c.controller?.max_parallel)?" / "+c.controller.max_parallel:"")));
+    }
+    site.append(counts);
     site.append(chips);
     site.append(...Array.from(folds.children));
     const ctl=c.controller||{};
@@ -2508,23 +2549,26 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     if(!assets.length&&chargers.length)this.notice(container,"No vehicles",false);
     const next=mcEl("div","card");next.append(mcEl("h3","","Next action"));
-    next.append(mcEl("p","",!chargers.length?"Configure a charger to begin":d.status==="unavailable"?"Not ready":"Plan"));
+    const nextSlot=(d.slots||[]).filter(slot=>Number.isFinite(slot.proposed_power_kw)&&slot.proposed_power_kw>0&&Date.parse(slot.end)>Date.now()).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
+    const nextCharger=chargers.find(ch=>ch.id===nextSlot?.charger_id);
+    next.append(mcEl("p","",!chargers.length?"Configure a charger to begin":d.status==="unavailable"?"Not ready":nextSlot?mcTr("Next planned session")+" · "+(nextCharger?.name||nextSlot.charger_id)+" · "+mcTime(nextSlot.start,d.timezone):"No active plan"));
     if(!chargers.length&&this.canEditSettings())
       next.append(mcButton(mcTr("Add charger"),()=>{
         this._tab="Chargers";this._createCharger=true;this.render();
       }));
-    const reasons=Object.entries(d.reasons||{}).filter(([key,val])=>val!=="PROPOSED");
+    const reasons=Object.entries(d.reasons||{}).filter(([key,val])=>val!=="PROPOSED"&&val!=="TARGET_MET"&&(chargers.find(ch=>ch.id===key)?.asset||d.charger_states?.[key]?.operational_status?.status==="problem"));
     for(const [key,val] of reasons){
       const charger=chargers.find(x=>x.id===key);
       if(!charger)continue;
-      const row=mcEl("div","row");row.append(mcEl("span","small",charger.name+" · "+mcReason(val)));
+      const asset=assets.find(a=>a.id===charger.asset);
+      const row=mcEl("div","row");row.append(mcEl("span","small",(asset?.name||charger.name)+" · "+mcReason(val)));
       if(this.canEditSettings()&&["PRICE_UNAVAILABLE","SOLAR_UNAVAILABLE","BINDING_CAPACITY_UNAVAILABLE"].includes(val))
         row.append(mcButton("Sources & bindings",()=>{this._tab="Settings";this._settingsOpen="Sources & bindings";this.render();}));
       else if(this.canEditSettings()&&d.charger_states?.[key]?.operational_status?.status==="problem")
         row.append(mcButton("Details",()=>{this._tab="Chargers";this._open="charger:"+key;this._folds["charger:"+key+":states"]=true;this.render();}));
       next.append(row);
     }
-    container.append(next);
+    container.insertBefore?.(next,assetHeader)||container.append(next);
   }
   plan(container){
     const d=this._data,c=d.configuration||{},controller=c.controller||{};
@@ -2788,7 +2832,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(this._editingField===key&&this.canEditSettings()&&entity){
       wrap.append(select);
       const close=()=>{this._editingField="";this.render();};
-      this.stageNativeEdit(wrap,[select],async()=>{
+      if(this._pendingNative?.entity===entity){
+        select.disabled=true;
+        wrap.append(mcEl("p","pending small",mcTr("Awaiting native state")),mcButton("Close",close));
+      }else this.stageNativeEdit(wrap,[select],async()=>{
         await this.nativeSelect("charger",charger.id,"asset",select.value,wrap);
         if(this._settingsFeedback?.status==="confirmed")close();
       },!select.disabled,close);

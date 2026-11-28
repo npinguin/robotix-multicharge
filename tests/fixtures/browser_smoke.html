@@ -553,7 +553,9 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   const defaultCards=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].map(el=>el.getBoundingClientRect());
   const equalCardRows=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].every(el=>{
     const rect=el.getBoundingClientRect(),last=[...el.children].filter(c=>c.getBoundingClientRect().height>0).at(-1);
-    return !last||rect.bottom-last.getBoundingClientRect().bottom<=parseFloat(getComputedStyle(el).paddingBottom)+3;
+    const peers=[...el.parentElement.children].filter(other=>other!==el).map(other=>other.getBoundingClientRect());
+    const collision=peers.some(other=>Math.min(other.right,rect.right)-Math.max(other.left,rect.left)>2&&Math.min(other.bottom,rect.bottom)-Math.max(other.top,rect.top)>2);
+    return !collision&&(!last||rect.bottom-last.getBoundingClientRect().bottom<=parseFloat(getComputedStyle(el).paddingBottom)+3);
   });
   const balancedActions=[...card.shadowRoot.querySelectorAll(".topic-card > .topic-quick > .topic-actions")].every(group=>{
     const box=group.getBoundingClientRect();
