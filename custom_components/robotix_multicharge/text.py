@@ -17,6 +17,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
+    started = runtime.platform_setup_started("text")
     config = runtime.configuration
     entities = [
         _OwnerName(entry, runtime, kind, row)
@@ -45,6 +46,7 @@ async def async_setup_entry(
         for asset in config["assets"] for day in WEEKDAYS
     )
     async_add_entities(entities)
+    runtime._record_performance("setup_text_submit", started)
 
 
 class _OwnerName(TextEntity):
