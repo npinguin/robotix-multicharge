@@ -28,6 +28,21 @@ Use native lightweight HA summary entities and Recorder for measured history. Do
 
 **Implemented contracts:** MultiCharge has source-tested observations, an authenticated, bounded read-only plan/history query, source-tested 15-minute proposed/accepted/Recorder history, guarded physical switch/current commands and all six strategy execution paths, native HA Store restart intent holds, completed measured session receipts with narrowly qualified tariff costs, temporary guest expiry, native stop/sensors and an admin-validated Config Entry settings editor. This does **not** establish actual physical command outcomes, full installed-browser/hardware acceptance, end-to-end session recovery/permissions or UC01–UC29 completion. Current release evidence belongs to Issue #1 and the immutable releases.
 
+### Native headless plan consumer (DEV)
+
+In addition to the existing authenticated UI WebSocket, `robotix_multicharge.get_plan` is a Home Assistant response-only action for ordinary backend automations and independent consumers. Supply timezone-aware ISO 8601 `start` and `end` (positive duration at most 49h), optional logical controller/charger/asset IDs, and optional `include_history` (default true). The action returns the canonical versioned interval plan, source coverage, generated_at/valid_until, revision, separate indicative and accepted slots, and native measured history/session receipts when requested. Consumer must check validity and quality; a proposed or indicative slot never grants actuation. Example:
+
+```yaml
+action: robotix_multicharge.get_plan
+data:
+  start: "{{ today_at('00:00').isoformat() }}"
+  end: "{{ (today_at('00:00') + timedelta(days=2)).isoformat() }}"
+  include_history: false
+response_variable: charging_plan
+```
+
+The action shares the existing runtime and bounded Recorder query with the UI, uses normal HA action authorization, has no settings mutation/command path, and requires exactly one loaded matching controller. Reject invalid or ambiguous scope and concurrent configuration changes. No history request yields NOT_REQUESTED rather than zero usage. Original session receipt fields remain evidence; any embedded monetary evidence is not an authoritative bill. No second plan store or private product dependency. This is development code; installed HA and independent consumer qualification remain required before release.
+
 ## Contract-first implementer specification — candidate, not yet public API
 
 The existing `domain.py`, `contracts.py` and `interfaces.py` are Python sketches, NOT an HA-public, tested or version-frozen interface. Extend them **in place**, with exactly the three existing logical concepts. Do not invent a second state bus, store, planner, brand-specific adapter core or compatibility facade. Standalone must work with ordinary HA integrations and without any other Robotix product.
