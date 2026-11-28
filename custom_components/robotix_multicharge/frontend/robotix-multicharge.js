@@ -318,7 +318,7 @@ const MC_STYLE = [
   ".quick-assignment{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 0}.quick-assignment label{font-weight:600;font-size:13px}.quick-vehicle-select{flex:1;min-width:155px;max-width:360px;min-height:38px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#1f2937);border:1px solid var(--divider-color,#d6dce4);border-radius:8px;padding:6px 12px;cursor:pointer}.quick-vehicle-select:disabled{opacity:.65;cursor:default}",
   ".quick-owner-panel{margin:12px 0}.quick-owner-line{display:grid;grid-template-columns:minmax(140px,1fr) minmax(210px,2fr) minmax(110px,1fr);align-items:center;gap:16px;padding:7px 0;border-bottom:1px solid var(--divider-color,#e7e9ed)}.quick-owner-line:last-child{border-bottom:0}.quick-owner-line .quick-assignment{margin:0;padding:3px 0}.quick-owner-line .quick-assignment label{display:none}.mc-apex{position:relative;isolation:isolate;min-height:165px;max-width:100%;overflow:hidden}.mc-apex svg{min-width:0!important}.mc-apex .apexcharts-legend{position:absolute;max-width:100%;overflow:hidden}.combined-plan .mc-apex{min-height:290px}",
   "@media(max-width:650px){.quick-owner-line{grid-template-columns:1fr;gap:3px}.quick-owner-line .quick-vehicle-select{max-width:none}.quick-assignment{align-items:flex-start}.quick-assignment label{flex:0 0 100%}}",
-  ".object-grid,.settings-grid{align-items:start}.topic-card .topic-quick,.topic-card>.topic-actions{margin-top:0}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}"
+  ".object-grid,.settings-grid{align-items:start}.object-grid>.topic-card{align-self:start;height:auto;min-height:0}.topic-card .topic-quick,.topic-card>.topic-actions{margin-top:0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}"
 ].join("");
 
 function mcEl(tag, css, text) {
@@ -2331,20 +2331,26 @@ class RobotixMultiChargeCard extends HTMLElement {
     const cards=[...grid.children],tab=this._tab;
     const layout=()=>{
       if(!grid.isConnected||!grid.clientWidth)return;
-      const gap=10,row=4,columns=Math.min(cards.length,Math.max(1,Math.floor((grid.clientWidth+gap)/(380+gap))));
-      grid.style.gridTemplateColumns=`repeat(${columns},minmax(0,1fr))`;
-      grid.style.gridAutoRows=row+"px";
+      const gap=10,columns=Math.min(cards.length,Math.max(1,Math.floor((grid.clientWidth+gap)/(380+gap))));
       const signature=JSON.stringify([columns,...cards.map(card=>card.getAttribute("data-mc-object"))]);
       let saved=this._gridLayouts[tab];
       if(saved?.signature!==signature)saved=this._gridLayouts[tab]={signature,columns:[]};
+      if(columns===1){
+        grid.style.gridTemplateColumns="minmax(0,1fr)";
+        grid.style.gridAutoRows="auto";grid.style.rowGap=gap+"px";
+        for(const card of cards){card.style.gridColumnStart="";card.style.gridRowStart="";card.style.gridRowEnd="";}
+        return;
+      }
+      grid.style.gridTemplateColumns="repeat("+columns+",minmax(0,1fr))";
+      grid.style.gridAutoRows="1px";grid.style.rowGap="0px";
+      cards.forEach((card,index)=>{card.style.gridColumnStart=String((saved.columns[index]??index%columns)+1);});
+      const heights=cards.map(card=>Math.ceil(card.getBoundingClientRect().height));
       const next=Array(columns).fill(1);
       cards.forEach((card,index)=>{
-        const col=saved.columns[index]??next.indexOf(Math.min(...next));
-        saved.columns[index]=col;
-        card.style.gridColumnStart=String(col+1);
-        const span=Math.max(1,Math.ceil((card.getBoundingClientRect().height+gap)/(row+gap)));
-        card.style.gridRowStart=String(next[col]);card.style.gridRowEnd="span "+span;
-        next[col]+=span;
+        const col=saved.columns[index]??(index<columns?index:next.indexOf(Math.min(...next)));
+        saved.columns[index]=col;card.style.gridColumnStart=String(col+1);
+        card.style.gridRowStart=String(next[col]);card.style.gridRowEnd="span "+Math.max(1,heights[index]);
+        next[col]+=Math.max(1,heights[index])+gap;
       });
     };
     layout();this._gridObserver=new ResizeObserver(layout);

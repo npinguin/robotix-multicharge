@@ -125,7 +125,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   }
   const metricsMode=args.get("metrics")==="1", initialStarted=performance.now();
   let firstLiveMs=null;
-  card.hass={user:{is_admin:role==="admin"},language:"en",states:{},
+  card.hass={user:{id:"browser-"+role,is_admin:role==="admin"},language:"en",states:{},
     callWS:async request=>{
       requests.push(request);
       if(request.history_date){
@@ -162,6 +162,29 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       planRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan").length,
       historyRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan"&&r.include_history).length
     });return;
+  }
+  if(view==="depth"){
+    const root=card.shadowRoot,clickTab=name=>[...root.querySelectorAll(".tabs button")].find(b=>b.textContent===name).click();
+    const choose=level=>[...root.querySelectorAll(".detail-level button")].find(b=>b.textContent===level).click();
+    const visible=el=>!!el&&el.getBoundingClientRect().height>0;
+    const selected=level=>[...root.querySelectorAll(".detail-level button")].some(b=>b.textContent===level&&b.getAttribute("aria-pressed")==="true");
+    const basic=selected("Basic")&&!root.querySelector('details[data-disclosure="site:energy"]').open;
+    choose("Advanced");
+    const advanced=selected("Advanced")&&root.querySelector('details[data-disclosure="site:energy"]').open;
+    clickTab("Charging Plan");const advancedPlan=root.querySelector('details[data-disclosure="plan:options"]').open;
+    choose("Expert");
+    const expertPlan=selected("Expert")&&card._folds["plan:technical"]===true;
+    clickTab("Settings");
+    const expertYaml=visible([...root.querySelectorAll("button")].find(b=>b.textContent==="Edit YAML"));
+    clickTab("Chargeable Assets");
+    const owner=[...root.querySelectorAll("summary")].find(b=>b.textContent==="Asset settings");owner.click();
+    const expertOwner=[...root.querySelectorAll("[data-owner-group]")].some(el=>el.open&&visible(el));
+    const authorized=visible([...root.querySelectorAll("button")].find(b=>b.textContent==="Set charging goal"))===(role==="admin");
+    const before=requests.length;choose("Basic");
+    const basicAgain=selected("Basic")&&card._folds["plan:technical"]===false;
+    const preference=JSON.parse(localStorage.getItem("robotix.multicharge.view.v1.browser-"+role)||"{}");
+    const noWrites=requests.every(req=>req.type==="robotix_multicharge/get_plan")&&requests.length===before;
+    document.getElementById("smoke-result").textContent=JSON.stringify({render:true,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),basic,advanced,advancedPlan,expertPlan,expertYaml,expertOwner,authorized,basicAgain,persisted:preference.detailLevel==="Basic",noWrites});return;
   }
   let navigationReset=true,financeCompact=true,visibleSafety=true;
   if(view==="overview"&&count){
@@ -550,12 +573,15 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     return;
   }
   // Inspect default geometry before opening any object detail.
-  const defaultCards=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].map(el=>el.getBoundingClientRect());
+  await new Promise(resolve=>setTimeout(resolve,80));
+  const cardGeometry=[];
   const equalCardRows=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].every(el=>{
     const rect=el.getBoundingClientRect(),last=[...el.children].filter(c=>c.getBoundingClientRect().height>0).at(-1);
     const peers=[...el.parentElement.children].filter(other=>other!==el).map(other=>other.getBoundingClientRect());
     const collision=peers.some(other=>Math.min(other.right,rect.right)-Math.max(other.left,rect.left)>2&&Math.min(other.bottom,rect.bottom)-Math.max(other.top,rect.top)>2);
-    return !collision&&(!last||rect.bottom-last.getBoundingClientRect().bottom<=parseFloat(getComputedStyle(el).paddingBottom)+3);
+    const extra=last?rect.bottom-last.getBoundingClientRect().bottom-parseFloat(getComputedStyle(el).paddingBottom):0;
+    cardGeometry.push({id:el.getAttribute("data-mc-object"),top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right,extra,collision});
+    return !collision&&extra<=3;
   });
   const balancedActions=[...card.shadowRoot.querySelectorAll(".topic-card > .topic-quick > .topic-actions")].every(group=>{
     const box=group.getBoundingClientRect();
@@ -643,7 +669,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     render:!!frame,frameWidth:Math.round(rect?.width||0),
     documentWidth:document.documentElement.scrollWidth,
     tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
-    cards:cards.length,folds:folds.length,equalCardRows,balancedActions,orderedActions,stableFoldWidth,
+    cards:cards.length,folds:folds.length,equalCardRows,cardGeometry,balancedActions,orderedActions,stableFoldWidth,
     apexHosts:apexHosts.length,apexLive,defaultChartHosts,foldedChartHosts,chartLifecycle,sameRange,colorAndQuarter,pixelAligned,geometry:geometry.map(r=>r?[r.left,r.right]:null),
     legendContained:!!chartLegend&&chartLegend.getBoundingClientRect().top>=chartHost.getBoundingClientRect().bottom-1,
     legendToggle:toggle?.getAttribute("aria-pressed")==="false",

@@ -39,6 +39,9 @@ CASES = [
     (1600, 10, "admin", "charger", False),
     (1600, 4, "admin", "overview", False),
     (1600, 1, "resident", "charger", True),
+    (390, 4, "admin", "depth", False),
+    (1024, 4, "resident", "depth", True),
+    (1600, 4, "admin", "depth", False),
 ]
 
 
@@ -95,6 +98,13 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: measured chart hosts did not render: {row}")
         print(f"BROWSER EXACT ARTIFACT METRICS {metrics_tag}: {row}")
         return row
+    if view == "depth":
+        required = ("basic", "advanced", "advancedPlan", "expertPlan", "expertYaml",
+                    "expertOwner", "authorized", "basicAgain", "persisted", "noWrites")
+        if not all(row.get(key) is True for key in required):
+            raise AssertionError(f"{label}: detail-level or permission regression: {row}")
+        print(f"BROWSER PASS {label}: three presentation depths, owner access, persistence and permissions")
+        return
     if view == "setup":
         required = ("observed", "visibleSetup", "prefilled", "progressive", "noWrite",
                     "reviewed", "denied", "active")
