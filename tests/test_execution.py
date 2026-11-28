@@ -699,6 +699,12 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             manual_request={"session_started_at": before["started_at"], "cost_amount": 5, "currency": "EUR"})
         self.assertEqual(rejected["status"], "rejected")
         self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_kwh"], 1.5)
+        configured = await rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": before["started_at"], "use_asset_goal": True})
+        self.assertEqual(configured["status"], "confirmed", configured)
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_kwh"], original["requested_kwh"])
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["actual_energy_kwh"], 0.25)
+        self.assertEqual(rt.configuration["assets"][0], original)
         stopped = await rt.executor.execute("evse", "manual_adjust",
             manual_request={"session_started_at": before["started_at"], "energy_kwh": 0.2})
         self.assertEqual(stopped["status"], "confirmed", stopped)
@@ -710,9 +716,18 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         result = await rt.executor.execute("evse", "manual_start",
                                            manual_request={"duration_minutes": 30})
         self.assertEqual(result["status"], "confirmed", result)
+        original = rt.executor.session_snapshot()["evse"]
+        result = await rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": original["started_at"], "duration_minutes": 60})
+        self.assertEqual(result["status"], "confirmed", result)
         snapshot = rt.executor.export_state()
+        checkpoint = snapshot["interrupted_sessions"]["evse"]["session"]
+        self.assertEqual(checkpoint["started_at"], original["started_at"])
+        self.assertEqual(checkpoint["intent_key"], original["intent_key"])
+        self.assertEqual(checkpoint["requested_duration_minutes"], 60)
         restored, observed, services = rig(mode="Automatic")
         restored.executor.restore_state(snapshot)
+        self.assertEqual(restored.executor.export_state()["interrupted_sessions"]["evse"]["session"], checkpoint)
         self.assertTrue(restored.executor.capabilities()["evse"]["paused"])
         self.assertFalse(restored.executor.capabilities()["evse"]["auto_allowed"])
         self.assertEqual(restored.executor.session_snapshot(), {})

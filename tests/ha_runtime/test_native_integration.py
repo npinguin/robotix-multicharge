@@ -1496,7 +1496,9 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
 
 
 @pytest.mark.asyncio
-async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_readback(hass: HomeAssistant):
+async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_readback(
+    hass: HomeAssistant, hass_ws_client,
+):
     """Installed HA, actual service APIs, representative sources, not hardware proof."""
     from datetime import datetime, timedelta, timezone
 
@@ -1555,6 +1557,10 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
         commands.append(("set_value", call.data["value"]))
         hass.states.async_set("number.outside_limit", str(call.data["value"]),
                               {"unit_of_measurement": "A", "min": 6, "max": 16, "step": 1})
+        if hass.states.get("switch.outside").state == "on":
+            # Independent provider power observation, not a synthetic executor receipt.
+            hass.states.async_set("sensor.outside_power", "1600", {"unit_of_measurement": "W"},
+                                  force_update=True)
     async def start(call):
         commands.append(("turn_on", call.data["entity_id"]))
         hass.states.async_set("switch.outside", "on")
@@ -1581,8 +1587,40 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
     assert commands[-1] == ("turn_off", "switch.outside")
     assert runtime.executor.completed_sessions()[-1]["asset_id"] == "car_b"
     assert all(c["control_owner"] == "external" for c in runtime.configuration["chargers"] if c["id"] != "outside")
-    # Reuse the same native sources in a real Ready By proposal; no fictitious tariff.
+    # Exercise the actual installed WS/HA service adapter with one active
+    # adjustable session, without issuing another physical START.
     hass.states.async_set("sensor.car_b_soc", "50", {"unit_of_measurement": "%"})
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 201, "type": "robotix_multicharge/command", "charger_id": "outside",
+                            "action": "manual_start", "duration_minutes": 30, "current_a": 10})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    before = runtime.executor.session_snapshot()["outside"]
+    hass.states.async_set("sensor.outside_energy", "11.25", {"unit_of_measurement": "kWh"})
+    await hass.async_block_till_done()
+    command_count = len(commands)
+    await client.send_json({"id": 202, "type": "robotix_multicharge/command", "charger_id": "outside",
+                            "action": "manual_adjust", "session_started_at": before["started_at"],
+                            "duration_minutes": 60, "current_a": 12})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    await hass.async_block_till_done()
+    amended = runtime.executor.session_snapshot()["outside"]
+    assert amended["started_at"] == before["started_at"]
+    assert amended["requested_duration_minutes"] == 60
+    assert amended["target_current_a"] == 12
+    assert amended["actual_energy_kwh"] == 0.25
+    assert commands[command_count:] == [("set_value", 12.0)]
+    assert hass.states.get("switch.outside").state == "on"
+    await client.send_json({"id": 203, "type": "robotix_multicharge/command", "charger_id": "outside",
+                            "action": "manual_stop"})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    await client.send_json({"id": 204, "type": "robotix_multicharge/command", "charger_id": "outside", "action": "auto"})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    # Reuse the same native sources in a real Ready By proposal; no fictitious tariff.
     await hass.async_block_till_done()
     deadline = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
     await apply_native_preference(hass, entry, runtime, "asset", "car_b", {"ready_by": deadline})
