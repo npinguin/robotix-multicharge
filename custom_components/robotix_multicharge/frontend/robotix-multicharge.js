@@ -16,6 +16,15 @@ for(const [lang,labels] of Object.entries({
 })){
   if(MC_TEXT[lang])Object.assign(MC_TEXT[lang],Object.fromEntries([...MC_DEPTHS,"Detail level"].map((key,i)=>[key,labels[i]])));
 }
+for(const [lang,label] of Object.entries({
+  nl:"Opslaan vereist beheerdersrechten in Home Assistant",
+  fr:"L’enregistrement nécessite les droits administrateur Home Assistant",
+  da:"Lagring kræver administratorrettigheder i Home Assistant",
+  nb:"Lagring krever administratorrettigheter i Home Assistant",
+  sv:"Sparning kräver administratörsbehörighet i Home Assistant",
+  de:"Speichern erfordert Administratorrechte in Home Assistant",
+  es:"Guardar requiere permisos de administrador de Home Assistant"
+}))if(MC_TEXT[lang])MC_TEXT[lang]["Save requires Home Assistant administrator permission"]=label;
 function mcTr(value){
   const raw=String(value);
   return MC_TEXT[mcLanguage]?.[raw]||raw;
@@ -802,7 +811,10 @@ function mcCombinedChargingChart(data, visibleChargers, slots, actuals, forecast
   }
   else plot.append(mcEl("p","muted small",
     mcTr("No qualified physical or planned power in this period")));
-  wrapper.append(plot);if(plot._mcLegend)wrapper.append(plot._mcLegend);
+  const axes=mcEl("div","row muted small chart-units");
+  if(series.length)axes.append(mcEl("span","",mcTr("Power")+" (kW)"));
+  if(validPrice)axes.append(mcEl("span","",mcTr("Tariff")+" ("+currency[0]+"/kWh)"));
+  wrapper.append(axes,plot);if(plot._mcLegend)wrapper.append(plot._mcLegend);
   if(!technical)wrapper.append(mcEl("p","muted small",mcTr("Solid: actual charging · Shaded: planned charging")));
   if(validPrice)wrapper.append(mcEl("p","muted small",
     basis[0]+" · "+currency[0]+"/kWh · "+mcTr("reference price, not an invoice")));
@@ -1348,7 +1360,15 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   setDetailLevel(level){
     if(!MC_DEPTHS.includes(level)||this.editingInProgress())return;
-    this._detailLevel=level;this.applyDetailDefaults();this.rememberViewPreferences();this.render();
+    this._detailLevel=level;
+    // A deliberate depth switch closes expert groups, not configuration.
+    for(const [scope,groups] of Object.entries(MC_OWNER_GROUPS)){
+      for(const key of Object.keys(this._folds)){
+        if(key.startsWith(scope+":")&&groups.some(([name])=>key.endsWith(":"+name)))delete this._folds[key];
+      }
+    }
+    if(level==="Basic")this._open="";
+    this.applyDetailDefaults();this.rememberViewPreferences();this.render();
   }
   rememberViewPreferences(){
     if(!this._preferenceKey)return;
@@ -3778,9 +3798,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     const pieces=[];
     if(Number.isFinite(row?.average_price_per_kwh)&&row.currency)
       pieces.push(mcTr("Average charging price")+" "+row.average_price_per_kwh.toFixed(4)+" "+row.currency+"/kWh");
-    if(Number.isFinite(row?.covered_energy_kwh))pieces.push(mcTr("Priced energy")+" "+row.covered_energy_kwh.toFixed(2)+" kWh");
-    if(row?.days_expected>0)pieces.push(row.days_available+"/"+row.days_expected+" "+mcTr("Days checked"));
-    if(row?.cost==null||row?.expected_seconds>row?.observed_seconds+0.001)pieces.push(mcTr("Partial coverage"));
+    const detailed=!onSelect||selected||this._detailLevel==="Expert";
+    if(detailed&&Number.isFinite(row?.covered_energy_kwh))pieces.push(mcTr("Priced energy")+" "+row.covered_energy_kwh.toFixed(2)+" kWh");
+    if(detailed&&row?.days_expected>0)pieces.push(row.days_available+"/"+row.days_expected+" "+mcTr("Days checked"));
+    // Partial monetary coverage is already in financeAmount.
+    if((row?.cost!=null&&row?.expected_seconds>row?.observed_seconds+0.001)||(row?.cost==null&&row?.covered_cost==null))pieces.push(mcTr("Partial coverage"));
     if(Number.isFinite(row?.unpriced_energy_kwh)&&row.unpriced_energy_kwh>0)pieces.push(mcTr("Unpriced energy")+" "+row.unpriced_energy_kwh.toFixed(2)+" kWh");
     if(row?.quality==="mixed_price_basis_or_currency")pieces.push(mcTr("Mixed price basis or currency"));
     if(row?.basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[row.basis]||row.basis));
@@ -3878,18 +3900,18 @@ class RobotixMultiChargeCard extends HTMLElement {
     const rangeButtons=mcEl("div","chips");
     for(const [period,label] of [["today","Today"],["month","This month"],["year","This year"]]){
       const button=mcButton(label,()=>{view.period=period;view.owner="";view.unattributed=false;view.day="";view.history=null;view.generation=(view.generation||0)+1;view.loading=false;this.render();});
-      if(view.period===period)button.className="active";rangeButtons.append(button);
+      if(view.period===period)button.className="active";button.setAttribute("aria-pressed",String(view.period===period));rangeButtons.append(button);
     }
     container.append(rangeButtons);
     const total=periods[view.period];
     if(!total)return;
     const periodLabel={today:"Charging cost today",month:"Charging cost this month",year:"Charging cost this year"}[view.period];
-    if(kind!=="controller")this.financePeriodRow(container,periodLabel,total);
+    this.financePeriodRow(container,kind==="controller"?"Site total":periodLabel,total);
     if(kind==="controller"){
       const groupButtons=mcEl("div","chips");
       for(const [value,label] of [["asset","By vehicle"],["charger","By charger"]]){
         const button=mcButton(label,()=>{view.group=value;view.owner="";view.unattributed=false;this.render();});
-        if(view.group===value)button.className="active";groupButtons.append(button);
+        if(view.group===value)button.className="active";button.setAttribute("aria-pressed",String(view.group===value));groupButtons.append(button);
       }
       container.append(groupButtons);
       const owners=this._data.period_costs?.[view.group]||{};
@@ -3908,7 +3930,6 @@ class RobotixMultiChargeCard extends HTMLElement {
         line.append(heading,mcEl("span","",Number.isFinite(remaining.energy_kwh)?remaining.energy_kwh.toFixed(3)+" kWh":"—"),mcEl("strong","",this.financeAmount(remaining)));
         container.append(line);
       }
-      this.financePeriodRow(container,"Site total",total);
       if(view.owner||view.unattributed)container.append(mcEl("p","small",mcTr("Selected group")+" · "+(view.unattributed?mcTr("Vehicle unknown"):configured.find(x=>x.id===view.owner)?.name||view.owner)));
     }
     this.financeSessions(container,view,kind,id,view.period);
@@ -4281,6 +4302,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!this._yamlEditorOpen||!this._data)return;
     const panel=mcEl("section","yaml-editor");
     panel.append(mcEl("h3","","Complete site configuration · YAML / JSON"));
+    if(this._hass?.user?.is_admin===false)panel.append(mcEl("p","plan-caution",mcTr("Save requires Home Assistant administrator permission")));
+    if(this._data.configuration_managed_by_yaml)panel.append(mcEl("p","plan-caution",mcTr("Legacy file-owned configuration is read-only; migrate once to GUI ownership")));
     const editor=mcEl("textarea","");
     editor.setAttribute("aria-label","YAML or JSON configuration");
     editor.setAttribute("spellcheck","false");

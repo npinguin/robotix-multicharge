@@ -116,7 +116,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     if(!upgradeVersion)throw Error("native panel instantiated predecessor card");
   }
   card.setConfig({});
-  const requests=[];
+  const requests=[],services=[];
   if(view==="overview"&&count){
     const period={start:"2026-11-23T00:00:00+01:00",end:"2026-11-23T14:00:00+01:00",cost:2.4,currency:"EUR",basis:"spot",average_price_per_kwh:0.24,covered_energy_kwh:10,observed_energy_kwh:10,expected_seconds:3600,observed_seconds:3600,days_available:1,days_expected:1};
     const periods={today:period,month:{...period,start:"2026-11-01T00:00:00+01:00",cost:12},year:{...period,start:"2026-01-01T00:00:00+01:00",cost:null,covered_cost:80,days_available:10,days_expected:300}};
@@ -139,7 +139,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
         else return {...data,actual_slots:[],observed_sessions:[],actual_history_quality:"NOT_REQUESTED"};
       }
       return data;
-    },callService:async()=>{}};
+    },callService:async(...args)=>{services.push(args);}};
   for(let elapsed=0;elapsed<400;elapsed+=10){
     if(firstLiveMs===null&&card._data)firstLiveMs=performance.now()-initialStarted;
     await new Promise(resolve=>setTimeout(resolve,10));
@@ -181,9 +181,9 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const expertOwner=[...root.querySelectorAll("[data-owner-group]")].some(el=>el.open&&visible(el));
     const authorized=visible([...root.querySelectorAll("button")].find(b=>b.textContent==="Set charging goal"))===(role==="admin");
     const before=requests.length;choose("Basic");
-    const basicAgain=selected("Basic")&&card._folds["plan:technical"]===false;
+    const basicAgain=selected("Basic")&&card._folds["plan:technical"]===false&&!root.querySelector('details[data-disclosure="asset:vehicle_0:settings"]').open;
     const preference=JSON.parse(localStorage.getItem("robotix.multicharge.view.v1.browser-"+role)||"{}");
-    const noWrites=requests.every(req=>req.type==="robotix_multicharge/get_plan")&&requests.length===before;
+    const noWrites=services.length===0&&requests.every(req=>req.type==="robotix_multicharge/get_plan")&&requests.length===before;
     document.getElementById("smoke-result").textContent=JSON.stringify({render:true,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),basic,advanced,advancedPlan,expertPlan,expertYaml,expertOwner,authorized,basicAgain,persisted:preference.detailLevel==="Basic",noWrites});return;
   }
   let navigationReset=true,financeCompact=true,visibleSafety=true;

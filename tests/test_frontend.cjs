@@ -1194,6 +1194,10 @@ async function main(){
     "Non-admin must never access native configuration transaction");
   assert.ok(find(resident.shadowRoot,"button","Edit YAML"),
     "Editor action is discoverable even when frontend admin role is unavailable");
+  find(resident.shadowRoot,"button","Edit YAML").click();
+  assert.ok(content(resident.shadowRoot).includes("Save requires Home Assistant administrator permission"),"Known non-admin sees the authorization requirement without a new editor gate");
+  assert.ok(find(resident.shadowRoot,"button","Save"),"Existing direct editor remains available for server authorization");
+  find(resident.shadowRoot,"button","Cancel").click();
   assert.ok(find(yamlCard.shadowRoot,"button","Edit YAML"),
     "File-owned origin is visible; server authority rejects any attempted write");
 
