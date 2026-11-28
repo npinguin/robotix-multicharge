@@ -535,6 +535,8 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
     """
     rows = []
     last = min(last, now)
+    price_spans = _price_spans(price_slots, first, last)
+    partition = (price_spans, [row[0] for row in price_spans])
     for uid in selected:
         owned = []
         for receipt in [*receipts, *active_sessions.values()]:
@@ -563,7 +565,7 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
                 hours = sum((right-left).total_seconds()/3600 for left, right, _ in segments)
                 kwh = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
                 complete = run["start_known"] and (run["end_known"] or run["ongoing"])
-                estimate = _run_valuation(segments, price_slots)
+                estimate = _run_valuation(segments, price_slots, partition=partition)
                 meter = None
                 if complete and energy_bindings:
                     meter_source = _binding_for_interval(energy_bindings.get(uid, ()), a, b)
@@ -666,6 +668,8 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                           receipts, active_sessions, quotes, asset_id, energy_bindings=None):
     """Enrich the existing receipt/readback, never create a second receipt."""
     result = {}
+    price_spans = _price_spans(quotes, first, last)
+    partition = (price_spans, [row[0] for row in price_spans])
     for receipt in [*receipts, *active_sessions.values()]:
         uid = receipt.get("charger_id")
         if uid not in selected or (asset_id is not None and receipt.get("asset_id") != asset_id):
@@ -695,7 +699,7 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                 metrics["observed_energy_kwh"] = round(measured, 6)
                 if energy is None:
                     metrics["average_power_kw"] = round(measured*60/duration, 6)
-                metrics.update(_run_valuation(segments, quotes) or {})
+                metrics.update(_run_valuation(segments, quotes, partition=partition) or {})
             elif energy_bindings and uid in energy_bindings:
                 # Same source/ownership/price reconciliation as civil costs.
                 # No peak power from cumulative energy or guessed time split.
