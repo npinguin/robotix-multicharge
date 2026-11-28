@@ -325,7 +325,7 @@ const MC_STYLE = [
   ".legend{display:flex;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--secondary-text-color,#65717e)}.legend-toggle{font-size:12px;border:0;padding:4px;min-height:30px;background:transparent;color:inherit}.legend-toggle[aria-pressed=false]{opacity:.5;text-decoration:line-through}",
   ".dot{display:inline-block;width:11px;height:11px;margin-right:5px;border-radius:2px}",
   ".plan-lane{margin:10px 0;border:1px solid var(--divider-color,#d8dde3);border-radius:11px;padding:11px}",
-  ".object-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:10px;margin:9px 0;align-items:stretch}.object-grid>.card{margin:0;min-width:0;display:flex;flex-direction:column}.object-grid>.expanded{min-width:0}.charger-state-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;padding:8px 0}.charger-power{padding:8px 0;border-bottom:1px solid var(--divider-color,#ddd)}@media(min-width:800px){.charger-state-grid{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}}.setup-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:0 12px}.setup-fields .field{min-width:0}.setup-fields>p{grid-column:1/-1}.goal-track,.goal-ticks{box-sizing:border-box}.session-summary{margin:8px 0;padding:8px 0;border-top:1px solid var(--divider-color,#ddd)}.session-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:7px;margin:7px 0}",
+  ".object-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:10px;margin:9px 0;align-items:stretch}.object-grid>.card{margin:0;min-width:0;display:flex;flex-direction:column}.object-grid>.expanded{min-width:0;grid-column:1/-1}.owner-draft-field{min-width:0}.owner-draft-field .field{margin:4px 0}.owner-inventory[data-owner-editor] .owner-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:6px 16px;align-items:start}.owner-draft-actions{margin-top:10px;justify-content:flex-end}.charger-state-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;padding:8px 0}.charger-power{padding:8px 0;border-bottom:1px solid var(--divider-color,#ddd)}@media(min-width:800px){.charger-state-grid{grid-template-columns:repeat(auto-fit,minmax(105px,1fr))}}.setup-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:0 12px}.setup-fields .field{min-width:0}.setup-fields>p{grid-column:1/-1}.goal-track,.goal-ticks{box-sizing:border-box}.session-summary{margin:8px 0;padding:8px 0;border-top:1px solid var(--divider-color,#ddd)}.session-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:7px;margin:7px 0}",
   ".plan-lane svg{display:block;min-width:680px;width:100%;height:auto}",
   ".plan-lane .chart{margin-top:5px}",
   ".owner-inventory{margin-top:14px;border-top:1px solid var(--divider-color,#bbb);padding-top:12px}.owner-inventory>h4{font-size:15px;margin:0 0 9px}.owner-group{margin:7px 0 12px;padding:8px 10px;border:1px solid var(--divider-color,#ccc);border-radius:8px;min-width:0}.owner-group h4{font-size:13px;margin:0 0 8px}.owner-group .pair{word-break:break-word}.owner-configure{margin-top:8px}.owner-configure a{display:inline-block;margin-top:4px}.owner-hint{font-size:12px}.owner-inventory .row{flex-wrap:wrap}",
@@ -2413,12 +2413,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       const signature=JSON.stringify([columns,...cards.map(card=>card.getAttribute("data-mc-object"))]);
       let saved=this._gridLayouts[tab];
       if(saved?.signature!==signature)saved=this._gridLayouts[tab]={signature,columns:[]};
-      if(columns===1){
-        grid.style.gridTemplateColumns="minmax(0,1fr)";
+      if(columns===1||cards.some(card=>card.classList.contains("expanded"))){
+        grid.style.gridTemplateColumns=columns===1?"minmax(0,1fr)":"repeat("+columns+",minmax(0,1fr))";
         grid.style.gridAutoRows="auto";grid.style.rowGap=gap+"px";
-        for(const card of cards){card.style.gridColumnStart="";card.style.gridRowStart="";card.style.gridRowEnd="";}
+        for(const card of cards){card.style.gridColumnStart="";card.style.gridRowStart="";card.style.gridRowEnd="";card.style.gridColumn=card.classList.contains("expanded")?"1 / -1":"";}
         return;
       }
+      for(const card of cards)card.style.gridColumn="";
       grid.style.gridTemplateColumns="repeat("+columns+",minmax(0,1fr))";
       grid.style.gridAutoRows="1px";grid.style.rowGap="0px";
       cards.forEach((card,index)=>{card.style.gridColumnStart=String((saved.columns[index]??index%columns)+1);});
@@ -2958,6 +2959,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const summary=mcEl("summary","",mcTr(scope==="asset"?"Asset settings":"Charger settings"));
     summary.addEventListener("click",event=>{
       event?.preventDefault?.();
+      if(this._unsavedInput&&this._open)return;
       this._open=open?"":key;
       this.render();
       const next=[...(this.shadowRoot?.querySelectorAll?.("details[data-disclosure]")||[])].find(node=>node.getAttribute("data-disclosure")===key+":settings");
@@ -2965,15 +2967,26 @@ class RobotixMultiChargeCard extends HTMLElement {
     });
     fold.append(summary,content);container.append(fold);
   }
-  ownerFacts(container,scope,record,primaryFields=[],showHeading=true){
+  ownerFacts(container,scope,record,primaryFields=[],showHeading=true,direct=false){
     // Every accepted persisted field appears under the one owning Device.
     // Details are compact by default and fold independently by stable ID.
     const groups=MC_OWNER_GROUPS[scope]||[];
     const wrapper=mcEl("section","owner-inventory");
     if(showHeading)wrapper.append(mcEl("h4","",mcTr("Complete object settings & sources")));
-    const covered=new Set();
+    const covered=new Set(),readers=new Map();
+    const revision=this._data?.configuration_revision;
+    const canDraft=direct&&this.canEditSettings();
+    if(direct)wrapper.setAttribute("data-owner-editor",scope+":"+record.id);
     const renderField=(parent,field)=>{
       const label=MC_OWNER_NAMES[field]||field.replace(/_/g," ");
+      if(canDraft&&!primaryFields.includes(field)&&!["id","physical_commissioned","dedicated_asset_id"].includes(field)){
+        const control=mcEl("div","owner-draft-field");
+        control.setAttribute("data-owner-field",scope+":"+record.id+":"+field);
+        const read=this.dashboardFieldControl(control,scope,record,field);
+        const initial=JSON.stringify(read());
+        readers.set(field,{read,initial});
+        parent.append(control);return;
+      }
       const line=mcEl("div","owner-field");
       const info=mcEl("div","owner-field-info");
       info.append(mcEl("div","owner-field-label",mcTr(label)),
@@ -2984,7 +2997,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       // Primary controls already have an owning editor in this view. Keep
       // expert values visible but do not mount a second editable form.
       const nativePrimary=primaryFields.includes(field)||(scope==="controller"&&["name","mode","solar_source_kind","grid_power_direction"].includes(field)&&this.ownerEntity(scope,record.id,field))||(scope==="charger"&&field==="asset"&&this.ownerEntity(scope,record.id,field));
-      if(this.canEditSettings()&&!nativePrimary&&!["id","physical_commissioned","dedicated_asset_id"].includes(field)){
+      if(!direct&&this.canEditSettings()&&!nativePrimary&&!["id","physical_commissioned","dedicated_asset_id"].includes(field)){
         const edit=mcButton(mcTr("Edit"),()=>{
           this._editingField=this._editingField===key?"":key;this.render();
         });
@@ -2992,7 +3005,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         line.append(edit);
       }
       parent.append(line);
-      if(this.canEditSettings()&&!nativePrimary&&this._editingField===key)
+      if(!direct&&this.canEditSettings()&&!nativePrimary&&this._editingField===key)
         this.dashboardEditField(parent,scope,record,field);
     };
     const fold=(title,fields,key)=>{
@@ -3000,8 +3013,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         record[field]!==undefined&&record[field]!==null&&record[field]!=="").length;
       const fieldsNode=mcEl("div","owner-fields");
       fields.forEach(field=>renderField(fieldsNode,field));
-      if(this._detailLevel==="Expert"&&this._folds[key]===undefined)this._folds[key]=true;
-      const section=this.disclosure(wrapper,key,title,fieldsNode,configured+"/"+fields.length+" "+mcTr("configured fields"));
+      if(this._folds[key]===undefined&&(this._detailLevel==="Expert"||direct&&groups[0]?.[0]===title||direct&&this._detailLevel==="Advanced"&&groups[1]?.[0]===title))this._folds[key]=true;
+      const section=this.disclosure(wrapper,key,title,fieldsNode,direct?"":configured+"/"+fields.length+" "+mcTr("configured fields"));
       section.setAttribute("data-owner-group",key);
     };
     for(const [title,fields] of groups){
@@ -3013,6 +3026,33 @@ class RobotixMultiChargeCard extends HTMLElement {
     const extra=Object.keys(record).filter(key=>!covered.has(key)&&!(scope==="charger"&&key==="physical_commissioned"));
     if(extra.length)fold("Additional owner settings",extra,
       scope+":"+record.id+":additional");
+    if(canDraft){
+      const actions=mcEl("div","dashboard-edit-actions owner-draft-actions");
+      const submit=mcButton("Save",async()=>{
+        if(revision!==this._data?.configuration_revision){
+          this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
+          this.showEditError(wrapper);return;
+        }
+        const changes={};
+        try{for(const [field,{read,initial}] of readers){
+          const value=read();if(JSON.stringify(value)!==initial)changes[field]=value;
+        }}catch(error){this._settingsFeedback={status:"rejected",message:String(error.message)};this.showEditError(wrapper);return;}
+        if(!Object.keys(changes).length)return;
+        submit.disabled=true;
+        const accepted=await this.saveSettings(scope,record.id,changes,"save",true,revision,wrapper);
+        if(!accepted||this._settingsFeedback?.status==="rejected")submit.disabled=false;
+      });
+      submit.disabled=true;
+      const cancel=mcButton("Cancel",()=>{this._settingsFeedback=null;this.render();});
+      const changed=()=>{
+        this._unsavedInput=true;
+        submit.disabled=this._settingsBusy||Boolean(this._pendingSettings)||!this.canEditSettings();
+      };
+      // Listen to both text entry and native change on controls; no write
+      // occurs before Save. Explicit Cancel rebuilds authoritative values.
+      const bind=node=>{if(["INPUT","SELECT","TEXTAREA"].includes(node.tagName)){node.addEventListener("input",changed);node.addEventListener("change",changed);}for(const child of node.children||[])bind(child);};
+      bind(wrapper);actions.append(submit,cancel);wrapper.append(actions);
+    }
     wrapper.append(mcEl("p","muted small",
       mcTr("Read from Home Assistant configuration")+" · "+
       Object.keys(record).length+" "+mcTr("configured fields")+" · "+
@@ -3576,13 +3616,6 @@ class RobotixMultiChargeCard extends HTMLElement {
       const {card,charger,obs}=this.assetCard(a,chargers,false);
       const detail=mcEl("div","details");
       if(this._open==="asset:"+a.id){
-        mcPair(detail,"Battery data",obs.soc?(obs.soc.quality+" · "+(a.soc_entity||"manual")):"Unknown");
-        if(this.canEditSettings()&&this.ownerEntity("asset",a.id,"soc_entity")){
-          const sourceEdit=mcEl("div","row");
-          sourceEdit.append(mcEl("span","muted small",mcTr("Battery source")),
-            mcButton(mcTr("Edit"),()=>this.openNative("asset",a.id,"soc_entity")));
-          detail.append(sourceEdit);
-        }
         if(charger&&a.requested_budget_amount!==undefined){
           const current=(d.active_sessions||{})[charger.id];
           if(current?.budget_quality==="qualified_effective_meter_increments"||
@@ -3599,87 +3632,7 @@ class RobotixMultiChargeCard extends HTMLElement {
           }else if(current?.requested_budget_amount!=null)
             mcPair(detail,mcTr("Budget progress"),mcTr("Unavailable"));
         }
-        const preferences=mcEl("div","configuration-rows preference-grid");
-        const preferenceFields=[
-          ["target_soc","Charging limit","%"],
-          ["requested_kwh","Requested energy","kWh"],
-          ["requested_duration_minutes","Requested charging duration","minutes"],
-          ["requested_budget_amount","Requested budget",a.requested_budget_currency||"EUR"],
-          ["minimum_soc_pct","Minimum charge before price limits","%"],
-          ["maximum_price_per_kwh","Price ceiling per kWh","currency/kWh"],
-          ["low_price_trigger_per_kwh","Immediate low-price threshold","currency/kWh"],
-          ["low_soc_trigger_pct","Immediate low-SoC threshold","%"],
-          ["opportunistic_level_pct","Opportunistic percentage","%"],
-          ["max_charge_kw","Maximum vehicle charging power","kW"],
-          ["priority","Charging priority",""],
-          ["capacity_kwh","Battery capacity","kWh"],
-          ["charge_efficiency","Charging efficiency",""]
-        ];
-        for(const [field,label,unit] of preferenceFields)this.contextualField(preferences,"asset",a,field,label,unit);
-        if(this._editingField.startsWith("asset:"+a.id+":")&&preferenceFields.some(([field])=>field===this._editingField.split(":").at(-1)))this._folds["asset:"+a.id+":preferences"]=true;
-        this.disclosure(detail,"asset:"+a.id+":preferences",
-          "Charging preferences",preferences);
-        const deadline=mcEl("div","row");
-        deadline.append(mcEl("span","",mcTr("Ready By")+" · "+mcTime(a.ready_by,d.timezone)));
-        if(this.canEditSettings()&&this.ownerEntity("asset",a.id,"ready_by"))
-          deadline.append(mcButton(mcTr("Set charging deadline"),()=>
-            this.openNative("asset",a.id,"ready_by")));
-        detail.append(deadline);
-        if(this.canEditSettings()&&this.ownerEntity("asset",a.id,"maintain_soc_until_ready_by")){
-          const maintain=this.field(detail,mcTr("Maintain SoC until Ready By"),
-            (a.maintain_soc_until_ready_by??d.asset_policy_defaults?.maintain_soc_until_ready_by)?"on":"off",null,
-            [["on",mcTr("On")],["off",mcTr("Off")]]);
-          maintain.disabled=this._settingsBusy;
-          this.stageNativeEdit(detail,[maintain],()=>this.nativeSelect("asset",a.id,"maintain_soc_until_ready_by",maintain.value),!maintain.disabled);
-        }
-        // Schedule has one resident editor; native owner fields remain in Details.
-        // Native upstream price/SoC policy remains Asset-owned and one
-        // Config Entry preference; this view never stores price decisions.
-        mcPair(detail,mcTr("Price currency"),
-          a.price_currency||mcTr("Choose currency before price limits"));
-        if(this.canEditSettings()&&this.ownerEntity("asset",a.id,"price_currency")){
-          const edit=mcButton(mcTr("Set price currency"),()=>
-            this.openNative("asset",a.id,"price_currency"));
-          edit.disabled=this._settingsBusy;
-          detail.append(edit);
-        }
-        if(this.canEditSettings()&&this.ownerEntity("asset",a.id,"earliest_start_at")){
-          detail.append(mcButton(mcTr("Set earliest start"),()=>
-            this.openNative("asset",a.id,"earliest_start_at")));
-        }
-        if(this.canEditSettings()&&this.ownerEntity("asset",a.id,"opportunistic_kind")){
-          const strategy=this.field(detail,mcTr("Opportunistic charging"),
-            a.opportunistic_kind??this._data.asset_policy_defaults?.opportunistic_kind,null,[
-              ["off",mcTr("Off")],["type1",mcTr("Type 1 — cap fraction")],
-              ["type2",mcTr("Type 2 — tomorrow price")],
-            ]);
-          strategy.disabled=this._settingsBusy;
-          this.stageNativeEdit(detail,[strategy],()=>this.nativeSelect("asset",a.id,"opportunistic_kind",strategy.value),!strategy.disabled);
-        }
-        if(this.canEditSettings()&&this.ownerEntity("asset",a.id,"continuous_charging")){
-          detail.append(mcEl("h4","",mcTr("Continuity and price strategy")));
-          const continuity=this.field(
-            detail,mcTr("Charging pattern"),
-            (a.continuous_charging??this._data.asset_policy_defaults?.continuous_charging)?"continuous":"flexible",null,[
-              ["flexible",mcTr("Flexible cheapest quarters")],
-              ["continuous",mcTr("One continuous charge")],
-            ]);
-          continuity.disabled=this._settingsBusy;
-          this.stageNativeEdit(detail,[continuity],()=>this.nativeSelect("asset",a.id,"continuous_charging",continuity.value),!continuity.disabled);
-        }
-        if(this.canEditSettings())this.ownerColorControl(detail,"asset",a);
-        for(const [field,label] of [
-          ["kind","Asset type"],["expected_connection_at","Expected"],
-          ["expires_at","Guest expiry"],["name","Asset name"]
-        ]){
-          if(!this.canEditSettings()||!this.ownerEntity("asset",a.id,field))continue;
-          const row=mcEl("div","row");
-          row.append(mcEl("span","muted small",label),mcButton("Edit",
-            ()=>this.openNative("asset",a.id,field)));
-          detail.append(row);
-        }
-        this.ownerFacts(detail,"asset",a,[...preferenceFields.map(([field])=>field),
-          ...["maintain_soc_until_ready_by","opportunistic_kind","continuous_charging","plan_color"].filter(field=>this.ownerEntity("asset",a.id,field))]);
+        this.ownerFacts(detail,"asset",a,[],false,true);
       }
       this.ownerDetails(card,"asset",a,detail);
       if(this.compactOwner(charger,a))card.className+=" compact-owner";
