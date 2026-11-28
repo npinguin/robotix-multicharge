@@ -88,7 +88,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if not row.get("render"):
         raise AssertionError(f"{label}: bundled custom card did not render")
     expected_tabs = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers"]
-    if not (metrics_tag and base_url.endswith("/ux-prior")):
+    if not (metrics_tag and base_url.endswith("/ux-prior")
+            and tuple(map(int, metrics_tag.lstrip("v").split("."))) < (0, 1, 30)):
         expected_tabs.append("Finance & Consumption")
     expected_tabs.append("Settings")
     if row["tabs"] != expected_tabs:
