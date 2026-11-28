@@ -345,7 +345,7 @@ const MC_STYLE = [
   ".topic-card{padding:14px;gap:7px}.topic-card>p{margin:0}.topic-card>.row:first-child{align-items:flex-start;gap:8px}.topic-card>.row:first-child h3{flex:1;min-width:0;font-size:17px;overflow-wrap:anywhere}.topic-card .operational-indicator{max-width:50%;text-align:right}.control-label{margin:0!important}.topic-card .topic-quick{margin-top:auto;display:grid;gap:6px}.topic-actions.charge-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.topic-actions.planning-controls{display:flex;flex-wrap:wrap;gap:6px}.topic-actions.planning-controls>button{flex:1 1 110px}.topic-actions.charge-controls>button{width:100%;min-height:42px;padding:6px}.topic-card .object-disclosure{margin:0;border-radius:7px}.topic-card .object-disclosure>summary{padding:9px 10px}.topic-card .financial-headline{margin:0}.topic-card .financial-headline .metric{padding:8px}.topic-card .vehicle-summary{margin:0}.topic-card .goal-outcome{margin:0}.topic-card .manual-summary,.manual-editor{border:1px solid var(--divider-color,#ddd);border-radius:8px;padding:10px}.topic-card .quick-assignment{margin:0}.topic-card .charger-power{min-height:30px}.topic-card .financial-headline .value{line-height:1.2}.topic-card .financial-headline .metric{min-height:65px}.topic-card:has(>details[open]){min-width:0}.object-grid:has(>.expanded),.object-grid:has(>.topic-card>details[open]){align-items:start}.settings-grid:has(>.expanded){align-items:start}.topic-card>*,.settings-card>*{min-width:0;max-width:100%;box-sizing:border-box}.topic-card .pair,.settings-card .pair,.owner-field-value{overflow-wrap:anywhere}.topic-card .session-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-period-row,.finance-group-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;padding:8px 0;align-items:center;border-bottom:1px solid var(--divider-color,#ddd);overflow-wrap:anywhere}.finance-period-note{grid-column:1/-1}.finance-group-row>button{min-width:0;white-space:normal}.finance-session-controls{flex-wrap:wrap}.finance-session-controls>.field{flex:1;min-width:0}.configuration-rows{display:grid;gap:4px;margin:10px 0}.configuration-rows .owner-field{min-width:0}.topic-card .dashboard-field-edit{min-width:0;max-width:100%}.topic-card .charge-controls button.active{font-weight:650}.compact-owner.topic-card{padding:14px}",
   ".vehicle-state>button{min-height:27px;padding:3px 7px;font-size:11px;margin-top:4px}.topic-card .plan-link>button{min-height:32px;font-size:12px}.topic-card .topic-actions.planning-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.topic-card .topic-actions.planning-controls>button{width:100%;min-height:40px}.topic-card .topic-quick{margin-top:auto}.topic-card .vehicle-state{max-width:52%}.topic-card .vehicle-target{flex-wrap:wrap}.topic-card .control-note{line-height:1.35}",
   ".topic-card>.row:first-child{align-items:center}.topic-card>.owner-group>summary{font-size:13px}.topic-card .details{margin:0}.topic-card .native-number,.settings-card .native-number{display:grid;grid-template-columns:minmax(0,1fr) minmax(110px,175px);align-items:center;gap:8px}.topic-card .native-number .row,.settings-card .native-number .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}.topic-card .native-number input,.settings-card .native-number input{width:100%;box-sizing:border-box}.topic-card .operational-indicator{font-size:13px}.topic-card .goal-outcome p{margin:3px 0}.topic-card .financial-headline .metric{min-height:64px}.topic-card .goal-outcome{padding:5px 0}.topic-card.compact-owner .vehicle-soc{font-size:26px}.topic-card .manual-editor .topic-actions>button{flex:1 1 100px}.owner-group>summary .operational-indicator{margin-left:8px}.settings-grid{align-items:stretch}.settings-card .row{gap:8px}.settings-card .row>span:nth-child(2){flex:1;min-width:0;text-align:right;overflow-wrap:anywhere}@media(max-width:600px){.topic-card .native-number,.settings-card .native-number{grid-template-columns:minmax(0,1fr) minmax(90px,135px)}.topic-card .operational-indicator{font-size:12px}}",
-  ".goal-outcome[hidden],.command-feedback[hidden],.charger-power>[hidden]{display:none!important}.finance-session-link{align-self:flex-start;border:0;background:transparent;padding:4px 0;min-height:32px;font-size:12px;color:var(--primary-color,#1976d2)}.compact-owner{padding:10px 12px}.compact-owner .vehicle-summary{margin:4px 0}.compact-owner .vehicle-soc{font-size:20px}.compact-owner .vehicle-deadline{font-size:12px}.compact-owner .goal-outcome{margin:3px 0;padding-top:3px}.compact-owner .object-disclosure{margin:3px 0}.compact-owner .overview-actions{margin:4px 0}.compact-owner .financial-headline{margin:3px 0}",
+  ".goal-outcome[hidden],.goal-outcome>[hidden],.owner-group[hidden],.command-feedback[hidden],.manual-summary[hidden],.charger-power>[hidden]{display:none!important}.finance-session-link{align-self:flex-start;border:0;background:transparent;padding:4px 0;min-height:32px;font-size:12px;color:var(--primary-color,#1976d2)}.compact-owner{padding:10px 12px}.compact-owner .vehicle-summary{margin:4px 0}.compact-owner .vehicle-soc{font-size:20px}.compact-owner .vehicle-deadline{font-size:12px}.compact-owner .goal-outcome{margin:3px 0;padding-top:3px}.compact-owner .object-disclosure{margin:3px 0}.compact-owner .overview-actions{margin:4px 0}.compact-owner .financial-headline{margin:3px 0}",
   ".object-card .controls{margin:10px 0 4px}.object-card .quick-goal{margin:10px 0;background:transparent}.object-card .details{margin-top:14px}.object-card>.small{color:var(--secondary-text-color,#667085)}",
   ".owner-inventory{margin:16px 0 0;border-top:1px solid var(--divider-color,#d9dce2);padding:12px 0 0}.owner-inventory>h4{font-size:14px;margin:0 0 8px}.owner-group{margin:6px 0;padding:0;overflow:hidden;border-radius:9px;background:var(--card-background-color,#fff)}",
   ".owner-group>summary{cursor:pointer;padding:11px 12px;font-size:13px;font-weight:600;display:list-item;list-style-position:inside;user-select:none}.owner-group>summary:hover{background:var(--secondary-background-color,#f6f8fa)}.owner-group[open]>summary{border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-summary-count{font-size:11px;font-weight:400;color:var(--secondary-text-color,#65717e);margin-left:7px}",
@@ -1743,7 +1743,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const pending=this._commandPending[charger]||(this._commandPending[charger]=[]);
     pending.push(token);this._latestCommand[charger]=token;
     this._commandFeedback[charger]={status:"requested",reason:"Pending"};
-    const submittedManualEditor=this._manualEditor===charger&&["manual_start","manual_adjust"].includes(action);
+    const submittedManualEditor=this._manualEditor===charger&&["manual_start","manual_adjust","manual_stop","auto"].includes(action);
     this.passiveRender();
     try {
       const request={type:"robotix_multicharge/command",charger_id:charger,action};
@@ -3175,11 +3175,15 @@ class RobotixMultiChargeCard extends HTMLElement {
         const value=goal.children[0];if(value?.className==="vehicle-soc")value.textContent=mcValue(current,"%");
       });
     }
-    const due=obs.next_ready_by!==undefined?obs.next_ready_by:asset.ready_by;
     const schedule=mcEl("div","row vehicle-deadline");
-    const repeat=asset.ready_by_repeat==="daily"?mcTr("Daily"):
-      ["weekly","specific_days"].includes(asset.ready_by_repeat)?mcTr("Specific days"):due?mcTr("Once"):mcTr("No deadline");
-    schedule.append(mcEl("strong","",repeat),mcEl("span","",due?mcTr("Ready By")+" · "+mcTime(due,d.timezone):""));
+    const frequency=mcEl("strong"),deadline=mcEl("span");schedule.append(frequency,deadline);
+    this.liveUpdate(()=>{
+      const current=this._data.configuration?.assets?.find(row=>row.id===asset.id);
+      const observed=this._data.observations?.assets?.[asset.id];
+      const next=observed?.next_ready_by!==undefined?observed.next_ready_by:current?.ready_by;
+      frequency.textContent=mcTr(current?.ready_by_repeat==="daily"?"Daily":["weekly","specific_days"].includes(current?.ready_by_repeat)?"Specific days":next?"Once":"No deadline");
+      deadline.textContent=next?mcTr("Ready By")+" · "+mcTime(next,this._data.timezone):"";
+    });
     summary.append(schedule);card.append(summary);
     return state;
   }
@@ -3224,15 +3228,16 @@ class RobotixMultiChargeCard extends HTMLElement {
     const labels={target_met:"Goal reached",achievable:"Goal achievable by deadline",
       planned:"Goal planned",shortfall:"Goal not covered by current plan",
       cannot_assess:"Cannot assess goal"};
-    const good=goal.status==="target_met"||(goal.status==="achievable"&&!goal.conditional);
-    const warn=["shortfall","cannot_assess"].includes(goal.status)||
-      (goal.conditional&&goal.status!=="target_met");
     const result=mcEl("div","goal-outcome");
     result.setAttribute("data-goal-status",goal.status);
-    const label=(goal.conditional&&goal.status!=="target_met"?mcTr("Indicative")+" · ":"")+
-      mcTr(labels[goal.status]||"Cannot assess goal");
-    result.append(mcIconLabel(mcEl("strong","goal-status "+(good?"confirmed":warn?"pending":""),label),
-      label,good?"check-circle-outline":warn?"alert-circle-outline":"clock-outline",good?"good":warn?"warn":"quiet"));
+    const goalHeadline=mcEl("div","goal-headline");result.append(goalHeadline);
+    const renderHeadline=current=>{
+      const positive=current.status==="target_met"||(current.status==="achievable"&&!current.conditional);
+      const caution=["shortfall","cannot_assess"].includes(current.status)||(current.conditional&&current.status!=="target_met");
+      const label=(current.conditional&&current.status!=="target_met"?mcTr("Indicative")+" · ":"")+mcTr(labels[current.status]||"Cannot assess goal");
+      goalHeadline.replaceChildren(mcIconLabel(mcEl("strong","goal-status "+(positive?"confirmed":caution?"pending":""),label),label,positive?"check-circle-outline":caution?"alert-circle-outline":"clock-outline",positive?"good":caution?"warn":"quiet"));
+    };
+    renderHeadline(goal);
     const metrics=mcEl("div","goal-metrics");
     for(const [field,caption] of [["required_grid_kwh","Required"],["planned_grid_kwh","Planned"],["shortfall_grid_kwh","Shortfall"]]){
       const cell=mcEl("div","goal-metric");
@@ -3272,13 +3277,17 @@ class RobotixMultiChargeCard extends HTMLElement {
       technical.append(mcEl("p","muted small",mcTr("Assumed minimum planning power")+
         (typeof minimum==="number"?" · "+minimum.toFixed(2)+" kW":"")));
     }
-    this.disclosure(detailsTarget||result,"goal:"+asset.id+":"+charger.id,"Planning details",technical);
-    // The goal is a planning outcome, not a physical activity indicator.
+    const technicalFold=this.disclosure(detailsTarget||result,"goal:"+asset.id+":"+charger.id,"Planning details",technical);
+    // Refresh the primary goal outcome; hide old timing/plan evidence when
+    // its snapshot changes rather than present obsolete plan as current.
+    const initialGoal=JSON.stringify(goal);
     this.liveUpdate(()=>{
       const current=this._data.goal_assessments?.[charger.id];
-      if(!current||current.asset_id!==asset.id||current.status!==goal.status||Boolean(current.conditional)!==Boolean(goal.conditional)){
-        result.hidden=true; // old plan evidence must not look current while editing
-      }else result.hidden=false;
+      const valid=current?.asset_id===asset.id;
+      const changed=!valid||JSON.stringify(current)!==initialGoal;
+      result.hidden=!valid;technicalFold.hidden=changed;
+      for(const child of result.children)if(child!==goalHeadline)child.hidden=changed;
+      if(valid){renderHeadline(current);result.setAttribute("data-goal-status",current.status);}
     });
     card.append(result);
     const socGoal=asset.target_soc!==undefined&&
@@ -3468,26 +3477,30 @@ class RobotixMultiChargeCard extends HTMLElement {
   manualChargingPanel(card,charger){
     const d=this._data,capability=d.command_capabilities?.[charger.id]||{},session=d.active_sessions?.[charger.id];
     const adjusting=Boolean(session?.resident_override);
-    if(session?.resident_override){
-      const summary=mcEl("div","manual-summary");
+    const summary=mcEl("div","manual-summary");card.append(summary);
+    this.liveUpdate(()=>{
+      const freshSession=this._data.active_sessions?.[charger.id];
+      const freshCap=this._data.command_capabilities?.[charger.id]||{};
+      summary.hidden=!freshSession?.resident_override;
+      summary.replaceChildren();
+      if(summary.hidden)return;
       summary.append(mcEl("strong","",mcTr("Manual session active")));
-      if(session.switch_only)summary.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
-      const goal=session.requested_duration_minutes!=null?session.requested_duration_minutes+" min":session.requested_kwh!=null?session.requested_kwh+" kWh":session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:session.soc_target!=null?session.soc_target+"%":mcTr("Unknown");
+      if(freshSession.switch_only)summary.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
+      const goal=freshSession.requested_duration_minutes!=null?freshSession.requested_duration_minutes+" min":freshSession.requested_kwh!=null?freshSession.requested_kwh+" kWh":freshSession.requested_budget_amount!=null?freshSession.requested_budget_amount+" "+freshSession.requested_budget_currency:freshSession.soc_target!=null?freshSession.soc_target+"%":mcTr("Unknown");
       mcPair(summary,mcTr("Charging goal"),goal);
-      mcPair(summary,mcTr("Session ends no later than"),mcTime(session.hard_stop_at,d.timezone));
-      const remaining=capability.resident_remaining;
+      mcPair(summary,mcTr("Session ends no later than"),mcTime(freshSession.hard_stop_at,this._data.timezone));
+      const remaining=freshCap.resident_remaining;
       if(remaining){
         if(Number.isFinite(remaining.minutes))mcPair(summary,"Remaining time",remaining.minutes+" min");
         if(Number.isFinite(remaining.energy_kwh))mcPair(summary,"Remaining energy",remaining.energy_kwh+" kWh");
-        if(Number.isFinite(remaining.budget))mcPair(summary,"Remaining budget",remaining.budget+" "+session.requested_budget_currency);
+        if(Number.isFinite(remaining.budget))mcPair(summary,"Remaining budget",remaining.budget+" "+freshSession.requested_budget_currency);
       }
-      if(session.target_current_a!=null){
-        const setup=d.charger_setup?.[charger.id]?.effective_electrical||charger;
-        const kw=session.target_current_a*Number(setup.voltage_v)*Number(setup.phase_count)/1000;
-        mcPair(summary,mcTr("Session power limit (kW)"),Number.isFinite(kw)&&kw>0?kw.toFixed(2)+" kW":session.target_current_a+" A");
+      if(freshSession.target_current_a!=null){
+        const setup=this._data.charger_setup?.[charger.id]?.effective_electrical||charger;
+        const kw=freshSession.target_current_a*Number(setup.voltage_v)*Number(setup.phase_count)/1000;
+        mcPair(summary,mcTr("Session power limit (kW)"),Number.isFinite(kw)&&kw>0?kw.toFixed(2)+" kW":freshSession.target_current_a+" A");
       }
-      card.append(summary);
-    }
+    });
     if((!session||adjusting)&&this.canManage()&&charger.control_owner!=="external"){
       // Explicit optional pre-start intent remains available; ordinary Start
       // uses the backend-owned default without a form.
