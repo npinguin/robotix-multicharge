@@ -3224,6 +3224,7 @@ class NativeSwitchExecutor:
                     action = "set_current"
                     adjust_configuration = deepcopy(cfg)
                 else:
+                    adjust_configuration = deepcopy(cfg)
                     self._current_pending.add(charger_id)
                     try:
                         self._sessions[charger_id] = adjusted_session
@@ -3233,8 +3234,13 @@ class NativeSwitchExecutor:
                             protective = await self._protective_stop(charger, context)
                             return result("execution_unknown", "SESSION_CHECKPOINT_NOT_PERSISTED" +
                                           (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=protective)
-                        unsafe, limit, issue = self._active_safety(charger, datetime.now(timezone.utc))
-                        if unsafe or limit or charger_id in self._stop_requested:
+                        unsafe, limit, issue = self._active_safety(self.effective_charger(charger), datetime.now(timezone.utc))
+                        latest_switch = self._switch(self.runtime.hass, entity)
+                        if latest_switch is None or latest_switch.state != "on":
+                            issue = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
+                        if not plan_authority_unchanged(adjust_configuration, self.runtime.configuration):
+                            issue = "CONFIGURATION_CHANGED_DURING_START"
+                        if unsafe or limit or issue or charger_id in self._stop_requested:
                             protective = await self._protective_stop(charger, context)
                             return result("execution_unknown", (issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE") +
                                           (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=protective)

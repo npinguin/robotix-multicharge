@@ -2603,7 +2603,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     for(const charger of chargers){
       if(!(d.observed_sessions||[]).some(row=>row.charger_id===charger.id&&row.ongoing))continue;
       const activity=mcEl("div","card");activity.append(mcEl("h3","",charger.name));
-      this.observedChargerActivity(activity,charger,true);container.append(activity);
+      this.observedChargerActivity(activity,charger);container.append(activity);
     }
     const assetHeader=mcEl("div","row");
     assetHeader.append(mcEl("h3","",mcTr("Chargeable Assets")));
@@ -3493,36 +3493,23 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
   }
   }
-  assetHistory(container,a,charger,chargers){
-    const d=this._data;
-    const recent=(d.recent_completed_sessions||d.completed_sessions||[])
-      .filter(entry=>entry.asset_id===a.id&&entry.physical_stop_confirmed===true)
-      .slice(-3).reverse();
-    const historyPanel=mcEl("div","history-values");
-    const active=charger&&d.active_sessions?.[charger.id];
-    if(active?.asset_id===a.id){
-      const panel=mcEl("div");this.sessionMetrics(panel,active,false);
-      this.disclosure(historyPanel,"asset:"+a.id+":active-session","Active session",panel);
+  activeSessionDetails(container,charger,assetId=null){
+    const session=this._data.active_sessions?.[charger.id];
+    if(!session||(assetId!==null&&session.asset_id!==assetId))return;
+    const panel=mcEl("div");
+    mcPair(panel,"Start",mcTime(session.started_at,this._data.timezone));
+    this.sessionMetrics(panel,session,false,true);
+    if(!session.resident_override){
+      const goal=session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:
+        session.requested_kwh!=null?session.requested_kwh+" kWh":session.requested_duration_minutes!=null?
+        session.requested_duration_minutes+" "+mcTr("minutes"):session.soc_target!=null?session.soc_target+"%":mcTr("Not set");
+      mcPair(panel,"Active session goal",goal);
     }
-    if(!recent.length)historyPanel.append(mcEl("p","muted small",
-      mcTr("No confirmed charging history")));
-    for(const receipt of recent){
-      const row=mcEl("div","owner-group");
-      mcPair(row,mcTr("Charger at session time"),
-        chargers.find(ch=>ch.id===receipt.charger_id)?.name||
-          mcTr("Unknown"));
-      if(receipt.charger_id&&!chargers.some(ch=>ch.id===receipt.charger_id)){
-        const technical=mcEl("div");mcPair(technical,mcTr("Stable charger ID"),receipt.charger_id);
-        this.disclosure(row,"asset:"+a.id+":historical-charger:"+receipt.ended_at,"Technical details",technical);
-      }
-      mcPair(row,mcTr("Completed"),mcTime(receipt.ended_at,d.timezone));
-      this.sessionMetrics(row,receipt,false);
-      mcPair(row,mcTr("Physical STOP confirmed"),mcTr("Yes"));
-      if(receipt.stop_reason)mcPair(row,mcTr("Session stop reason"),
-        mcReason(receipt.stop_reason));
-      historyPanel.append(row);
+    if(session.requested_budget_amount!=null){
+      mcPair(panel,"Indicative budget used",Number.isFinite(session.budget_cost)?session.budget_cost+" "+session.requested_budget_currency:mcTr("Unknown"));
+      mcPair(panel,"Budget measurement quality",mcReason(session.budget_quality||"unknown"));
     }
-    this.disclosure(container,"asset:"+a.id+":history","Charging history",historyPanel);
+    this.disclosure(container,(assetId===null?"charger:"+charger.id:"asset:"+assetId)+":active-session","Active session",panel);
   }
   assetCard(a,chargers,overview){
     const d=this._data;
@@ -3541,7 +3528,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(charger&&!overview)card.append(mcEl("p","muted small",chargerPower?.quality==="ok"&&chargerPower.value===0?mcTr("Not charging"):mcTr("Effective charging power")+" · "+mcValue(obs.effective_power_kw," kW")));
     this.assetDailyActions(card,a,charger,chargers,overview,assignment);
     card.append(...Array.from(folds.children));
-    this.assetHistory(card,a,charger,chargers);
+    if(charger)this.activeSessionDetails(card,charger,a.id);
     return {card,charger,obs};
   }
   assets(container){
@@ -3898,8 +3885,9 @@ class RobotixMultiChargeCard extends HTMLElement {
   financeSessions(container,view,kind,id,period,source=this._data){
     const d=this._data;
     const range=source.period_costs?.[kind]?.[id]?.[period]||source.period_costs?.controller?.site?.[period];
-    if(!range)return;
-    const min=source.finance_start||this.financeDate(range.start),max=source.finance_end||this.financeDate(d.period_costs?.controller?.site?.today?.start||range.end);
+    const bounds=this.financeBounds(view.period);
+    const min=source.finance_start||(range?this.financeDate(range.start):bounds[0]),max=source.finance_end||bounds[1];
+    if(!min||!max)return;
     const day=view.day&&view.day>=min&&view.day<=max?view.day:max;
     const controls=mcEl("div","row finance-session-controls");
     const date=this.field(controls,"Session date",day,"date");
@@ -3948,7 +3936,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       mcPair(detail,"Charger",name("charger",row.charger_id));mcPair(detail,"Vehicle",name("asset",attributedAsset(row,observed)));
       if(row.asset_id&&attributedAsset(row,observed)!==row.asset_id)mcPair(detail,"Original recorded vehicle (unconfirmed)",name("asset",row.asset_id));
       mcPair(detail,"Start",mcTime(row.started_at,d.timezone));mcPair(detail,"End",row.ended_at?mcTime(row.ended_at,d.timezone):mcTr("Active"));
-      this.sessionMetrics(detail,row,observed);
+      this.sessionMetrics(detail,row,observed,Boolean(row.financial));
+      if(!observed&&row.ended_at){
+        mcPair(detail,"Physical STOP confirmed",row.physical_stop_confirmed===true?mcTr("Yes"):mcTr("Unknown"));
+        if(row.charger_id)mcPair(detail,"Stable charger ID",row.charger_id);
+        if(row.asset_id)mcPair(detail,"Asset ID",row.asset_id);
+      }
       const valuation=row.financial;
       if(valuation){
         mcPair(detail,"Charging cost",this.formatCost(valuation));
@@ -4044,7 +4037,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(view.group===value)button.className="active";button.setAttribute("aria-pressed",String(view.group===value));groupButtons.append(button);
     }
     container.append(groupButtons);
-    if(!total){container.append(mcEl("p","muted small",mcTr("No data")));return;}
+    if(!total){container.append(mcEl("p","muted small",mcTr("No data")));this.financeSessions(container,view,kind,id,period,source);return;}
     this.financePeriodRow(container,"Site total",total);
     if(range)container.append(mcEl("p","muted small",mcTr("Finance snapshot")+" · "+mcTime(range.snapshot_at,this._data.timezone)));
     if(view.group!=="total"){
@@ -4093,14 +4086,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     this.financeSessions(container,view,kind,id,period,source);
   }
-  openFinance(kind,id){
+  openFinance(kind,id,day=null){
     const view=this._financeView;
-    view.period="today";view.group=kind==="controller"?"total":kind;
+    view.period=day?"custom":"today";if(day){view.rangeStart=day;view.rangeEnd=day;}view.group=kind==="controller"?"total":kind;
     view.owner=kind==="controller"?"":id;view.unattributed=false;
     view.day="";view.history=null;view.error="";view.loading=false;
     view.generation=(view.generation||0)+1;
     this._tab="Finance & Consumption";
     this.refreshFinancePeriod();
+    if(day){view.day=day;void this.loadFinanceDay(view,day);}
     if(this._queryScope){if(this._loading)this._refreshPending=true;else{this._last=0;void this.load();}}
   }
   finance(container){
@@ -4144,11 +4138,22 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(details.children.length)detailsTarget.append(details);
     const link=mcButton("View finance",()=>this.openFinance(kind,id));
     link.setAttribute("data-finance-owner",kind+":"+id);container.append(link);
+    if(kind!=="controller"){
+      const latest=(this._data.recent_completed_sessions||this._data.completed_sessions||[])
+        .filter(row=>row.ended_at&&(kind==="charger"?row.charger_id===id:row.asset_id===id))
+        .sort((a,b)=>String(b.ended_at).localeCompare(String(a.ended_at)))[0];
+      if(latest){
+        const day=this.financeDate(latest.ended_at);
+        const recent=mcButton("Last charging session",()=>this.openFinance(kind,id,day));
+        recent.setAttribute("title",mcTime(latest.ended_at,this._data.timezone));
+        recent.setAttribute("data-finance-session-owner",kind+":"+id);container.append(recent);
+      }
+    }
   }
   planCostLine(container,row,label){
     mcPair(container,mcTr(label),this.formatCost(row));
   }
-  sessionMetrics(container,row,observed){
+  sessionMetrics(container,row,observed,omitCost=false){
     const num=(v,unit,dec=2)=>typeof v==="number"&&Number.isFinite(v)?v.toFixed(dec)+" "+unit:mcTr("Unknown");
     const meter=observed?row.meter_energy_kwh:row.actual_energy_kwh;
     const derived=row.observed_energy_kwh;
@@ -4163,11 +4168,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       [typeof row.cost==="number"?"Verified energy cost":typeof row.estimated_variable_cost==="number"?"Indicative variable energy cost":"Estimated energy cost",
         num(row.cost??row.estimated_cost??row.estimated_variable_cost,
         row.currency??row.estimated_cost_currency??row.estimated_variable_cost_currency??"")]];
-    for(const [label,value] of metrics){
+    for(const [label,value] of (omitCost?metrics.slice(0,4):metrics)){
       const cell=mcEl("div","goal-metric");cell.append(mcEl("span","muted small",mcTr(label)),mcEl("strong","",value));grid.append(cell);
     }
     container.append(grid);
-    if(typeof row.cost!=="number"&&(typeof row.estimated_cost==="number"||typeof row.estimated_variable_cost==="number"))
+    if(!omitCost&&typeof row.cost!=="number"&&(typeof row.estimated_cost==="number"||typeof row.estimated_variable_cost==="number"))
       container.append(mcEl("p","muted small",mcTr("Power-derived estimate, not a bill")+" · "+
         (row.estimated_cost_basis||"effective")));
     if(observed&&row.meter_observed_at)container.append(mcEl("p","muted small",
@@ -4175,26 +4180,17 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(observed&&!row.complete_observed_window)container.append(mcEl("p","plan-caution",
       "Incomplete start/end or source coverage · observed portion only"));
   }
-  observedChargerActivity(card,charger,latestOnly=false){
-    const rows=(this._data.observed_sessions||[]).filter(row=>row.charger_id===charger.id)
-      .sort((a,b)=>String(b.ended_at).localeCompare(String(a.ended_at)));
-    if(!rows.length)return;
-    const render=row=>{
-      const panel=mcEl("div","session-summary");
-      const fresh=this._data.observations?.chargers?.[charger.id]?.power_kw;
-      const charging=row.ongoing&&fresh?.quality==="ok"&&fresh.value>0.05;
-      panel.append(mcEl("strong","",charging?"Observed charging now":"Observed charging run"),
-        mcEl("p","muted small",mcTime(row.started_at,this._data.timezone)+" – "+
-          mcTime(row.ended_at,this._data.timezone)+" · "+mcTr("Vehicle unknown")));
-      this.sessionMetrics(panel,row,true);return panel;
-    };
-    card.append(render(rows[0]));
-    if(!latestOnly&&rows.length>1){
-      const history=mcEl("div");
-      for(const row of rows.slice(1))history.append(render(row));
-      this.disclosure(card,"charger:"+charger.id+":observed","Earlier observed runs",history,
-        (rows.length-1)+" · up to 48h");
-    }
+  observedChargerActivity(card,charger){
+    const fresh=this._data.observations?.chargers?.[charger.id]?.power_kw;
+    if(fresh?.quality!=="ok"||fresh.value<=0.05||this._data.active_sessions?.[charger.id])return;
+    const row=(this._data.observed_sessions||[]).filter(row=>row.charger_id===charger.id&&row.ongoing)
+      .sort((a,b)=>String(b.ended_at).localeCompare(String(a.ended_at)))[0];
+    if(!row)return;
+    const panel=mcEl("div","session-summary");
+    panel.append(mcEl("strong","",mcTr("Observed charging now")),
+      mcEl("p","muted small",mcTime(row.started_at,this._data.timezone)+" · "+mcTr("Vehicle unknown")));
+    this.sessionMetrics(panel,row,true,true);
+    card.append(panel);
   }
   chargerSetup(card,charger,showEntry=true){
     const setup=this._data.charger_setup?.[charger.id];
@@ -4298,7 +4294,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     for(const c of chargers){
       const obs=observations[c.id]||{};
       const card=mcEl("div","card object-card topic-card");
-      const folds=mcEl("div"),historyContent=mcEl("div","history-values");
+      const folds=mcEl("div");
       card.setAttribute("data-mc-object","charger:"+c.id);
       if(this._open==="charger:"+c.id||this._editingField.startsWith("charger:"+c.id+":"))card.className+=" expanded";
       const head=mcEl("div","row");head.append(mcIconLabel(mcEl("h3","",c.name),c.name,c.kind==="on_off"?"power-socket-eu":"ev-station"),this.operationalIndicator(c));
@@ -4357,62 +4353,11 @@ class RobotixMultiChargeCard extends HTMLElement {
           }));
         }
       }
-      const session=(d.active_sessions||{})[c.id];
-      if(session){
-        mcPair(historyContent,"Active session",mcTime(session.started_at,d.timezone));
-        const sessionDetails=mcEl("div");this.sessionMetrics(sessionDetails,session,false);
-        const intent=session.requested_budget_amount!=null?
-          session.requested_budget_amount+" "+
-            (session.requested_budget_currency||"EUR"):
-          session.requested_kwh!=null?session.requested_kwh+" kWh":
-          session.requested_duration_minutes!=null?
-            session.requested_duration_minutes+" "+mcTr("minutes"):
-          session.soc_target!=null?session.soc_target+"%":mcTr("Not set");
-        mcPair(sessionDetails,mcTr("Active session goal"),intent);
-        if(session.requested_budget_amount!=null){
-          mcPair(sessionDetails,mcTr("Indicative budget used"),
-            session.budget_cost===null||session.budget_cost===undefined?
-              mcTr("Unknown"):String(session.budget_cost)+" "+
-                (session.requested_budget_currency||"EUR"));
-          mcPair(sessionDetails,mcTr("Budget measurement quality"),
-            mcReason(session.budget_quality||"unknown"));
-        }
-        this.disclosure(historyContent,"charger:"+c.id+":active-session","Active session",sessionDetails);
-      }
       // The owning native chooser already displays the assigned vehicle.
       const identity=(d.connection_identity||{})[c.id]||null;
       if(obs.connected?.quality==="ok"&&obs.connected.value===true&&
           (!identity||identity.asset_id!==c.asset))
         mcPair(card,mcTr("Connected vehicle"),mcTr("Vehicle unknown"));
-      const history=(d.recent_completed_sessions||d.completed_sessions||[]).filter(x=>x.charger_id===c.id);
-      const latest=history.length?history[history.length-1]:null;
-      if(latest){
-        const historyPanel=mcEl("div","history-values");
-        mcPair(historyPanel,"Last confirmed session",mcTime(latest.ended_at,d.timezone));
-        this.sessionMetrics(historyPanel,latest,false);
-        // Cost is shown once in the shared session metrics.
-        mcPair(historyPanel,mcTr("Original vehicle at session time"),
-          latest.asset_id?((d.configuration.assets||[]).find(a=>a.id===latest.asset_id)?.name||mcTr("Unknown")):mcTr("Anonymous charger-only session"));
-        if(latest.asset_id&&!(d.configuration.assets||[]).some(a=>a.id===latest.asset_id)){
-          const technical=mcEl("div");mcPair(technical,mcTr("Asset ID"),latest.asset_id);
-          this.disclosure(historyPanel,"charger:"+c.id+":historical-identity","Technical details",technical);
-        }
-        mcPair(historyPanel,mcTr("Physical STOP confirmed"),
-          latest.physical_stop_confirmed===true?mcTr("Yes"):mcTr("Unknown"));
-        if(latest.stop_reason)
-          mcPair(historyPanel,mcTr("Session stop reason"),mcReason(latest.stop_reason));
-
-        for(const earlier of history.slice(-4,-1).reverse()){
-          const row=mcEl("div","session-summary");
-          row.append(mcEl("strong","",mcTime(earlier.ended_at,d.timezone)));
-          this.sessionMetrics(row,earlier,false);historyPanel.append(row);
-        }
-        this.disclosure(historyContent,"charger:"+c.id+":confirmed-history",
-          "Last charging session",historyPanel,
-          mcTime(latest.ended_at,d.timezone));
-      }
-      const observed=mcEl("div");this.observedChargerActivity(observed,c);
-      if(observed.children.length)this.disclosure(historyContent,"charger:"+c.id+":observations","Observed charging runs",observed);
       const detailedActions=mcEl("div","topic-action-details");
       const powerLimits=mcEl("div","charger-limits");
       if(c.kind==="variable_current"){
@@ -4420,7 +4365,8 @@ class RobotixMultiChargeCard extends HTMLElement {
           const session=d.active_sessions?.[c.id];
           const kw=field==="set_charging_power_kw"?(session?.target_current_a!=null&&c.voltage_v&&c.phase_count?session.target_current_a*c.voltage_v*c.phase_count/1000:null):c[field];
           if(field==="set_charging_power_kw"){
-            // Live setpoint is a guarded native command, not persisted configuration.
+            // Resident session limits are edited once, in the shared session editor.
+            if(session?.resident_override){mcPair(powerLimits,mcTr(label),kw==null?mcTr("Not set"):Number(kw).toFixed(2)+" kW");continue;}
             this.nativeNumberEditor(powerLimits,"charger",c.id,field,label,kw,"kW");
             if(!this.canEditSettings()||!this.ownerEntity("charger",c.id,field))mcPair(powerLimits,mcTr(label),kw==null?mcTr("Not set"):Number(kw).toFixed(2)+" kW");
           }else this.contextualField(powerLimits,"charger",c,field,label,"kW");
@@ -4456,8 +4402,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.manualChargingPanel(card,c);
       this.chargingCommandFeedback(card,c);
       card.append(...Array.from(folds.children));
-      if(!historyContent.children.length)historyContent.append(mcEl("p","muted small",mcTr("No confirmed charging history")));
-      this.disclosure(card,"charger:"+c.id+":history","Charging history",historyContent);
+      this.activeSessionDetails(card,c);
+      this.observedChargerActivity(card,c);
       this.ownerDetails(card,"charger",c,detail);
       this.disclosure(card,stateKey,"Technical details",stateDetails);
       if(this.compactOwner(c))card.className+=" compact-owner";

@@ -183,7 +183,7 @@ This document describes public implementation boundaries, not confidential proje
 
 **Visual reference:** owner-approved five-screen presentation in the 2026-11-22 conversation. It is the design acceptance target, not permission to create a new layout. Target **≥99% fidelity** to the approved appearance; it is NOT measured or achieved yet. Engineers without the earlier conversation use the explicit screen anatomy below, then capture the original illustrated reference before any quantified claim. Real screenshots, equal seeded data and owner review determine final acceptance.
 
-**Target: exactly six tabs in this order:** **Overview → Charging Plan → Chargeable Assets → Chargers → Finance & Consumption → Settings**. Owner decision 28 November supersedes the earlier five-tab restriction; the current frontend still has five tabs until implementation. One self-contained bundled frontend, no alternative dashboard, redundant scheduler or external frontend dependency. Native HA devices/entities remain independently usable.
+**Target: exactly six tabs in this order:** **Overview → Charging Plan → Chargeable Assets → Chargers → Finance & Consumption → Settings**. Owner decision 28 November supersedes the earlier five-tab restriction; the development candidate now implements six tabs, qualification remains separate. One self-contained bundled frontend, no alternative dashboard, redundant scheduler or external frontend dependency. Native HA devices/entities remain independently usable.
 
 | Tab | Visible screen anatomy in the approved order | Required interaction |
 | --- | --- | --- |

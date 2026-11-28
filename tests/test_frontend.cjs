@@ -365,7 +365,7 @@ async function main(){
 
   const evse=new Card();evse.setConfig({});
   evse.hass={user:{is_admin:true},language:"en",states:{},
-    callWS:async()=>owners};
+    callWS:async request=>request.history_date?{...owners,start:request.history_date+"T00:00:00+01:00",end:request.history_date+"T23:59:59+01:00",snapshot_at:request.history_date+"T23:59:59+01:00",actual_history_quality:"SESSION_HISTORY",active_sessions:{},observed_sessions:[]}:owners};
   await new Promise(resolve=>setImmediate(resolve));
   evse._tab="Chargers";evse.render();
   find(evse.shadowRoot,"summary","Charger settings").click();
@@ -375,8 +375,7 @@ async function main(){
                       "Electrical hardware & circuit",
                       "Native Charger control switch","Circuit breaker limit",
                       "Cumulative Charger energy meter",
-                      "Original vehicle at session time",
-                      "historical_guest","Activation","Charging session","Charging state"]){
+                      "View finance","Last charging session","Activation","Charging session","Charging state"]){
     assert.ok(evseText.includes(label),"Charger owner must expose "+label);
   }
   const chargerFolds=[];
@@ -387,18 +386,17 @@ async function main(){
   assert.equal(chargerFolds.length,3,
     "Every persisted Charger group must remain in its owning foldable row");
   assert.ok(chargerFolds.every(row=>row.open===false));
-  const historyFold=[];
-  visit(evse.shadowRoot,node=>{
-    if(node.tag==="details"&&node.attributes["data-disclosure"]===
-       "charger:drive:history")historyFold.push(node);
-  });
-  assert.equal(historyFold.length,1,"Historical session must stay available");
-  assert.equal(historyFold[0].open,false,
-    "Previous sessions do not overwhelm the daily Charger status");
+  assert.ok(!evseText.includes("historical_guest"),"Operational cards do not duplicate historical receipt detail");
   assert.ok(evseText.includes("sensor.charge_energy"));
   assert.ok(evseText.includes("garage"));
-  assert.ok(evseText.includes("USER_STOP")||evseText.includes("User stop"),
-    "Receipt must show physical STOP reason");
+  find(evse.shadowRoot,"button","Last charging session").click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(evse._tab,"Finance & Consumption");
+  assert.equal(evse._financeView.owner,"drive");
+  assert.equal(evse._financeView.day,"2026-11-21");
+  const historyText=content(evse.shadowRoot);
+  assert.ok(historyText.includes("historical_guest"),"Historical identity survives owner deep link");
+  assert.ok(historyText.includes("USER_STOP")||historyText.includes("User stop"),"Receipt retains physical STOP reason");
   const ro=new Card();ro.setConfig({});
   ro.hass={user:{is_admin:false},states:{},callWS:async()=>owners};
   await new Promise(resolve=>setImmediate(resolve));
