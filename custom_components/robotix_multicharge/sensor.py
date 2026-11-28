@@ -27,6 +27,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
+    started = runtime.platform_setup_started("sensor")
     cfg = runtime.configuration
     entities = [_LogicalReadinessSensor("controller", cfg["controller"], runtime)]
     entities.extend(
@@ -99,6 +100,7 @@ async def async_setup_entry(
             # translation_key. Delete the explicit name to use native translations.
             del entity._attr_name
     async_add_entities(entities)
+    runtime._record_performance("setup_sensor_submit", started)
 
 
 class _NativeMultiChargeSensor(SensorEntity):
