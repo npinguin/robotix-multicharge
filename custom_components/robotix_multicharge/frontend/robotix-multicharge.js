@@ -2982,6 +2982,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(canDraft&&!primaryFields.includes(field)&&!["id","physical_commissioned","dedicated_asset_id"].includes(field)){
         const control=mcEl("div","owner-draft-field");
         control.setAttribute("data-owner-field",scope+":"+record.id+":"+field);
+        if(["phase_limits_a","phase_ids","ready_by_weekdays","charging_windows","connected_states","disconnected_states"].includes(field))control.append(mcEl("p","muted small",mcTr(label)));
         const read=this.dashboardFieldControl(control,scope,record,field);
         const initial=JSON.stringify(read());
         readers.set(field,{read,initial});
