@@ -12,6 +12,7 @@ import logging
 from collections import deque
 from time import perf_counter, monotonic
 from datetime import datetime, timedelta, timezone
+from copy import deepcopy
 
 from .const import (DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
@@ -219,6 +220,66 @@ class MultiChargeRuntime:
                          for uid, row in self.executor.session_snapshot().items())),
             self.executor.session_history_revision,
         )
+
+    async def read_finance_period(self, first_day, last_day):
+        """One bounded read projection using existing daily/native-statistic evidence.
+
+        Do not run the physical planner or query full-range raw Recorder states.
+        Missing archive slices stay missing, never written or revalued here.
+        """
+        at = datetime.now(timezone.utc)
+        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
+        days = civil_cost_days(at, zone, first_day, last_day)
+        identity = self._current_session_cost_identity()
+        cfg = deepcopy(self.configuration)
+        bindings = deepcopy(self.power_bindings)
+        receipts = self.executor.completed_sessions()
+        available = ({day: deepcopy(row) for day, row in self._daily_costs.items()
+                      if day in days} if self._cost_time_zone == zone else {})
+        today = next(reversed(civil_cost_days(at, zone)))
+        incomplete_days = set()
+        # Existing daily projections take precedence; native statistics may
+        # provide older closed days, read in the same 31-day bound as backfill.
+        missing = [day for day in days if day not in available and day != today]
+        while missing:
+            # Consecutive date windows bound the native statistic time range
+            # even when the missing dates are sparse.
+            limit = datetime.fromisoformat(missing[0]).date() + timedelta(days=30)
+            window = {day: days[day] for day in missing[:31]
+                      if datetime.fromisoformat(day).date() <= limit}
+            missing = [day for day in missing if day not in window]
+            archived = await read_archive(self.hass, self.statistics_namespace, window,
+                                          cfg, bindings, receipts)
+            if not self.active or identity != self._current_session_cost_identity():
+                raise ValueError("financial snapshot changed; retry")
+            if archived is None:
+                continue
+            for day, (a, b) in window.items():
+                slices = hour_slices(a, b)
+                pieces = {key: archived[key] for key in slices if key in archived}
+                if pieces:
+                    available[day] = merge_slices(pieces)
+                    if len(pieces) != len(slices):
+                        incomplete_days.add(day)
+        if not self.active or identity != self._current_session_cost_identity():
+            raise ValueError("financial snapshot changed; retry")
+        keys = list(days)
+        periods = {"selected": keys}
+        for day in keys:
+            # Keep a bounded, readable daily/monthly breakdown using the
+            # exact same per-owner aggregation as the selected total.
+            label = day if len(keys) <= 45 else day[:7]
+            periods.setdefault(label, []).append(day)
+        totals = civil_period_costs(days, available, periods, incomplete_days=incomplete_days)
+        return {
+            "finance_start": keys[0], "finance_end": keys[-1],
+            "snapshot_at": at.isoformat(), "timezone": zone,
+            "configuration_revision": identity[0],
+            "period_costs": totals,
+            "period_reconciliation": period_cost_reconciliation(totals),
+            "finance_slices": [{"key": label, "start": dates[0], "end": dates[-1]}
+                               for label, dates in periods.items() if label != "selected"],
+        }
 
     async def refresh_session_costs(self):
         """Shared session and civil-period projections, bounded Recorder work.
@@ -1288,8 +1349,9 @@ class MultiChargeRuntime:
             else:
                 activity = "unknown"
             capability = capabilities.get(uid, {})
-            goal_reason = (capability.get("reason") if charger.get("asset") is not None
-                           else capability.get("manual_one_off_reason"))
+            duration_default = capability.get("resident_default_kind") == "duration"
+            goal_reason = (capability.get("resident_default_reason") if duration_default
+                           else capability.get("reason"))
             if goal_reason == "MANUAL_START_REQUIRES_FORCE_CHARGE" and charger.get("asset") is not None:
                 # A disabled manual action is not the readiness of an
                 # automatic charging plan. Use the same planner evidence.
@@ -1368,9 +1430,12 @@ class MultiChargeRuntime:
                 problem_reason = "CURRENT_PLUG_ASSET_UNCONFIRMED"
             else:
                 problem_reason = blocking or reason or goal_reason or "CONNECTION_UNCONFIRMED"
-            if (charger.get("kind") == "on_off" and asset_id is None and switch is not None
-                    and switch.state == "off" and capability.get("resident_goal_reasons", {}).get("duration") == "READY"
-                    and not actual_fault and not blocking):
+            if (charger.get("kind") == "on_off" and duration_default and switch is not None
+                    and switch.state == "off" and capability.get("resident_default_reason") == "READY"
+                    and not actual_fault):
+                # A legitimate switch-only default does not require planner
+                # demand or independent-power evidence. Keep source quality
+                # visible without calling the equipment faulty.
                 problem = False
             if actual_fault:
                 problem_reason = reason if readiness in ("error", "unavailable") else "CONFLICTING_PHYSICAL_STATE"

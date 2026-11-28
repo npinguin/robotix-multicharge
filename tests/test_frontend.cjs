@@ -176,6 +176,24 @@ function content(node){
   let text="";visit(node,x=>{if(x.textContent)text+=x.textContent+"\n";});return text;
 }
 async function main(){
+  // Pending UI readback is not a cross-charger lock. STOP can preempt
+  // its own START too; duplicate STOP and late START feedback are guarded.
+  const concurrent=new Card(), pendingCommands=[];
+  concurrent.render=()=>{};concurrent.load=async()=>{};
+  concurrent._hass={user:{is_admin:true},callWS:req=>new Promise(resolve=>pendingCommands.push({req,resolve}))};
+  const starting=concurrent.command("a","manual_start",{duration_minutes:30});
+  const otherStop=concurrent.command("b","manual_stop");
+  const ownStop=concurrent.command("a","manual_stop");
+  await concurrent.command("a","manual_stop");
+  await concurrent.command("a","manual_start",{duration_minutes:30});
+  assert.deepEqual(pendingCommands.map(x=>[x.req.charger_id,x.req.action]),[["a","manual_start"],["b","manual_stop"],["a","manual_stop"]]);
+  pendingCommands[2].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await ownStop;
+  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED");
+  pendingCommands[0].resolve({status:"rejected",reason:"START_PREEMPTED"});await starting;
+  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED","late START must not overwrite newer STOP");
+  pendingCommands[1].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await otherStop;
+  assert.deepEqual(concurrent._commandPending,{});
+
   // A slow Recorder request must not hold live controls, command readback
   // or configuration refresh behind history. Reject obsolete enrichments.
   const slowHistoryCard=new Card();
@@ -347,7 +365,7 @@ async function main(){
 
   const evse=new Card();evse.setConfig({});
   evse.hass={user:{is_admin:true},language:"en",states:{},
-    callWS:async()=>owners};
+    callWS:async request=>request.history_date?{...owners,start:request.history_date+"T00:00:00+01:00",end:request.history_date+"T23:59:59+01:00",snapshot_at:request.history_date+"T23:59:59+01:00",actual_history_quality:"SESSION_HISTORY",active_sessions:{},observed_sessions:[]}:owners};
   await new Promise(resolve=>setImmediate(resolve));
   evse._tab="Chargers";evse.render();
   find(evse.shadowRoot,"summary","Charger settings").click();
@@ -357,8 +375,7 @@ async function main(){
                       "Electrical hardware & circuit",
                       "Native Charger control switch","Circuit breaker limit",
                       "Cumulative Charger energy meter",
-                      "Original vehicle at session time",
-                      "historical_guest","Activation","Charging session","Charging state"]){
+                      "View finance","Last charging session","Activation","Charging session","Charging state"]){
     assert.ok(evseText.includes(label),"Charger owner must expose "+label);
   }
   const chargerFolds=[];
@@ -369,18 +386,17 @@ async function main(){
   assert.equal(chargerFolds.length,3,
     "Every persisted Charger group must remain in its owning foldable row");
   assert.ok(chargerFolds.every(row=>row.open===false));
-  const historyFold=[];
-  visit(evse.shadowRoot,node=>{
-    if(node.tag==="details"&&node.attributes["data-disclosure"]===
-       "charger:drive:history")historyFold.push(node);
-  });
-  assert.equal(historyFold.length,1,"Historical session must stay available");
-  assert.equal(historyFold[0].open,false,
-    "Previous sessions do not overwhelm the daily Charger status");
+  assert.ok(!evseText.includes("historical_guest"),"Operational cards do not duplicate historical receipt detail");
   assert.ok(evseText.includes("sensor.charge_energy"));
   assert.ok(evseText.includes("garage"));
-  assert.ok(evseText.includes("USER_STOP")||evseText.includes("User stop"),
-    "Receipt must show physical STOP reason");
+  find(evse.shadowRoot,"button","Last charging session").click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(evse._tab,"Finance & Consumption");
+  assert.equal(evse._financeView.owner,"drive");
+  assert.equal(evse._financeView.day,"2026-11-21");
+  const historyText=content(evse.shadowRoot);
+  assert.ok(historyText.includes("historical_guest"),"Historical identity survives owner deep link");
+  assert.ok(historyText.includes("USER_STOP")||historyText.includes("User stop"),"Receipt retains physical STOP reason");
   const ro=new Card();ro.setConfig({});
   ro.hass={user:{is_admin:false},states:{},callWS:async()=>owners};
   await new Promise(resolve=>setImmediate(resolve));
@@ -785,7 +801,7 @@ async function main(){
   }];
   minimalData.command_capabilities={plug:{
     manual_one_off_allowed:false,
-    resident_start_allowed:false, resident_goal_reasons:{duration:"PHYSICAL_CONNECTION_UNVERIFIED"},
+    resident_start_allowed:false, resident_default_kind:"duration",resident_default_reason:"PHYSICAL_CONNECTION_UNVERIFIED",resident_duration_default_minutes:30,resident_goal_reasons:{duration:"PHYSICAL_CONNECTION_UNVERIFIED"},
     manual_one_off_reason:"PHYSICAL_CONNECTION_UNVERIFIED",
     start_allowed:false,stop_allowed:false
   }};
@@ -802,7 +818,7 @@ async function main(){
   };
   await new Promise(resolve=>setImmediate(resolve));
   find(minimalCard.shadowRoot,"button","Chargers").click();
-  find(minimalCard.shadowRoot,"button","Start charging").click();
+  find(minimalCard.shadowRoot,"button","Charging options").click();
   assert.ok(content(minimalCard.shadowRoot).includes("Manual charging"),
     "An unassigned Charger must show bounded manual preparation even before commissioning");
   assert.ok(content(minimalCard.shadowRoot).includes("Connection not verified"),
@@ -829,6 +845,7 @@ async function main(){
   minimalData.command_capabilities.plug.manual_one_off_allowed=true;
   minimalData.command_capabilities.plug.resident_start_allowed=true;
   minimalData.command_capabilities.plug.resident_goal_reasons.duration="READY";
+  minimalData.command_capabilities.plug.resident_default_reason="READY";
   minimalData.command_capabilities.plug.manual_one_off_reason="READY";
   await minimalCard.load();
   const enabledStart=find(minimalCard.shadowRoot,"button","Start manual charging");
@@ -845,7 +862,7 @@ async function main(){
     duration:"READY",energy:"MEASURED_ENERGY_METER_REQUIRED",budget:"BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"
   };
   await minimalCard.load();
-  find(minimalCard.shadowRoot,"button","Start charging").click();
+  find(minimalCard.shadowRoot,"button","Charging options").click();
   const goalPicker=finiteInput(minimalCard,"Charging goal");
   goalPicker.value="budget";goalPicker.events.change();
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)"),undefined,
@@ -976,6 +993,8 @@ async function main(){
   const viewCard=new Card();
   viewCard.hass={user:{id:"view-user",is_admin:true},states:{},callWS:async()=>fixture};
   await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(find(viewCard.shadowRoot,"button","Expert"));find(viewCard.shadowRoot,"button","Expert").click();
+  assert.equal(viewCard._detailLevel,"Expert");assert.equal(viewCard._folds["plan:technical"],true);
   viewCard.selectViewRange("both","charger:drive");
   await new Promise(resolve=>setImmediate(resolve));
   const reopened=new Card();
@@ -984,6 +1003,9 @@ async function main(){
     callWS:async msg=>{viewCalls.push(msg);return fixture;}};
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reopened._day,"both");
+  assert.equal(reopened._detailLevel,"Expert");assert.equal(reopened._folds["plan:technical"],true);
+  assert.ok(!viewCalls.some(msg=>msg.type!=="robotix_multicharge/get_plan"),"Detail level never writes settings or commands");
+  reopened.setDetailLevel("Basic");assert.equal(reopened._folds["plan:technical"],false);
   assert.equal(reopened._filter,"charger:drive");
   assert.equal(viewCalls[0].day,"both");
   assert.ok(!viewCalls[0].charger_id,"restored filter is validated against current configuration");
@@ -1023,7 +1045,7 @@ async function main(){
   await minimalCard.load();
   assert.equal(minimalCard._manualEditor,"","Changed configuration invalidates an old authorization context");
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)"),undefined);
-  find(minimalCard.shadowRoot,"button","Start charging").click();
+  find(minimalCard.shadowRoot,"button","Charging options").click();
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)").value,"30","Fresh draft uses the default, not stale input");
   const residentMinimal=new Card();
   residentMinimal.setConfig({});
@@ -1037,7 +1059,7 @@ async function main(){
   // never displayed as a verified bill or written back to HA persistence.
   const pricedData=JSON.parse(JSON.stringify(fixture));
   pricedData.completed_sessions=[{
-    charger_id:"drive",asset_id:"car",ended_at:"2026-11-22T12:30:00+01:00",
+    charger_id:"drive",asset_id:"car",started_at:"2026-11-22T11:30:00+01:00",ended_at:"2026-11-22T12:30:00+01:00",
     actual_energy_kwh:1.5,energy_quality:"measured",cost:null,currency:null,
     cost_quality:"unknown",physical_stop_confirmed:true,
     estimated_variable_cost:0.42,estimated_variable_cost_currency:"EUR",
@@ -1048,9 +1070,11 @@ async function main(){
   const pricedCard=new Card();
   pricedCard.setConfig({});
   pricedCard.hass={user:{is_admin:false},states:{},
-    callWS:async()=>pricedData};
+    callWS:async request=>request.history_date?{...pricedData,start:request.history_date+"T00:00:00+01:00",end:request.history_date+"T23:59:59+01:00",snapshot_at:request.history_date+"T23:59:59+01:00",actual_history_quality:"SESSION_HISTORY",active_sessions:{},observed_sessions:[]}:pricedData};
   await new Promise(resolve=>setImmediate(resolve));
   find(pricedCard.shadowRoot,"button","Chargers").click();
+  find(pricedCard.shadowRoot,"button","Last charging session").click();
+  await new Promise(resolve=>setImmediate(resolve));
   const pricedText=content(pricedCard.shadowRoot);
   assert.ok(pricedText.includes("Indicative variable energy cost"),
     "Multi-tariff measured power estimate must have a distinct honest label");
@@ -1189,6 +1213,10 @@ async function main(){
     "Non-admin must never access native configuration transaction");
   assert.ok(find(resident.shadowRoot,"button","Edit YAML"),
     "Editor action is discoverable even when frontend admin role is unavailable");
+  find(resident.shadowRoot,"button","Edit YAML").click();
+  assert.ok(content(resident.shadowRoot).includes("Save requires Home Assistant administrator permission"),"Known non-admin sees the authorization requirement without a new editor gate");
+  assert.ok(find(resident.shadowRoot,"button","Save"),"Existing direct editor remains available for server authorization");
+  find(resident.shadowRoot,"button","Cancel").click();
   assert.ok(find(yamlCard.shadowRoot,"button","Edit YAML"),
     "File-owned origin is visible; server authority rejects any attempted write");
 
@@ -1472,12 +1500,13 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(residentPanelCalls[0]?.type,"robotix_multicharge/get_plan");
   assert.equal(residentPanel._card._data,fixture);
-  for(const view of ["Overview","Charging Plan","Chargeable Assets","Chargers","Settings"]){
+  for(const view of ["Overview","Charging Plan","Chargeable Assets","Chargers","Finance & Consumption","Settings"]){
     residentPanel._card._tab=view;
     residentPanel._card.render();
     assert.ok(content(residentPanel._card.shadowRoot).length>0,
       "resident sidebar renders "+view);
   }
+  assert.equal(residentPanelCalls.filter(r=>r.type!=="robotix_multicharge/get_plan").length,0,"Finance navigation never writes");
   assert.ok(commands.length>0);
   assert.equal(commands[0].type,"robotix_multicharge/get_plan");
   // A newly installed Controller with no Chargers must not show an empty
@@ -1891,6 +1920,14 @@ async function main(){
   assert.ok(nativeCalls.some(c=>c.args.entity_id==="select.car_color"&&
     c.args.option==="blue"),"vehicle palette is changed through its own HA entity");
   card._tab="Chargers";card._open="";card.render();
+  const assignmentEdit=()=>{let button;visit(card.shadowRoot,node=>{if(node.attributes["data-edit-assignment"]==="drive")button=node;});return button;};
+  assert.ok(assignmentEdit(),"Assignment has a direct Edit action");
+  const beforeAssignment=nativeCalls.length;
+  assignmentEdit().click();
+  let emptyCancel;visit(card.shadowRoot,node=>{if(node.attributes["data-native-edit-for"]==="mc-vehicle-drive")emptyCancel=find(node,"button","Cancel");});
+  assert.ok(emptyCancel&&!emptyCancel.disabled);emptyCancel.click();
+  assert.equal(nativeCalls.length,beforeAssignment,"Open and cancel unchanged assignment must not write");
+  assignmentEdit().click();
   const quicks=[];
   visit(card.shadowRoot,node=>{
     if(node.tag==="select"&&node.attributes?.["data-quick-assignment"]==="drive")
@@ -1916,6 +1953,11 @@ async function main(){
     "Unassigned asset offers assignment directly on Overview");
   // Preserve the independent native Charger-side workflow.
   card._tab="Chargers";card._open="";card.render();
+  assert.equal(card._editingField,"charger:drive:asset","Do not close a pending native selection as if confirmed");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"none",attributes:{options:["none","Family car"]}}}};
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(card._editingField,"","Actual native readback closes the assignment editor");
+  assignmentEdit().click();
   const nativeQuick=[];
   visit(card.shadowRoot,node=>{
     if(node.tag==="select"&&node.attributes?.["data-quick-assignment"]==="drive")nativeQuick.push(node);
@@ -1924,6 +1966,8 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(fixture.configuration.chargers[0].asset,"car",
     "Native Charger selection persists in the canonical object");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"]}}}};
+  await new Promise(resolve=>setImmediate(resolve));
   card._tab="Chargers";card._open="";card.render();
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
   assert.ok(content(card.shadowRoot).includes("Plan color"));
@@ -2006,8 +2050,8 @@ async function main(){
   card.render();
   const blockedStart=find(card.shadowRoot,"button","Start charging");
   assert.ok(blockedStart,"Uncommissioned hardware exposes preparation, not an optimistic physical action");
-  if(!blockedStart.disabled){blockedStart.click();assert.ok(find(card.shadowRoot,"button","Start manual charging").disabled);card._manualEditor="";}
-  fixture.command_capabilities={drive:{start_allowed:true,stop_allowed:true,reason:"READY",resident_start_allowed:true,resident_goal_reasons:{goal:"READY"},control_mode:"Automatic",auto_allowed:true}};
+  assert.ok(blockedStart.disabled,"No backend default admission means direct Start is disabled");
+  fixture.command_capabilities={drive:{start_allowed:true,stop_allowed:true,reason:"READY",resident_start_allowed:true,resident_default_kind:"goal",resident_default_reason:"READY",resident_duration_default_minutes:30,resident_goal_reasons:{goal:"READY"},control_mode:"Automatic",auto_allowed:true}};
   const beforeStopPower=fixture.observations.chargers.drive.power_kw;
   for(const power of [{quality:"ok",value:0},{quality:"unavailable",value:null}]){
     fixture.observations.chargers.drive.power_kw=power;
@@ -2031,8 +2075,9 @@ async function main(){
   assert.ok(find(card.shadowRoot,"button","Start charging"));
   const beforeStart=commands.filter(c=>c.type==="robotix_multicharge/command").length;
   find(card.shadowRoot,"button","Start charging").click();
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeStart,"Opening manual settings never energizes");
-  find(card.shadowRoot,"button","Start manual charging").click();
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeStart+1,"One click dispatches one authorized backend-default command");
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).duration_minutes,undefined,"The frontend does not select a default duration");
+  assert.equal(find(card.shadowRoot,"button","Start manual charging"),undefined,"Direct Start requires no second confirmation");
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_start"),
             "Start button must invoke real native WS command API");

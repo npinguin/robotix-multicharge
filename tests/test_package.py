@@ -58,12 +58,12 @@ class PackageTest(unittest.TestCase):
         self.assertIn('data={"source": "ui", "configuration": cfg}', source)
         self.assertNotIn("services.async_call(", source)
 
-    def test_native_five_view_frontend_is_bundled(self):
+    def test_native_six_view_frontend_is_bundled(self):
         source = (COMPONENT / "frontend" / "robotix-multicharge.js").read_text(
             encoding="utf8"
         )
         for title in (
-            "Overview", "Charging Plan", "Chargeable Assets", "Chargers",
+            "Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Finance & Consumption",
             "Settings", "Charging site", "Sources & bindings",
             "Charging strategy", "Safety & limits", "Integrations",
         ):

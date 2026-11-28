@@ -624,6 +624,33 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls.calls, [])
         self.assertEqual(restored.executor.capabilities()["evse"]["control_mode"], "Automatic")
 
+    async def test_resident_default_duration_without_asset(self):
+        rt, sources, services = rig(mode="Automatic")
+        charger = rt.configuration["chargers"][0]
+        charger.pop("asset", None)
+        charger.pop("dedicated_asset_id", None)
+        rt.refresh()
+        cap = rt.executor.capabilities()["evse"]
+        self.assertEqual(cap["resident_default_kind"], "duration")
+        self.assertEqual(cap["resident_default_reason"], "READY")
+        result = await rt.executor.execute("evse", "manual_start")
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_duration_minutes"],
+                         cap["resident_duration_default_minutes"])
+        self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+
+    async def test_resident_default_does_not_replace_blocked_configured_goal(self):
+        rt, sources, services = rig(mode="Automatic")
+        sources["sensor.meter"].state = "unavailable"
+        rt.refresh()
+        cap = rt.executor.capabilities()["evse"]
+        self.assertEqual(cap["resident_default_kind"], "goal")
+        self.assertNotEqual(cap["resident_default_reason"], "READY")
+        self.assertEqual(cap["resident_goal_reasons"]["duration"], "READY")
+        result = await rt.executor.execute("evse", "manual_start")
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertEqual(services.calls, [])
+
     async def test_resident_manual_goal_and_auto_active_stop(self):
         rt, sources, services = rig(mode="Automatic")
         result = await rt.executor.execute("evse", "manual_start")
@@ -646,14 +673,61 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sources["switch.evse_control"].state, "off")
         self.assertEqual(rt.executor.capabilities()["evse"]["control_mode"], "Stopped")
 
+    async def test_adjust_resident_session_preserves_identity_and_meter(self):
+        rt, sources, services = rig(mode="Automatic")
+        original = rt.configuration["assets"][0].copy()
+        result = await rt.executor.execute("evse", "manual_start", manual_request={"duration_minutes": 30})
+        self.assertEqual(result["status"], "confirmed", result)
+        before = rt.executor.session_snapshot()["evse"]
+        sources["sensor.meter"].state = "5.25"
+        sources["sensor.meter"].last_updated = datetime.now(timezone.utc)
+        request = {"session_started_at": before["started_at"], "energy_kwh": 1.5}
+        result = await rt.executor.execute("evse", "manual_adjust", manual_request=request)
+        self.assertEqual(result["status"], "confirmed", result)
+        after = rt.executor.session_snapshot()["evse"]
+        self.assertEqual(after["started_at"], before["started_at"])
+        self.assertEqual(after["intent_key"], before["intent_key"])
+        self.assertEqual(after["starting_energy_kwh"], before["starting_energy_kwh"])
+        self.assertEqual(after["actual_energy_kwh"], 0.25)
+        self.assertEqual(after["requested_kwh"], 1.5)
+        self.assertEqual(rt.configuration["assets"][0], original)
+        self.assertEqual([x[1] for x in services.calls], ["turn_on"])
+        stale = await rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": "stale", "duration_minutes": 60})
+        self.assertEqual(stale["status"], "rejected")
+        rejected = await rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": before["started_at"], "cost_amount": 5, "currency": "EUR"})
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_kwh"], 1.5)
+        configured = await rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": before["started_at"], "use_asset_goal": True})
+        self.assertEqual(configured["status"], "confirmed", configured)
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_kwh"], original["requested_kwh"])
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["actual_energy_kwh"], 0.25)
+        self.assertEqual(rt.configuration["assets"][0], original)
+        stopped = await rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": before["started_at"], "energy_kwh": 0.2})
+        self.assertEqual(stopped["status"], "confirmed", stopped)
+        self.assertEqual([x[1] for x in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(len(rt.executor.completed_sessions()), 1)
+
     async def test_resident_manual_restart_holds_auto_until_reconciled(self):
         rt, sources, _ = rig(mode="Automatic")
         result = await rt.executor.execute("evse", "manual_start",
                                            manual_request={"duration_minutes": 30})
         self.assertEqual(result["status"], "confirmed", result)
+        original = rt.executor.session_snapshot()["evse"]
+        result = await rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": original["started_at"], "duration_minutes": 60})
+        self.assertEqual(result["status"], "confirmed", result)
         snapshot = rt.executor.export_state()
+        checkpoint = snapshot["interrupted_sessions"]["evse"]["session"]
+        self.assertEqual(checkpoint["started_at"], original["started_at"])
+        self.assertEqual(checkpoint["intent_key"], original["intent_key"])
+        self.assertEqual(checkpoint["requested_duration_minutes"], 60)
         restored, observed, services = rig(mode="Automatic")
         restored.executor.restore_state(snapshot)
+        self.assertEqual(restored.executor.export_state()["interrupted_sessions"]["evse"]["session"], checkpoint)
         self.assertTrue(restored.executor.capabilities()["evse"]["paused"])
         self.assertFalse(restored.executor.capabilities()["evse"]["auto_allowed"])
         self.assertEqual(restored.executor.session_snapshot(), {})
@@ -683,6 +757,68 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(slot.start < end for slot in slots))
         self.assertTrue(any(slot.charger_uid == "other" for slot in slots))
         self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+
+    async def test_resident_adjust_current_increase_uses_native_readback_and_caps(self):
+        rt, sources, services = rig(mode="Automatic", group_kw=3.6)
+        charger = rt.configuration["chargers"][0]
+        charger.update(kind="variable_current", rated_power_kw=3.6,
+                       voltage_v=230, min_current_a=6, max_current_a=16,
+                       current_step_a=1, dedicated_asset_id="car",
+                       current_control_entity="number.charge_limit",
+                       current_readback_entity="sensor.actual_current")
+        native = state(6, "A")
+        native.attributes.update(min=6, max=16, step=1)
+        sources["number.charge_limit"] = native
+        sources["sensor.actual_current"] = state(0, "A")
+        rt.configuration = validate_configuration(rt.configuration)
+        rt.refresh()
+        started = await rt.executor.execute("evse", "manual_start",
+            manual_request={"duration_minutes": 30}, current_a=10)
+        self.assertEqual(started["status"], "confirmed", started)
+        before = rt.executor.session_snapshot()["evse"]
+        request = {"session_started_at": before["started_at"], "duration_minutes": 60}
+        changed = await rt.executor.execute("evse", "manual_adjust", manual_request=request, current_a=12)
+        self.assertEqual(changed["status"], "confirmed", changed)
+        after = rt.executor.session_snapshot()["evse"]
+        self.assertEqual(after["started_at"], before["started_at"])
+        self.assertEqual(after["target_current_a"], 12)
+        self.assertEqual(after["requested_duration_minutes"], 60)
+        rejected = await rt.executor.execute("evse", "manual_adjust", manual_request=request, current_a=16)
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 12)
+        self.assertEqual([x[1] for x in services.calls], ["set_value", "turn_on", "set_value"])
+
+    async def test_stop_preempts_resident_adjust_checkpoint(self):
+        rt, states, services = rig(mode="Automatic")
+        started = await rt.executor.execute("evse", "manual_start",
+            manual_request={"duration_minutes": 30})
+        self.assertEqual(started["status"], "confirmed", started)
+        before = rt.executor.session_snapshot()["evse"]
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = rt.persist_control_state
+        first = True
+        async def blocked_save():
+            nonlocal first
+            if first:
+                first = False
+                entered.set()
+                await release.wait()
+            return await original()
+        rt.persist_control_state = blocked_save
+        adjust = asyncio.create_task(rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": before["started_at"], "duration_minutes": 60}))
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        stop = asyncio.create_task(rt.executor.execute("evse", "manual_stop"))
+        await asyncio.sleep(0)
+        release.set()
+        changed, stopped = await asyncio.gather(adjust, stop)
+        self.assertEqual(changed["status"], "execution_unknown", changed)
+        self.assertEqual(stopped["status"], "confirmed", stopped)
+        self.assertFalse(rt.executor.session_snapshot())
+        self.assertEqual(states["switch.evse_control"].state, "off")
+        self.assertEqual(sum(call[1] == "turn_on" for call in services.calls), 1)
+        self.assertFalse(rt.executor._current_pending)
+        self.assertFalse(rt.executor._stop_requested)
 
     async def test_resident_manual_current_ceiling_is_session_local(self):
         rt, sources, services = rig(mode="Automatic", group_kw=3.6)
@@ -3034,6 +3170,32 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c[1] for c in services.calls].count("turn_on"), 1)
         self.assertFalse(rt.executor._inflight)
         self.assertEqual(rt.executor.completed_sessions()[-1]["continuity_quality"], "unknown")
+
+    async def test_resident_adjust_to_budget_preserves_accrued_qualified_cost(self):
+        rt, states, service = rig(mode="Automatic")
+        now = datetime.now(timezone.utc)
+        provider = state("ready")
+        provider.attributes = {"kind": "effective_price_kwh", "currency": "EUR",
+            "valid_until": (now + timedelta(hours=3)).isoformat(),
+            "intervals": [{"start": (now - timedelta(hours=1)).isoformat(),
+                           "end": (now + timedelta(hours=3)).isoformat(), "value": 2.0}]}
+        states["sensor.effective_price"] = provider
+        rt.configuration["controller"]["price_entity"] = "sensor.effective_price"
+        rt.refresh()
+        started = await rt.executor.execute("evse", "manual_start", manual_request={"duration_minutes": 30})
+        self.assertEqual(started["status"], "confirmed", started)
+        original = rt.executor.session_snapshot()["evse"]
+        states["sensor.meter"].state = "5.5"
+        states["sensor.meter"].last_updated = datetime.now(timezone.utc)
+        result = await rt.executor.execute("evse", "manual_adjust", manual_request={
+            "session_started_at": original["started_at"], "cost_amount": 5.0, "currency": "EUR"})
+        self.assertEqual(result["status"], "confirmed", result)
+        active = rt.executor.session_snapshot()["evse"]
+        self.assertEqual(active["started_at"], original["started_at"])
+        self.assertAlmostEqual(active["budget_cost"], 1.0)
+        self.assertEqual(active["requested_budget_amount"], 5.0)
+        self.assertEqual(rt.executor.capabilities()["evse"]["resident_remaining"]["budget"], 4.0)
+        self.assertEqual([x[1] for x in service.calls], ["turn_on"])
 
     async def test_qualified_eur_budget_physically_stops_with_measured_kwh(self):
         rt, states, service = rig()

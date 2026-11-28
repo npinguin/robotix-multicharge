@@ -324,11 +324,21 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Manual"
-    await client.send_json({"id": 102, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
+    original_session = runtime.executor.session_snapshot()["plug"]
+    await client.send_json({"id": 102, "type": "robotix_multicharge/command", "charger_id": "plug",
+                            "action": "manual_adjust", "session_started_at": original_session["started_at"],
+                            "duration_minutes": 20})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    amended = runtime.executor.session_snapshot()["plug"]
+    assert amended["started_at"] == original_session["started_at"]
+    assert amended["requested_duration_minutes"] == 20
+    assert issued == ["turn_on", "turn_off", "turn_on"]
+    await client.send_json({"id": 103, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Stopped"
-    await client.send_json({"id": 103, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
+    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Automatic"
@@ -1486,7 +1496,9 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
 
 
 @pytest.mark.asyncio
-async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_readback(hass: HomeAssistant):
+async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_readback(
+    hass: HomeAssistant, hass_ws_client,
+):
     """Installed HA, actual service APIs, representative sources, not hardware proof."""
     from datetime import datetime, timedelta, timezone
 
@@ -1545,6 +1557,10 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
         commands.append(("set_value", call.data["value"]))
         hass.states.async_set("number.outside_limit", str(call.data["value"]),
                               {"unit_of_measurement": "A", "min": 6, "max": 16, "step": 1})
+        if hass.states.get("switch.outside").state == "on":
+            # Independent provider power observation, not a synthetic executor receipt.
+            hass.states.async_set("sensor.outside_power", "1600", {"unit_of_measurement": "W"},
+                                  force_update=True)
     async def start(call):
         commands.append(("turn_on", call.data["entity_id"]))
         hass.states.async_set("switch.outside", "on")
@@ -1571,8 +1587,40 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
     assert commands[-1] == ("turn_off", "switch.outside")
     assert runtime.executor.completed_sessions()[-1]["asset_id"] == "car_b"
     assert all(c["control_owner"] == "external" for c in runtime.configuration["chargers"] if c["id"] != "outside")
-    # Reuse the same native sources in a real Ready By proposal; no fictitious tariff.
+    # Exercise the actual installed WS/HA service adapter with one active
+    # adjustable session, without issuing another physical START.
     hass.states.async_set("sensor.car_b_soc", "50", {"unit_of_measurement": "%"})
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 201, "type": "robotix_multicharge/command", "charger_id": "outside",
+                            "action": "manual_start", "duration_minutes": 30, "current_a": 10})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    before = runtime.executor.session_snapshot()["outside"]
+    hass.states.async_set("sensor.outside_energy", "11.25", {"unit_of_measurement": "kWh"})
+    await hass.async_block_till_done()
+    command_count = len(commands)
+    await client.send_json({"id": 202, "type": "robotix_multicharge/command", "charger_id": "outside",
+                            "action": "manual_adjust", "session_started_at": before["started_at"],
+                            "duration_minutes": 60, "current_a": 12})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    await hass.async_block_till_done()
+    amended = runtime.executor.session_snapshot()["outside"]
+    assert amended["started_at"] == before["started_at"]
+    assert amended["requested_duration_minutes"] == 60
+    assert amended["target_current_a"] == 12
+    assert amended["actual_energy_kwh"] == 0.25
+    assert commands[command_count:] == [("set_value", 12.0)]
+    assert hass.states.get("switch.outside").state == "on"
+    await client.send_json({"id": 203, "type": "robotix_multicharge/command", "charger_id": "outside",
+                            "action": "manual_stop"})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    await client.send_json({"id": 204, "type": "robotix_multicharge/command", "charger_id": "outside", "action": "auto"})
+    reply = await client.receive_json()
+    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    # Reuse the same native sources in a real Ready By proposal; no fictitious tariff.
     await hass.async_block_till_done()
     deadline = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
     await apply_native_preference(hass, entry, runtime, "asset", "car_b", {"ready_by": deadline})
@@ -3493,6 +3541,24 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
                               cfg, binding, [], allow_recompose=False) == {}
     assert await read_archive(hass, "original-entry", {"day": (whole_start, middle)},
                               cfg, binding, []) == {}
+    # The analytical period must retain qualified partial native archive
+    # evidence even when raw states and the original owner are unavailable.
+    from custom_components.robotix_multicharge.runtime import MultiChargeRuntime
+    from zoneinfo import ZoneInfo
+    runtime = MultiChargeRuntime(hass, validate_configuration({
+        "controller": {"id": "site", "name": "Site", "mode": "Off", "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [], "chargers": [],
+    }))
+    runtime.statistics_namespace = "split-entry"
+    civil_day = whole_start.astimezone(ZoneInfo(hass.config.time_zone)).date()
+    projection = await runtime.read_finance_period(civil_day, civil_day)
+    site_row = projection["period_costs"]["controller"]["site"]["selected"]
+    asset_row = projection["period_costs"]["asset"]["retired_vehicle"]["selected"]
+    assert site_row["observed_energy_kwh"] == pytest.approx(3.0)
+    assert asset_row["observed_energy_kwh"] == pytest.approx(3.0)
+    assert site_row["covered_cost"] == pytest.approx(-0.6)
+    assert site_row["cost"] is None and site_row["days_partial"] == 1
+    assert projection["period_reconciliation"]["selected"]["asset"]["energy_kwh"] == 0
     records = archive_records("original-entry", slices, projections)
     raw = {uid: [{"start": r["start"].timestamp(), "mean": r["mean"]} for r in s["rows"]]
            for uid, s in records.items()}
