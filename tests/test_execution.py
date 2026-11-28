@@ -773,6 +773,38 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 12)
         self.assertEqual([x[1] for x in services.calls], ["set_value", "turn_on", "set_value"])
 
+    async def test_stop_preempts_resident_adjust_checkpoint(self):
+        rt, states, services = rig(mode="Automatic")
+        started = await rt.executor.execute("evse", "manual_start",
+            manual_request={"duration_minutes": 30})
+        self.assertEqual(started["status"], "confirmed", started)
+        before = rt.executor.session_snapshot()["evse"]
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = rt.persist_control_state
+        first = True
+        async def blocked_save():
+            nonlocal first
+            if first:
+                first = False
+                entered.set()
+                await release.wait()
+            return await original()
+        rt.persist_control_state = blocked_save
+        adjust = asyncio.create_task(rt.executor.execute("evse", "manual_adjust",
+            manual_request={"session_started_at": before["started_at"], "duration_minutes": 60}))
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        stop = asyncio.create_task(rt.executor.execute("evse", "manual_stop"))
+        await asyncio.sleep(0)
+        release.set()
+        changed, stopped = await asyncio.gather(adjust, stop)
+        self.assertEqual(changed["status"], "execution_unknown", changed)
+        self.assertEqual(stopped["status"], "confirmed", stopped)
+        self.assertFalse(rt.executor.session_snapshot())
+        self.assertEqual(states["switch.evse_control"].state, "off")
+        self.assertEqual(sum(call[1] == "turn_on" for call in services.calls), 1)
+        self.assertFalse(rt.executor._current_pending)
+        self.assertFalse(rt.executor._stop_requested)
+
     async def test_resident_manual_current_ceiling_is_session_local(self):
         rt, sources, services = rig(mode="Automatic", group_kw=3.6)
         charger = rt.configuration["chargers"][0]

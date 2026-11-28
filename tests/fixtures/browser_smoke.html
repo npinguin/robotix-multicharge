@@ -117,7 +117,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   }
   card.setConfig({});
   const requests=[],services=[];
-  if(view==="overview"&&count){
+  if((view==="overview"||view==="finance")&&count){
     const period={start:"2026-11-23T00:00:00+01:00",end:"2026-11-23T14:00:00+01:00",cost:2.4,currency:"EUR",basis:"spot",average_price_per_kwh:0.24,covered_energy_kwh:10,observed_energy_kwh:10,expected_seconds:3600,observed_seconds:3600,days_available:1,days_expected:1};
     const periods={today:period,month:{...period,start:"2026-11-01T00:00:00+01:00",cost:12},year:{...period,start:"2026-01-01T00:00:00+01:00",cost:null,covered_cost:80,days_available:10,days_expected:300}};
     data.period_costs={controller:{site:periods},asset:{[assets[0].id]:periods},charger:{[devices[0].id]:periods}};
@@ -173,6 +173,25 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       planRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan").length,
       historyRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan"&&r.include_history).length
     });return;
+  }
+  if(view==="finance"){
+    const root=card.shadowRoot;
+    root.querySelector('button[data-finance-owner="controller:site"]').click();
+    const panel=()=>root.querySelector(".financial-details");
+    const button=name=>[...panel().querySelectorAll("button")].find(b=>b.textContent===name);
+    button("By charger").click();
+    button("This month").click();
+    await new Promise(resolve=>setTimeout(resolve,80));
+    const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23");
+    button("Show sessions").click();
+    await new Promise(resolve=>setTimeout(resolve,80));
+    const session=panel().querySelector('details[data-disclosure^="finance:session:"]');
+    if(session)session.open=true;
+    const history=!!session&&session.textContent.includes("retired_guest")&&session.textContent.includes("Partial coverage");
+    const noWrites=services.length===0&&requests.every(r=>r.type==="robotix_multicharge/get_plan");
+    const box=panel().getBoundingClientRect();
+    const contained=box.width>0&&panel().scrollWidth<=panel().clientWidth+3&&box.right<=innerWidth+3;
+    document.getElementById("smoke-result").textContent=JSON.stringify({render:!!panel(),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),period,history,noWrites,contained});return;
   }
   if(view==="depth"){
     const root=card.shadowRoot,clickTab=name=>[...root.querySelectorAll(".tabs button")].find(b=>b.textContent===name).click();

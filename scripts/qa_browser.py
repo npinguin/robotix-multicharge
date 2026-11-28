@@ -39,6 +39,8 @@ CASES = [
     (1600, 10, "admin", "charger", False),
     (1600, 4, "admin", "overview", False),
     (1600, 1, "resident", "charger", True),
+    (390, 4, "admin", "finance", False),
+    (1024, 4, "resident", "finance", True),
     (390, 4, "admin", "depth", False),
     (1024, 4, "resident", "depth", True),
     (1600, 4, "admin", "depth", False),
@@ -100,6 +102,13 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: measured chart hosts did not render: {row}")
         print(f"BROWSER EXACT ARTIFACT METRICS {metrics_tag}: {row}")
         return row
+    if view == "finance":
+        if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained")):
+            raise AssertionError(f"{label}: finance journey or layout failed: {row}")
+        if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+            raise AssertionError(f"{label}: finance screenshot missing")
+        print(f"BROWSER PASS {label}: independent finance period, session evidence and permissions")
+        return
     if view == "depth":
         required = ("basic", "advanced", "advancedPlan", "expertPlan", "expertYaml",
                     "expertOwner", "authorized", "basicAgain", "persisted", "noWrites")

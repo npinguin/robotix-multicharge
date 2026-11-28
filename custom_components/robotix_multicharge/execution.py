@@ -2976,6 +2976,11 @@ class NativeSwitchExecutor:
                 if uid in self._start_pending:
                     continue
                 session = self._sessions.get(uid)
+                # A resident adjustment is already checking fresh switch,
+                # connection, source, configuration, limits and readback.
+                # Do not compare its intermediate native ceiling to the old goal.
+                if uid in self._current_pending and session and session.get("resident_override"):
+                    continue
                 progress_fields = ("budget_cost", "budget_quality", "budget_last_meter_value",
                                    "budget_last_meter_at")
                 previous_progress = tuple(session.get(k) for k in progress_fields) if session else None
@@ -3398,9 +3403,13 @@ class NativeSwitchExecutor:
                     while True:
                         now = datetime.now(timezone.utc)
                         current_problem, kw = self._requested_current(self.effective_charger(charger), current_a, now)
+                        latest_switch = self._switch(self.runtime.hass, entity)
+                        latest_cable = self._connection(charger, now)
                         issue = ("STOP_REQUESTED_DURING_CURRENT_CHANGE"
                                  if charger_id in self._stop_requested else
                                  "CONTROL_STATE_UNVERIFIED" if not self._persistence_verified else
+                                 "NATIVE_SWITCH_STATE_CHANGED_DURING_START" if resident_adjust and (latest_switch is None or latest_switch.state != "on") else
+                                 "PHYSICAL_CONNECTION_UNVERIFIED" if resident_adjust and (latest_cable.quality != "ok" or latest_cable.value is not True) else
                                  "CONFIGURATION_CHANGED_DURING_START" if resident_adjust and not plan_authority_unchanged(adjust_configuration, self.runtime.configuration) else
                                  self._session_stop_reason(charger, now) or
                                  (self._session_stop_reason(charger, now, candidate=adjusted_session) if resident_adjust else None) or current_problem
@@ -3434,6 +3443,21 @@ class NativeSwitchExecutor:
                                 return result("execution_unknown",
                                               "CURRENT_HISTORY_NOT_PERSISTED;PROTECTIVE_STOP_SENT",
                                               service_sent=True)
+                            if resident_adjust:
+                                # The checkpoint write yielded after physical readback. A
+                                # concurrent STOP or changed physical evidence wins.
+                                checked_at = datetime.now(timezone.utc)
+                                latest_switch = self._switch(self.runtime.hass, entity)
+                                unsafe, limit, issue = self._active_safety(self.effective_charger(charger), checked_at)
+                                if not plan_authority_unchanged(adjust_configuration, self.runtime.configuration):
+                                    issue = "CONFIGURATION_CHANGED_DURING_START"
+                                if latest_switch is None or latest_switch.state != "on":
+                                    issue = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
+                                if unsafe or limit or issue or charger_id in self._stop_requested:
+                                    protective = await self._protective_stop(charger, context)
+                                    return result("execution_unknown", (issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE")
+                                                  + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                                  service_sent=True)
                             out = result("confirmed", ("INDEPENDENT_CURRENT_READBACK" if charger.get("current_readback_entity")
                                 else "NATIVE_SETPOINT_AND_POWER_READBACK"),
                                 observed_at=datetime.now(timezone.utc),
