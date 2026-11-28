@@ -10,6 +10,8 @@ Robotix MultiCharge is an open-source Home Assistant integration being built to 
 
 > **HACS TEST v0.1.29 is the published baseline. v0.1.30 is the development candidate, not STABLE.**
 >
+> Current owner-approved v0.1.30 scope includes exact ownership, one-click manual charging with active-session adjustment and a dedicated sixth **Finance & Consumption** tab for total/vehicle/charger period and session analysis. These changes are development targets, not available-release claims. Reuse existing Recorder/valuation and owner contracts; see [Functional Specification](docs/FUNCTIONAL_SPECIFICATION.md) and [PR #37](https://github.com/npinguin/robotix-multicharge/pull/37).
+>
 > The current development batch strengthens autonomous reconciliation of physical switch/current/power, vehicle waiting, source and Store recovery, and preserves native control and measured history. It removes redundant planning/history work and bounds diagnostic samples, reuses the existing five views, and retains a single planner/executor/Config Entry. Persistent competing autonomous controllers are unsupported. See [PR #30](https://github.com/npinguin/robotix-multicharge/pull/30) and [Issue #1](https://github.com/npinguin/robotix-multicharge/issues/1) for qualification evidence and blockers. Install only immutable published [HACS releases](https://github.com/npinguin/robotix-multicharge/releases).
 
 ## Functional product authority
