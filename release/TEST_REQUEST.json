@@ -1,10 +1,10 @@
 {
-  "status": "PENDING_AUTHORIZATION",
+  "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
   "expected_tag": "v0.1.30",
   "precompile": false,
-  "qualification_scope": "Full approved UX consolidation and progressive disclosure batch: resident/advanced/expert presentation, five-view compactness and consistent contextual editing, finance and chart clarity, preserved native functionality and permission/negative-path evidence. Exact candidate qualification required.",
-  "limitations": "HACS TEST only after explicit version authorization. Physical field acceptance, Safari/iPad, performance and unattended operation remain separate; not STABLE. Retain native HA backup/database and matching v0.1.29 code; confirm STOP before rollback and restore matching checkpoint; no code-only downgrade or live-state merge.",
+  "qualification_scope": "Full approved v0.1.30 ownership and UX simplification batch: six-view compactness, Basic/Advanced/Expert presentation, one-click Start and active-session Adjust, STOP precedence, consistent contextual editing, dedicated Finance & Consumption with period/owner/session drilldown, chart clarity, preserved native functionality and permission/negative-path evidence. Exact candidate qualification required.",
+  "limitations": "HACS TEST only; owner explicitly authorized v0.1.30 on 28 November 2026. Physical field acceptance, Safari/iPad, performance and unattended operation remain separate; not STABLE. Retain native HA backup/database and matching v0.1.29 code; confirm STOP before rollback and restore matching checkpoint; no code-only downgrade or live-state merge.",
   "rollback_evidence": {
     "tag": "v0.1.29",
     "source_sha": "41863c9e38a1e2b25881e7f7cf8b879298b88eee",
