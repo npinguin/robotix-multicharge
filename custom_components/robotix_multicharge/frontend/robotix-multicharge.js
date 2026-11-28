@@ -3103,7 +3103,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         state?.charging_session==="stopped"||state?.charging_session==="paused"?"Not charging":"Idle";
       const power=this._data.observations?.chargers?.[current?.id]?.power_kw;
       const knownZero=power?.quality==="ok"&&Number.isFinite(power.value)&&power.value<=0.05;
-      const label=({problem:"Problem",charging:"Charging",ready:knownZero?"Not charging":"Unknown",idle:idleLabel}[tone]||"Unknown");
+      const label=({problem:"Problem",charging:"Charging",ready:knownZero?"Not charging":"Unknown",idle:knownZero&&idleLabel==="Idle"?"Not charging":idleLabel}[tone]||"Unknown");
       indicator.className="operational-indicator "+(tone==="ready"?"idle":tone);
       indicator.setAttribute("data-control-mode",current?.control_owner!=="external"?control||"":"");
       indicator.setAttribute("data-operational-status",tone);
@@ -3281,12 +3281,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     // Refresh the primary goal outcome; hide old timing/plan evidence when
     // its snapshot changes rather than present obsolete plan as current.
     const initialGoal=JSON.stringify(goal);
+    const staleDetails=[...result.children].filter(node=>node!==goalHeadline);
     this.liveUpdate(()=>{
       const current=this._data.goal_assessments?.[charger.id];
       const valid=current?.asset_id===asset.id;
       const changed=!valid||JSON.stringify(current)!==initialGoal;
       result.hidden=!valid;technicalFold.hidden=changed;
-      for(const child of result.children)if(child!==goalHeadline)child.hidden=changed;
+      for(const child of staleDetails)child.hidden=changed;
       if(valid){renderHeadline(current);result.setAttribute("data-goal-status",current.status);}
     });
     card.append(result);
@@ -3430,7 +3431,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       }));
       card.append(plan);
     }
-    if(charger){this.manualChargingPanel(card,charger);this.chargingCommandFeedback(card,charger,a.id);}
+    if(charger){this.manualChargingPanel(card,charger,a.id);this.chargingCommandFeedback(card,charger,a.id);}
     if(this._goalEditor===a.id&&this.canEditSettings())this.assetGoalEditor(card,a);
     if(this._scheduleEditor===a.id&&this.canEditSettings()){
       const schedule=mcEl("div","details schedule-editor");
@@ -3474,14 +3475,14 @@ class RobotixMultiChargeCard extends HTMLElement {
       status.setAttribute("role",bad||changed?"alert":"status");
     });
   }
-  manualChargingPanel(card,charger){
+  manualChargingPanel(card,charger,assetId=null){
     const d=this._data,capability=d.command_capabilities?.[charger.id]||{},session=d.active_sessions?.[charger.id];
     const adjusting=Boolean(session?.resident_override);
     const summary=mcEl("div","manual-summary");card.append(summary);
     this.liveUpdate(()=>{
       const freshSession=this._data.active_sessions?.[charger.id];
       const freshCap=this._data.command_capabilities?.[charger.id]||{};
-      summary.hidden=!freshSession?.resident_override;
+      summary.hidden=!this.liveCharger(charger,assetId)||!freshSession?.resident_override||(assetId!==null&&freshSession.asset_id!==assetId);
       summary.replaceChildren();
       if(summary.hidden)return;
       summary.append(mcEl("strong","",mcTr("Manual session active")));
@@ -3510,10 +3511,14 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
       });
       options.setAttribute("aria-expanded",String(this._manualEditor===charger.id));
-      options.disabled=this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!capability.resident_adjust_allowed);
-      card.append(options);
-      if(!session&&capability.resident_default_reason&&capability.resident_default_reason!=="READY")
-        card.append(mcEl("p","muted small",mcTr("Start unavailable")+" · "+mcReason(capability.resident_default_reason)));
+      const note=mcEl("p","muted small");card.append(options,note);
+      this.liveUpdate(()=>{
+        const fresh=this._data.command_capabilities?.[charger.id]||{},active=this._data.active_sessions?.[charger.id];
+        const current=this.liveCharger(charger,assetId);
+        options.disabled=!current||!this.canManage()||current.control_owner==="external"||Boolean(active?.resident_override)!==adjusting||Boolean(active&&!active.resident_override)||this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!fresh.resident_adjust_allowed);
+        note.hidden=Boolean(active)||!fresh.resident_default_reason||fresh.resident_default_reason==="READY";
+        note.textContent=note.hidden?"":mcTr("Start unavailable")+" · "+mcReason(fresh.resident_default_reason);
+      });
     }
     if((session&&!adjusting)||this._manualEditor!==charger.id||!this.canManage()||charger.control_owner==="external")return;
     card.className+=" expanded";
