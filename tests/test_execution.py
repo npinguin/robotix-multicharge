@@ -3857,7 +3857,8 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         epoch = ex.request_epoch
         start = f"mc1:{epoch}:start"
         stop = f"mc1:{epoch}:stop"
-        self.assertEqual(rt.summary()["command_request_epoch"], epoch)
+        now = datetime.now(timezone.utc)
+        self.assertEqual(rt.read_plan(now, now + timedelta(hours=1))["command_request_epoch"], epoch)
         with patch(ROOT + ".execution.REQUEST_EPOCH_CAPACITY", 2):
             first = await ex.execute("evse", "start", request_id=start)
             self.assertEqual(first["status"], "confirmed")
