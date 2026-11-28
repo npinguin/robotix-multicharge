@@ -2039,7 +2039,7 @@ async function main(){
   for(const tab of ["Overview","Chargeable Assets"]){
     card._tab=tab;card.render();
     const read=content(card.shadowRoot);
-    assert.ok(read.includes("Actual power")&&read.includes("0.00 kW"),
+    assert.ok(read.includes("Actual charger power")&&read.includes("0.00 kW"),
       "Known charger zero is visible even without attributed session power on "+tab);
   }
   fixture.observations.assets.car.effective_power_kw=previousAssetObservation;
@@ -2145,6 +2145,27 @@ async function main(){
   assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/update_settings").length,writesBefore);
   find(liveForm,"button","Cancel").click();
   assert.equal(liveCard._ownerDraftDirty,null);
+
+  // Compact unused assets retain discoverable finance, goal and schedule,
+  // while switching depth changes no configuration or physical state.
+  liveData.configuration.chargers[0].asset=undefined;
+  liveCard._tab="Chargeable Assets";liveCard._open="";liveCard._focusAsset="";
+  liveCard._detailLevel="Basic";liveCard.render();
+  let compactCard;
+  visit(liveCard.shadowRoot,node=>{if(node.attributes["data-mc-object"]==="asset:car")compactCard=node;});
+  assert.ok(compactCard.className.includes("compact-owner"));
+  let financeFold,planningFold;
+  visit(compactCard,node=>{
+    if(node.attributes["data-disclosure"]==="asset:car:finance")financeFold=node;
+    if(node.attributes["data-disclosure"]==="asset:car:planning")planningFold=node;
+  });
+  assert.ok(financeFold&&!financeFold.open&&planningFold&&!planningFold.open);
+  assert.ok(find(planningFold,"button","Set charging goal")&&find(planningFold,"button","Schedule charging"));
+  assert.ok(find(compactCard,"button","Assign charger"));
+  assert.ok(find(financeFold,"button"));
+  const beforeDepth=liveRequests.length;
+  liveCard.setDetailLevel("Advanced");
+  assert.equal(liveRequests.length,beforeDepth,"Presentation depth is not a configuration write");
 
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
