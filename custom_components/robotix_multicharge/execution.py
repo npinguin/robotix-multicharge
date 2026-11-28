@@ -857,10 +857,12 @@ class NativeSwitchExecutor:
                 resident_goals[goal] = reason_local or "READY"
             default_kind = self._resident_default_kind(charger, resident_goals["goal"])
             control = ("Unknown" if not self._persistence_verified or uid in self._quarantine or uid in self._interrupted_sessions else
-                       "Stopped" if uid in self._paused else
-                       "Manual" if self._sessions.get(uid, {}).get("manual_mode") is not None else "Automatic")
+                       "Manual" if self._sessions.get(uid, {}).get("manual_mode") is not None else
+                       "Stopped" if uid in self._paused else "Automatic")
             result[uid] = {
                 "control_mode": control,
+                "automation_enabled": (uid not in self._paused if control != "Unknown" else None),
+                "resident_manual_active": bool(self._sessions.get(uid, {}).get("resident_override")),
                 "resident_goal_reasons": resident_goals,
                 "resident_default_kind": default_kind,
                 "resident_default_reason": resident_goals[default_kind],
@@ -2789,8 +2791,12 @@ class NativeSwitchExecutor:
             wrong_mode = True
         if mode == "Force Charge" and accepted is not None:
             wrong_mode = True
+        # An existing explicit automation hold does not prohibit a separately
+        # admitted resident session. A new STOP/Pause still uses the physical
+        # preemption path; never bypass uncertainty or electrical protection.
+        automation_hold = uid in self._paused and not self._sessions.get(uid, {}).get("resident_override")
         unsafe = (
-            not self._persistence_verified or uid in self._paused or wrong_mode
+            not self._persistence_verified or automation_hold or wrong_mode
             or ((not duration_without_connection or not self.duration_connection_allowed(cable))
                 and (cable.quality != "ok" or cable.value is not True))
             or ((not switch_only and not duration_without_connection) and power.quality != "ok")
@@ -2799,7 +2805,7 @@ class NativeSwitchExecutor:
         )
         if unsafe and session_reason is None:
             session_reason = ("PERSISTENCE_UNVERIFIED" if not self._persistence_verified else
-                              "USER_STOP_HOLD" if uid in self._paused else
+                              "USER_STOP_HOLD" if automation_hold else
                               "CURRENT_QUARTER_GRANT_MISSING_OR_INVALID" if no_plan and wrong_mode else
                               "CONTROL_MODE_CHANGED" if wrong_mode else
                               "CONNECTION_EVIDENCE_UNQUALIFIED" if cable.quality != "ok" or cable.value is not True else
@@ -2881,7 +2887,13 @@ class NativeSwitchExecutor:
                     )
         completion = ((completed_asset, completed_intent, session_reason)
                       if completed_asset is not None and completed_intent is not None else None)
-        outcome = await self.execute(uid, "manual_stop" if self._sessions.get(uid, {}).get("resident_override") else "stop", completion=completion,
+        normal_completion = session_reason in (
+            "REQUESTED_ENERGY_COMPLETE", "REQUESTED_DURATION_COMPLETE",
+            "REQUESTED_BUDGET_COMPLETE", "SOC_TARGET_REACHED",
+            "SESSION_SAFETY_DEADLINE_REACHED",
+        )
+        resident = self._sessions.get(uid, {}).get("resident_override")
+        outcome = await self.execute(uid, "manual_stop" if resident and not normal_completion else "stop", completion=completion,
                                      stop_decision=session_reason or "PROTECTIVE_LIMIT_OR_EVIDENCE")
         if outcome["status"] != "confirmed":
             _LOGGER.error("Protective charger STOP not physically confirmed: %s %s",
@@ -3188,6 +3200,19 @@ class NativeSwitchExecutor:
                                          completion=completion, stop_decision=stop_decision if action in ("stop", "pause") else None, **extras)
                 self.runtime._record_performance("command_" + action + "_outcome", started)
                 return recorded
+            async def persist_confirmed_stop(outcome):
+                release = return_auto and charger_id in self._paused
+                if release:
+                    self._paused.discard(charger_id)
+                if not await self.runtime.persist_control_state():
+                    self._persistence_verified = False
+                    if release:
+                        self._paused.add(charger_id)
+                        return result("execution_unknown", "PAUSE_RELEASE_NOT_PERSISTED")
+                elif release:
+                    self.runtime.refresh()
+                return outcome
+
             if active_regulation and (action != "set_current" or not self._regulating
                                       or not self._active_grant_is_current(plan_slot, at)):
                 return result("rejected", "ACTIVE_REGULATION_NOT_AUTHORIZED")
@@ -3237,10 +3262,10 @@ class NativeSwitchExecutor:
                 if current_a is not None and charger["kind"] != "variable_current":
                     return result("rejected", "ON_OFF_CANNOT_MODULATE")
                 if completion_reason:
-                    # The same physical STOP/hold path closes a reached goal.
+                    # Normal session completion does not create an automation hold.
                     self._sessions[charger_id] = adjusted_session
                     action = "stop"
-                    resident_stop = True
+                    resident_stop = False
                     stop_decision = completion_reason
                 elif current_a is not None and current_a != adjusted_session.get("target_current_a"):
                     # Reuse the native setpoint writer and its independent
@@ -3280,10 +3305,10 @@ class NativeSwitchExecutor:
                 if charger_id in self._quarantine or charger_id in self._interrupted_sessions:
                     return result("rejected", "PREVIOUS_COMMAND_UNCONFIRMED")
                 self._grants.pop(charger_id, None)
-                if charger_id in self._paused:
-                    action = "resume"
-                elif self._sessions.get(charger_id, {}).get("manual_mode") is not None:
+                if self._sessions.get(charger_id, {}).get("manual_mode") is not None:
                     action = "stop"
+                elif charger_id in self._paused:
+                    action = "resume"
                 elif charger_id in self._quarantine or charger_id in self._interrupted_sessions:
                     return result("rejected", "PREVIOUS_COMMAND_UNCONFIRMED")
                 else:
@@ -3595,17 +3620,13 @@ class NativeSwitchExecutor:
                             and (since is None or switch_at is not None and switch_at >= since)):
                         outcome = result("confirmed", "NATIVE_SWITCH_STATE",
                                          observed_at=switch_at)
-                        if not await self.runtime.persist_control_state():
-                            self._persistence_verified = False
-                        return outcome
+                        return await persist_confirmed_stop(outcome)
                     if (power.quality == "ok" and power.value <= stop_power_limit(charger)
                             and (since is None or power.observed_at is not None and power.observed_at >= since)):
                         outcome = result("confirmed", "ALREADY_PHYSICALLY_STOPPED",
                                          observed_at=power.observed_at,
                                          measured_kw=power.value)
-                        if not await self.runtime.persist_control_state():
-                            self._persistence_verified = False
-                        return outcome
+                        return await persist_confirmed_stop(outcome)
                 bounded_switch = charger["kind"] == "on_off" and (
                     (manual_request is not None and manual_request.get("duration_minutes") is not None)
                     or (action == "start" and any(a["id"] == charger.get("asset")
@@ -3711,12 +3732,8 @@ class NativeSwitchExecutor:
                                 self._sessions[charger_id]["switch_on_since"] = (
                                     changed.isoformat() if changed is not None else None)
                                 self._interrupted_sessions.pop(charger_id, None)
-                                was_held = charger_id in self._paused
-                                if resident_start:
-                                    self._paused.discard(charger_id)
+                                # Preserve the independent automation hold.
                                 if not await self.runtime.persist_control_state():
-                                    if was_held:
-                                        self._paused.add(charger_id)
                                     self._persistence_verified = False
                                     reason = "SESSION_CHECKPOINT_NOT_PERSISTED"
                             if reason is not None:
@@ -3733,8 +3750,8 @@ class NativeSwitchExecutor:
                                       observed_at=observed.observed_at,
                                       measured_kw=observed.value,
                                       service_sent=True)
-                        if action in ("stop", "pause") and not await self.runtime.persist_control_state():
-                            self._persistence_verified = False
+                        if action in ("stop", "pause"):
+                            return await persist_confirmed_stop(outcome)
                         return outcome
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
