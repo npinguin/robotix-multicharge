@@ -855,14 +855,15 @@ class NativeSwitchExecutor:
                     reason_local = self._admit_start(charger, at, target_current=minimum_current if charger.get("kind") == "variable_current" else None,
                                                      manual_request={**request, "_resident": True})
                 resident_goals[goal] = reason_local or "READY"
+            default_kind = self._resident_default_kind(charger, resident_goals["goal"])
             control = ("Unknown" if not self._persistence_verified or uid in self._quarantine or uid in self._interrupted_sessions else
                        "Stopped" if uid in self._paused else
                        "Manual" if self._sessions.get(uid, {}).get("manual_mode") is not None else "Automatic")
             result[uid] = {
                 "control_mode": control,
                 "resident_goal_reasons": resident_goals,
-                "resident_default_kind": self._resident_default_kind(charger),
-                "resident_default_reason": resident_goals[self._resident_default_kind(charger)],
+                "resident_default_kind": default_kind,
+                "resident_default_reason": resident_goals[default_kind],
                 "resident_duration_default_minutes": DEFAULT_MANUAL_DURATION_MINUTES,
                 "resident_start_allowed": "READY" in resident_goals.values(),
                 "resident_adjust_allowed": bool(stop_allowed and control == "Manual" and
@@ -1122,8 +1123,14 @@ class NativeSwitchExecutor:
         return None
 
 
-    def _resident_default_kind(self, charger):
-        """One default intent; never substitute duration for a blocked goal."""
+    def _resident_default_kind(self, charger, goal_reason=None):
+        """Only verified completion permits the explicit manual default override.
+
+        Without an admission reason this also describes the configured goal
+        for session adjustment, not its current eligibility.
+        """
+        if goal_reason == "TARGET_ALREADY_MET":
+            return "duration"
         asset = next((a for a in self.runtime.configuration["assets"]
                       if a["id"] == charger.get("asset")), None)
         return "goal" if asset is not None and any(
@@ -3189,7 +3196,19 @@ class NativeSwitchExecutor:
             charger = self.effective_charger(charger)
             # Resolve the default only under the same lock as live admission.
             if resident_start and self._manual_goal(manual_request)[1] is None:
-                if self._resident_default_kind(charger) == "duration":
+                default_kind = self._resident_default_kind(charger)
+                if default_kind == "goal":
+                    grid = charger_operating_grid(charger)
+                    minimum = grid[0] if grid else charger.get("min_current_a")
+                    goal_reason = self._admit_start(
+                        charger, at,
+                        target_current=minimum if charger.get("kind") == "variable_current" else None,
+                        manual_request={"_resident": True},
+                    )
+                    default_kind = self._resident_default_kind(charger, goal_reason)
+                if default_kind == "duration":
+                    # All ordinary duration admission and physical readback
+                    # checks still run below; never grant an unsafe fallback.
                     manual_request = {"_resident": True, "duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES}
             if self._stopped:
                 return result("rejected", "INTEGRATION_UNLOADED")
