@@ -3857,3 +3857,68 @@ async def test_observed_external_session_from_actual_ha_recorder(
     rejected = await client.receive_json()
     assert rejected["id"] == 402 and not rejected["success"]
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAssistant):
+    """Backend consumer sees canonical scope and no write path on genuine HA."""
+    from datetime import datetime, timedelta, timezone
+    from homeassistant.exceptions import ServiceValidationError
+
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Independent site", "mode": "Off"},
+        "assets": [{"id": "asset", "name": "Car", "kind": "car",
+                    "requested_kwh": 2.0}],
+        "chargers": [{"id": "point", "name": "Point", "kind": "on_off",
+                      "rated_power_kw": 1.0, "control_owner": "external",
+                      "control_entity": "switch.example", "asset": "asset"}],
+    })
+    hass.states.async_set("switch.example", "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="MultiCharge",
+        data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN,
+        options={"enable_ux": False},
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    first = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    last = first + timedelta(hours=1)
+    scope = {"controller_id": "site", "start": first.isoformat(),
+             "end": last.isoformat(), "charger_id": "point",
+             "asset_id": "asset", "include_history": False}
+    before = runtime.executor.snapshot()
+    response = await hass.services.async_call(
+        DOMAIN, "get_plan", scope, blocking=True, return_response=True,
+    )
+    canonical = runtime.read_plan(first, last, charger_id="point", asset_id="asset")
+    for key in ("controller_id", "configuration_revision", "revision",
+                "start", "end", "slots", "forecast_slots", "goal_assessments"):
+        assert response[key] == canonical[key], key
+    assert response["actual_history_quality"] == "NOT_REQUESTED"
+    assert response["actual_slots"] == []
+    assert "configuration" not in response and "command_capabilities" not in response
+    assert runtime.executor.snapshot() == before
+    assert hass.states.get("switch.example").state == "off"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    for invalid in (
+        {"charger_id": "missing"},
+        {"controller_id": "missing"},
+        {"end": (first + timedelta(hours=50)).isoformat()},
+        {"start": first.replace(tzinfo=None).isoformat()},
+    ):
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN, "get_plan", {**scope, **invalid},
+                blocking=True, return_response=True,
+            )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, "get_plan", scope, blocking=True, return_response=True,
+        )
