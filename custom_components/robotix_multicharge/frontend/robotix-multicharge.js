@@ -109,6 +109,15 @@ for(const [locale,labels] of Object.entries({
   de:["Eigener Zeitraum","Zeitraum anzeigen","Verbrauch und Kosten je Zeitraum","Zurück zu Gruppen","Ausgewählter Zeitraum","Finanzdaten vom"],
   es:["Período personalizado","Mostrar período","Consumo y coste por período","Volver a grupos","Período seleccionado","Datos financieros a fecha"]
 }))Object.assign(MC_TEXT[locale],Object.fromEntries(["Custom period","Apply period","Consumption and cost over time","Back to groups","Selected period","Finance snapshot"].map((key,i)=>[key,labels[i]])));
+for(const [locale,labels] of Object.entries({
+  nl:["Laden aanpassen","Aanpassing toepassen","Huidig doel behouden","Huidig vermogen behouden","Resterende tijd","Resterende energie","Resterend budget"],
+  fr:["Ajuster la charge","Appliquer","Conserver l’objectif actuel","Conserver la puissance actuelle","Temps restant","Énergie restante","Budget restant"],
+  da:["Juster opladning","Anvend ændring","Behold nuværende mål","Behold nuværende effekt","Resterende tid","Resterende energi","Resterende budget"],
+  nb:["Juster lading","Bruk endring","Behold nåværende mål","Behold nåværende effekt","Gjenværende tid","Gjenværende energi","Gjenværende budsjett"],
+  sv:["Justera laddning","Tillämpa ändring","Behåll nuvarande mål","Behåll nuvarande effekt","Återstående tid","Återstående energi","Återstående budget"],
+  de:["Laden anpassen","Änderung anwenden","Aktuelles Ziel beibehalten","Aktuelle Leistung beibehalten","Restzeit","Restenergie","Restbudget"],
+  es:["Ajustar carga","Aplicar ajuste","Mantener objetivo actual","Mantener potencia actual","Tiempo restante","Energía restante","Presupuesto restante"]
+}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Adjust charging","Apply charging adjustment","Keep current goal","Keep current power","Remaining time","Remaining energy","Remaining budget"].map((key,i)=>[key,labels[i]])));
 const MC_SETTINGS = ["Charging site", "Sources & bindings", "Charging strategy", "Safety & limits", "Integrations"];
 // Pause is a persistent Charger admission hold, not a second strategy.
 for (const [locale, terms] of Object.entries({
@@ -1710,7 +1719,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       // A late response from the preempted action cannot overwrite STOP.
       if(this._latestCommand[charger]===token){
         this._commandFeedback[charger]=outcome;
-        if(outcome.status==="confirmed"&&["manual_start","manual_stop","auto"].includes(action)){
+        if(outcome.status==="confirmed"&&["manual_start","manual_stop","manual_adjust","auto"].includes(action)){
           if(this._manualEditor===charger)this._manualEditor="";
           delete this._manualDrafts[charger];
         }
@@ -3331,6 +3340,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   manualChargingPanel(card,charger){
     const d=this._data,capability=d.command_capabilities?.[charger.id]||{},session=d.active_sessions?.[charger.id];
+    const adjusting=Boolean(session?.resident_override);
     if(capability.control_mode==="Stopped"&&this._manualEditor!==charger.id){
       card.append(mcEl("p","muted small control-note",mcTr("Manually stopped. Select Auto to restore automatic charging.")));
     }
@@ -3341,6 +3351,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       const goal=session.requested_duration_minutes!=null?session.requested_duration_minutes+" min":session.requested_kwh!=null?session.requested_kwh+" kWh":session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:session.soc_target!=null?session.soc_target+"%":mcTr("Unknown");
       mcPair(summary,mcTr("Charging goal"),goal);
       mcPair(summary,mcTr("Session ends no later than"),mcTime(session.hard_stop_at,d.timezone));
+      const remaining=capability.resident_remaining;
+      if(remaining){
+        if(Number.isFinite(remaining.minutes))mcPair(summary,"Remaining time",remaining.minutes+" min");
+        if(Number.isFinite(remaining.energy_kwh))mcPair(summary,"Remaining energy",remaining.energy_kwh+" kWh");
+        if(Number.isFinite(remaining.budget))mcPair(summary,"Remaining budget",remaining.budget+" "+session.requested_budget_currency);
+      }
       if(session.target_current_a!=null){
         const setup=d.charger_setup?.[charger.id]?.effective_electrical||charger;
         const kw=session.target_current_a*Number(setup.voltage_v)*Number(setup.phase_count)/1000;
@@ -3348,29 +3364,29 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
       card.append(summary);
     }
-    if(!session&&this.canManage()&&charger.control_owner!=="external"){
+    if((!session||adjusting)&&this.canManage()&&charger.control_owner!=="external"){
       // Explicit optional pre-start intent remains available; ordinary Start
       // uses the backend-owned default without a form.
-      const options=mcButton("Charging options",()=>{
+      const options=mcButton(adjusting?"Adjust charging":"Charging options",()=>{
         this._manualEditor=this._manualEditor===charger.id?"":charger.id;
         this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
       });
       options.setAttribute("aria-expanded",String(this._manualEditor===charger.id));
-      options.disabled=this.commandBusy(charger.id,"manual_start");
+      options.disabled=this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!capability.resident_adjust_allowed);
       card.append(options);
-      if(capability.resident_default_reason&&capability.resident_default_reason!=="READY")
+      if(!session&&capability.resident_default_reason&&capability.resident_default_reason!=="READY")
         card.append(mcEl("p","muted small",mcTr("Start unavailable")+" · "+mcReason(capability.resident_default_reason)));
     }
-    if(session||this._manualEditor!==charger.id||!this.canManage()||charger.control_owner==="external")return;
+    if((session&&!adjusting)||this._manualEditor!==charger.id||!this.canManage()||charger.control_owner==="external")return;
     card.className+=" expanded";
     const editor=mcEl("section","manual-editor quick-goal");
-    editor.append(mcEl("h4","",mcTr("Manual charging")),
+    editor.append(mcEl("h4","",mcTr(adjusting?"Adjust charging":"Manual charging")),
       mcEl("p","muted small",mcTr("Manual charging overrides the local strategy; safety limits remain active.")));
-    const reasons=capability.resident_goal_reasons||{};
-    const choices=[...(charger.asset?[["goal",mcTr("Until charging goal")]]:[]),["duration",mcTr("Time limit")],["energy",mcTr("Energy limit (kWh)")],["budget",mcTr("Budget limit (€)")]];
-    const first=choices.find(([key])=>reasons[key]==="READY")?.[0]||choices[0][0];
+    const reasons=(adjusting?capability.resident_adjust_goal_reasons:capability.resident_goal_reasons)||{};
+    const choices=[...(adjusting?[["keep",mcTr("Keep current goal")]]:[]),...(charger.asset?[["goal",mcTr("Until charging goal")]]:[]),["duration",mcTr("Time limit")],["energy",mcTr("Energy limit (kWh)")],["budget",mcTr("Budget limit (€)")]];
+    const first=adjusting?"keep":choices.find(([key])=>reasons[key]==="READY")?.[0]||choices[0][0];
     const durationDefault=String(capability.resident_duration_default_minutes??"");
-    const draft=this._manualDrafts[charger.id]||{kind:first,duration:durationDefault,durationUnit:"minutes",energy:"",budget:"",power:""};
+    const draft=this._manualDrafts[charger.id]||{kind:first,duration:String(session?.requested_duration_minutes??durationDefault),durationUnit:"minutes",energy:String(session?.requested_kwh??""),budget:String(session?.requested_budget_amount??""),power:"",sessionStartedAt:session?.started_at};
     this._manualDrafts[charger.id]=draft;
     const choice=this.field(editor,mcTr("Charging goal"),draft.kind,null,choices);
     choice.addEventListener("change",()=>{draft.kind=choice.value;this.render();});
@@ -3380,7 +3396,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const unit=this.field(fields,"Duration unit",draft.durationUnit,null,[["minutes",mcTr("minutes")],["hours",mcTr("hours")]]);
       unit.addEventListener("change",()=>{draft.durationUnit=unit.value;draft.duration=unit.value==="hours"?String(Number(durationDefault)/60):durationDefault;this.render();});
     }
-    if(draft.kind!=="goal"){
+    if(!["goal","keep"].includes(draft.kind)){
       amount=this.field(fields,draft.kind==="duration"?(draft.durationUnit==="hours"?"Time limit (hours)":"Time limit (minutes)"):draft.kind==="energy"?"Energy limit (kWh)":"Budget limit (€)",draft[draft.kind],"number");
       amount.addEventListener("input",()=>{draft[draft.kind]=amount.value;update();});
     }
@@ -3390,13 +3406,14 @@ class RobotixMultiChargeCard extends HTMLElement {
     const adjustable=charger.kind==="variable_current"&&factor>0&&grid.min_current_a>0&&grid.current_step_a>0&&grid.max_current_a>=grid.min_current_a;
     if(adjustable){
       const power=this.field(fields,"Session power limit (kW)",draft.power,"number");
-      power.setAttribute("placeholder",mcTr("Highest safe power"));power.setAttribute("step","any");
+      power.setAttribute("placeholder",adjusting&&Number.isFinite(session.target_current_a)?(session.target_current_a*factor).toFixed(2)+" kW · "+mcTr("Keep current power"):mcTr("Highest safe power"));power.setAttribute("step","any");
       power.addEventListener("input",()=>{draft.power=power.value;update();});
     }
     editor.append(fields);
     const payload=()=>{
-      let request={};
-      if(draft.kind!=="goal"){
+      let request=adjusting?{session_started_at:draft.sessionStartedAt}:{};
+      if(adjusting&&draft.kind==="goal")request.use_asset_goal=true;
+      if(!["goal","keep"].includes(draft.kind)){
         const n=Number(draft[draft.kind]),minutes=n*(draft.durationUnit==="hours"?60:1);
         if(!(n>0&&Number.isFinite(n)))return null;
         if(draft.kind==="duration"){if(!Number.isInteger(minutes)||minutes>1440)return null;request.duration_minutes=minutes;}
@@ -3412,12 +3429,14 @@ class RobotixMultiChargeCard extends HTMLElement {
       return request;
     };
     const live=()=>this._data?.command_capabilities?.[charger.id]||{};
-    const reason=()=>live().resident_goal_reasons?.[draft.kind]||live().manual_one_off_reason||"SOURCE_NOT_SELECTED";
+    const reason=()=>adjusting?(live().resident_adjust_goal_reasons?.[draft.kind]||"SOURCE_NOT_SELECTED"):(live().resident_goal_reasons?.[draft.kind]||live().manual_one_off_reason||"SOURCE_NOT_SELECTED");
     const sameOwner=()=>this._data?.configuration?.chargers?.some(c=>c.id===charger.id&&c.asset===charger.asset&&c.control_owner!=="external");
-    const allowed=()=>this.canManage()&&sameOwner()&&live().resident_start_allowed===true&&reason()==="READY"&&!this.commandBusy(charger.id,"manual_start");
-    const submit=mcButton("Start manual charging",()=>{const req=payload();if(req&&allowed())this.command(charger.id,"manual_start",req);});
+    const action=adjusting?"manual_adjust":"manual_start";
+    const sameSession=()=>!adjusting||this._data?.active_sessions?.[charger.id]?.started_at===draft.sessionStartedAt;
+    const allowed=()=>this.canManage()&&sameOwner()&&sameSession()&&(adjusting?live().resident_adjust_allowed===true:live().resident_start_allowed===true)&&reason()==="READY"&&!this.commandBusy(charger.id,action);
+    const submit=mcButton(adjusting?"Apply charging adjustment":"Start manual charging",()=>{const req=payload();if(req&&allowed())this.command(charger.id,action,req);});
     const feedback=mcEl("p","muted small");
-    const update=()=>{submit.disabled=!allowed()||payload()===null;feedback.textContent=!sameOwner()?mcTr("Configuration changed; reopen manual charging"):reason()==="READY"?"":reason()==="SWITCH_ALREADY_ON"?mcTr("Stop charging before changing the manual session."):mcTr("Start unavailable")+" · "+mcReason(reason());};
+    const update=()=>{submit.disabled=!allowed()||payload()===null;feedback.textContent=!sameOwner()||!sameSession()?mcTr("Configuration changed; reopen manual charging"):reason()==="READY"?"":mcReason(reason());};
     this._manualRefresh=update;
     const row=mcEl("div","topic-actions");row.append(submit,mcButton("Cancel",()=>{this._manualEditor="";delete this._manualDrafts[charger.id];this.render();}));
     editor.append(feedback,row);update();card.append(editor);

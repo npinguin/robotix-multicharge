@@ -331,9 +331,10 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       if(msg.type==="robotix_multicharge/command"){
         commands.push(msg);
         if(msg.action==="manual_start"){
-          cap.control_mode="Manual";cap.resident_start_allowed=false;cap.resident_default_reason="SWITCH_ALREADY_ON";
-          data.active_sessions[c.id]={resident_override:true,asset_id:a.id,requested_duration_minutes:msg.duration_minutes,hard_stop_at:"2026-11-28T12:00:00+01:00",target_current_a:msg.current_a};
-        }else if(msg.action==="manual_stop"){cap.control_mode="Stopped";delete data.active_sessions[c.id];cap.resident_start_allowed=true;cap.resident_default_reason="READY";}
+          cap.control_mode="Manual";cap.resident_start_allowed=false;cap.resident_default_reason="SWITCH_ALREADY_ON";cap.resident_adjust_allowed=true;cap.resident_adjust_goal_reasons={keep:"READY",duration:"READY",energy:"READY",budget:"BUDGET_MEASURED_PROGRESS_UNAVAILABLE"};
+          data.active_sessions[c.id]={resident_override:true,asset_id:a.id,started_at:"2026-11-28T10:00:00+01:00",requested_duration_minutes:msg.duration_minutes??30,hard_stop_at:"2026-11-28T12:00:00+01:00",target_current_a:msg.current_a};
+        }else if(msg.action==="manual_adjust"){data.active_sessions[c.id].requested_duration_minutes=msg.duration_minutes;}
+        else if(msg.action==="manual_stop"){cap.resident_adjust_allowed=false;cap.control_mode="Stopped";delete data.active_sessions[c.id];cap.resident_start_allowed=true;cap.resident_default_reason="READY";}
         else if(msg.action==="auto")cap.control_mode="Automatic";
         return {status:"confirmed",action:msg.action};
       }
@@ -345,17 +346,23 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     button("Start charging").click();
     await new Promise(resolve=>setTimeout(resolve,100));
     const direct=commands.length===1&&commands[0].action==="manual_start"&&commands[0].duration_minutes===undefined&&commands[0].current_a===undefined&&!root.querySelector(".manual-editor");
+    button("Adjust charging").click();
+    const adjustReadOnly=commands.length===1;
+    const adjustGoal=field("Charging goal");adjustGoal.value="duration";adjustGoal.dispatchEvent(new Event("change",{bubbles:true}));
+    const adjustTime=field("Time limit (minutes)");adjustTime.value="60";adjustTime.dispatchEvent(new Event("input",{bubbles:true}));
+    button("Apply charging adjustment").click();await new Promise(resolve=>setTimeout(resolve,100));
+    const adjusted=adjustReadOnly&&commands.length===2&&commands[1].action==="manual_adjust"&&commands[1].session_started_at===data.active_sessions[c.id].started_at&&data.active_sessions[c.id].requested_duration_minutes===60&&!root.querySelector(".manual-editor");
     button("Stop charging").click();await new Promise(resolve=>setTimeout(resolve,100));
     button("Auto").click();await new Promise(resolve=>setTimeout(resolve,100));
     button("Charging options").click();
     const editor=root.querySelector(".manual-editor");
-    const opensWithoutWrite=!!editor&&editor.getBoundingClientRect().height>0&&commands.length===3;
+    const opensWithoutWrite=!!editor&&editor.getBoundingClientRect().height>0&&commands.length===4;
     const goal=field("Charging goal");goal.value="duration";goal.dispatchEvent(new Event("change",{bubbles:true}));
     const unit=field("Duration unit");unit.value="hours";unit.dispatchEvent(new Event("change",{bubbles:true}));
     const hours=field("Time limit (hours)");hours.value="2";hours.dispatchEvent(new Event("input",{bubbles:true}));
     const power=field("Session power limit (kW)");power.value="2.5";power.dispatchEvent(new Event("input",{bubbles:true}));
     button("Start manual charging").click();await new Promise(resolve=>setTimeout(resolve,100));
-    const bounded=commands.length===4&&commands[3].action==="manual_start"&&commands[3].duration_minutes===120&&commands[3].current_a===10;
+    const bounded=commands.length===5&&commands[4].action==="manual_start"&&commands[4].duration_minutes===120&&commands[4].current_a===10;
     const active=!!root.querySelector(".manual-summary")&&root.querySelector(".manual-summary").getBoundingClientRect().height>0;
     card._tab="Chargers";card.render();
     const sameControl=!!root.querySelector(".manual-summary")&&!!button("Stop charging")&&!button("Stop charging").disabled;
@@ -371,8 +378,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const manualCancel=[...root.querySelectorAll(".manual-editor button")].find(x=>x.textContent==="Cancel");
     const cancelAvailable=!!manualCancel&&!manualCancel.disabled&&manualCancel.getBoundingClientRect().height>0;
     if(cancelAvailable)manualCancel.click();
-    const cancelled=cancelAvailable&&commands.length===6&&!root.querySelector(".manual-editor")&&!card._manualDrafts[c.id];
-    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,upgradeVersion});
+    const cancelled=cancelAvailable&&commands.length===7&&!root.querySelector(".manual-editor")&&!card._manualDrafts[c.id];
+    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,adjusted,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,upgradeVersion});
     return;
   }
   if(view==="goal"){

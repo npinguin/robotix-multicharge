@@ -867,6 +867,8 @@ class NativeSwitchExecutor:
                 "resident_start_allowed": "READY" in resident_goals.values(),
                 "resident_adjust_allowed": bool(stop_allowed and control == "Manual" and
                     self._sessions.get(uid, {}).get("resident_override") and not self._draining),
+                "resident_adjust_goal_reasons": self._resident_adjust_goal_reasons(charger, at),
+                "resident_remaining": self._resident_remaining(uid, at),
                 "auto_allowed": stop_allowed and not self._draining and self._persistence_verified and uid not in self._quarantine and uid not in self._interrupted_sessions,
                 "manual_goal_reasons": goals,
                 "paused": uid in self._paused,
@@ -1904,6 +1906,39 @@ class NativeSwitchExecutor:
                 return "SOC_TARGET_REACHED"
         return None
 
+    def _resident_adjust_goal_reasons(self, charger, at):
+        """Read-only availability hints; execute always rechecks fresh evidence."""
+        session = self._sessions.get(charger["id"], {})
+        if not session.get("resident_override"):
+            return {}
+        meter = number(self.runtime.hass, charger.get("energy_entity"), "energy", at)
+        energy = (session.get("starting_energy_kwh") is not None and
+                  meter.quality == "ok" and meter.value >= session["starting_energy_kwh"] - 0.00001)
+        budget = (energy and session.get("budget_cost") is not None
+                  and session.get("budget_quality") in (
+                      "qualified_effective_meter_increments", "conservative_effective_upper_bound")
+                  and session.get("requested_budget_currency") == "EUR"
+                  and self._qualified_budget_price(at, "EUR") is not None)
+        return {"keep": "READY", "duration": "READY",
+                "goal": "READY" if self._resident_default_kind(charger) == "goal" else "ASSET_DEMAND_UNVERIFIED",
+                "energy": "READY" if energy else "ASSET_MEASURED_PROGRESS_UNAVAILABLE",
+                "budget": "READY" if budget else "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"}
+
+    def _resident_remaining(self, uid, at):
+        row = self._sessions.get(uid)
+        if not row or not row.get("resident_override"):
+            return None
+        energy, budget = row.get("actual_energy_kwh"), row.get("budget_cost")
+        return {
+            "minutes": round(max(0, (row["hard_stop_at"] - at).total_seconds()/60), 1),
+            "energy_kwh": round(max(0, row["requested_kwh"] - energy), 3)
+                if row.get("requested_kwh") is not None and energy is not None else None,
+            "budget": round(max(0, row["requested_budget_amount"] - budget), 2)
+                if row.get("requested_budget_amount") is not None and budget is not None
+                and row.get("budget_quality") in ("qualified_effective_meter_increments",
+                    "conservative_effective_upper_bound") else None,
+        }
+
     def _stage_resident_adjustment(self, charger, at, request):
         """Build an amended intent without changing the owned session or baseline."""
         uid = charger["id"]
@@ -1991,7 +2026,7 @@ class NativeSwitchExecutor:
         candidate.update(requested_kwh=energy, requested_duration_minutes=duration,
                          requested_budget_amount=budget, soc_target=soc_target,
                          manual_duration=not use_asset_goal and duration is not None,
-                         duration_without_connection=bounded, hard_stop_at=end)
+                         duration_without_connection=bounded, hard_stop_at=max(session["started_at"], end))
         issue = self._session_stop_reason(charger, at, candidate=candidate)
         complete = ("SESSION_SAFETY_DEADLINE_REACHED", "REQUESTED_DURATION_COMPLETE",
                     "REQUESTED_ENERGY_COMPLETE", "REQUESTED_BUDGET_COMPLETE", "SOC_TARGET_REACHED")
