@@ -3871,12 +3871,17 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                     await ex.execute("evse", action, request_id=key)
             self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
             fresh = f"mc1:{ex.request_epoch}:new"
-            self.assertEqual((await ex.execute("evse", "start", request_id=fresh))["status"], "confirmed")
+            # A new explicit bounded resident intent is distinct from the
+            # completed/stopped legacy automatic goal.
+            outcome = await ex.execute("evse", "manual_start", request_id=fresh,
+                                       manual_request={"duration_minutes": 5})
+            self.assertEqual(outcome["status"], "confirmed", outcome)
             await ex.execute("evse", "stop")
             restored, _, restored_services = rig()
             restored.executor.restore_state(ex.export_state())
             with self.assertRaisesRegex(ValueError, "REQUEST_EPOCH_EXPIRED"):
-                await restored.executor.execute("evse", "start", request_id=fresh)
+                await restored.executor.execute("evse", "manual_start", request_id=fresh,
+                                                manual_request={"duration_minutes": 5})
             self.assertEqual(restored_services.calls, [])
 
     async def test_scoped_capacity_preserves_pending_waiters_and_native_stop(self):
