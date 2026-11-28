@@ -544,6 +544,7 @@ async function main(){
   // SCHEDULE-06 owner-native Specific days and time windows.
   const scheduleData=JSON.parse(JSON.stringify(fixture));
   scheduleData.configuration_revision="before-schedule";
+  scheduleData.asset_policy_defaults={priority:5,continuous_charging:false,maintain_soc_until_ready_by:false,opportunistic_kind:"off"};
   const asset=scheduleData.configuration.assets[0];
   asset.ready_by_repeat="specific_days";
   asset.ready_by_weekdays={mon:"06:45",wed:"08:30"};
@@ -592,6 +593,7 @@ async function main(){
   const opportunity=find(ownerDraftField(editor,"asset:car:opportunistic_kind"),"select");
   const color=find(ownerDraftField(editor,"asset:car:plan_color"),"select");
   assert.ok(pattern&&opportunity&&color);
+  assert.equal(find(ownerDraftField(editor,"asset:car:priority"),"input").value,"5","Effective runtime default remains visible without a configuration write");
   assert.ok(ownerDraftField(editor,"asset:car:price_currency"));
   assert.ok(ownerDraftField(editor,"asset:car:earliest_start_at"));
   assert.ok(ownerDraftField(editor,"asset:car:minimum_soc_pct"));
