@@ -2265,6 +2265,11 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
         assert runtime.executor.snapshot() == {}
     assert max(samples) <= 2000, (count, samples)
     metrics = runtime.performance_snapshot()
+    for platform in ("sensor", "button", "select", "number", "datetime", "text", "binary_sensor"):
+        for stage in ("dispatch", "submit"):
+            measurement = metrics[f"setup_{platform}_{stage}"]
+            assert measurement["count"] == 1
+            assert 0 <= measurement["last_ms"] <= metrics["setup_platforms"]["last_ms"]
     # The test does not depend on a page or a minute timer to publish.
     print("MC_NATIVE_SCALE", count, "setup_ms", round(setup_ms, 2),
           "publication_batch_max_ms", round(max(samples), 2),
