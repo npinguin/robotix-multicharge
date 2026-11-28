@@ -19,10 +19,12 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     runtime = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
+    started = runtime.platform_setup_started("datetime")
+    async_add_entities([
         _AssetDateTime(entry, runtime, asset, field)
         for asset in runtime.configuration["assets"] for field in FIELDS
-    )
+    ])
+    runtime._record_performance("setup_datetime_submit", started)
 
 
 class _AssetDateTime(DateTimeEntity):
