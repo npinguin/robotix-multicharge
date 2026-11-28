@@ -933,6 +933,77 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
             await rt._read_recorder_samples(first, now, entities)
             self.assertEqual(reader.await_count, 6)
 
+    async def test_current_finance_period_keeps_actual_evidence_cutoff_and_rejects_stale_identity(self):
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels"))
+        now = datetime.now(timezone.utc)
+        cutoff = now-timedelta(seconds=1)
+        days = module.civil_cost_days(now, "Europe/Brussels")
+        day = next(reversed(days))
+        if cutoff < days[day][0]:
+            cutoff = days[day][0]
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        rt._daily_costs[day] = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._cost_time_zone = "Europe/Brussels"
+        rt._session_cost_identity = rt._current_session_cost_identity()
+        rt._cost_snapshot_at = cutoff
+        local_day = datetime.fromisoformat(day).date()
+        result = await rt.read_finance_period(local_day, local_day)
+        today = result["period_costs"]["controller"]["site"]["selected"]
+        self.assertEqual(today["end"], cutoff.isoformat())
+        self.assertEqual(today["cost"], 0.25)
+        rt.executor.session_history_revision += 1
+        result = await rt.read_finance_period(local_day, local_day)
+        today = result["period_costs"]["controller"]["site"]["selected"]
+        self.assertEqual(today["quality"], "history_pending")
+        self.assertIsNone(today["cost"])
+
+    async def test_tariff_history_normalization_runs_off_event_loop_with_stage_timings(self):
+        import asyncio
+        import threading
+        from unittest.mock import AsyncMock, patch
+        from multicharge_runtime_test import runtime as module, source_evidence
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels",
+                                  components={"recorder"}),
+                                  async_create_task=asyncio.create_task,
+                                  async_add_executor_job=asyncio.to_thread)
+        now = datetime.now(timezone.utc)
+        first = now-timedelta(minutes=15)
+        price = SimpleNamespace(state="0.25", last_updated=first, attributes={
+            "kind": "effective_price_kwh", "currency": "EUR",
+            "valid_until": (now+timedelta(minutes=15)).isoformat(),
+            "intervals": [{"start": first.isoformat(), "end": now.isoformat(), "value": 0.25}],
+        })
+        raw = {"sensor.power": [SimpleNamespace(state="2000", last_updated=first,
+                                               attributes={"unit_of_measurement":"W"})],
+               "sensor.tariff": [price]}
+        loop_thread = threading.get_ident()
+        parser_threads = []
+        parse = source_evidence.intervals_from_state
+
+        def observe(*args, **kwargs):
+            parser_threads.append(threading.get_ident())
+            return parse(*args, **kwargs)
+
+        with patch.object(module, "read_recorder_samples", new=AsyncMock(return_value=raw)), \
+                patch.object(source_evidence, "intervals_from_state", side_effect=observe):
+            _, _, daily = await rt.read_history(rt.configuration, first, now, as_of=now,
+                tariff_entity="sensor.tariff", financial_days={"day": (first, now)},
+                energy_bindings={})
+        self.assertTrue(parser_threads)
+        self.assertTrue(all(thread != loop_thread for thread in parser_threads))
+        self.assertAlmostEqual(daily["day"]["controller"]["site"]["observed_energy_kwh"], 0.5)
+        metrics = rt.performance_snapshot()
+        for name in ("recorder_query", "history_tariff_projection", "history_day_projection", "history_projection"):
+            self.assertEqual(metrics[name]["count"], 1)
+
     async def test_civil_timezone_change_invalidates_cached_days_not_pending_utc_writes(self):
         from unittest.mock import AsyncMock, patch
         from multicharge_runtime_test import runtime as module
