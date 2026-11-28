@@ -637,7 +637,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const summary=c.querySelector(":scope > .financial-headline");
     return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
   });
-  let stableFoldWidth=true;
+  let stableFoldWidth=true,ownerTechnicalReadable=false;
   // Capture the untouched Basic disclosure state before the geometry
   // interaction below opens the owning settings fold.
   const initialOwnerFolds=[...card.shadowRoot.querySelectorAll("details.owner-group")];
@@ -651,6 +651,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const opened=[...card.shadowRoot.querySelectorAll("details > summary")].find(
       b=>b.textContent===(view==="asset"?"Asset settings":"Charger settings"));
     stableFoldWidth=(!details||!!opened?.parentElement?.open)&&before.every(b=>{const el=after.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
+    ownerTechnicalReadable=!!opened?.parentElement?.open&&opened.parentElement.textContent.includes("Complete object settings & sources");
     if(opened?.parentElement?.open)opened.click();
   }
   let defaultChartHosts=0,foldedChartHosts=0,chartLifecycle=true;
@@ -738,7 +739,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     firstFoldClosed,
     keyboardSummary:folds.every(x=>x.firstElementChild?.tagName==="SUMMARY"),
     goalEditable:[...root.querySelectorAll("button")].some(x=>x.textContent==="Set charging goal"&&x.getBoundingClientRect().height>0),
-    technicalReadable:root.textContent.includes("Complete object settings & sources"),
+    technicalReadable:(view==="asset"||view==="charger")?ownerTechnicalReadable:root.textContent.includes("Complete object settings & sources"),
     commandButtons:[...root.querySelectorAll("button")].filter(x=>!x.disabled&&(x.textContent==="Start manual charging"||x.textContent==="Stop charging")).length,
     errors:root.querySelectorAll("[role=alert]").length
   };
