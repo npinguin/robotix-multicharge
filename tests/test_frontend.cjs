@@ -1973,6 +1973,9 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   card._tab="Chargers";card._open="";card.render();
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
+  fixture.configuration_revision="charger-color-before";
+  card._data.configuration_revision="charger-color-before";
+  card.render();
   const chargerSettings=ownerDraft(card.shadowRoot,"charger:drive");
   const chargerColor=find(ownerDraftField(chargerSettings,"charger:drive:plan_color"),"select");
   assert.ok(chargerColor,"charger owns its configurable plan color");
