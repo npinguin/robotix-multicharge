@@ -63,6 +63,7 @@ const registry=new Map();
 global.HTMLElement=Element;
 global.customElements={get:(n)=>registry.get(n),define:(n,c)=>registry.set(n,c)};
 global.window={};
+Object.defineProperty(globalThis,"crypto",{value:require("node:crypto").webcrypto,configurable:true});
 global.document={
   createElement:(tag)=>registry.has(tag)?new (registry.get(tag))():new Element(tag),
   createElementNS:(_ns,tag)=>new Element(tag),
@@ -2061,6 +2062,7 @@ async function main(){
     }
     return fixture;
   };
+  fixture.command_request_epoch="test-runtime-epoch";
   card._tab="Chargers";card._last=0;
   await card.load();
   assert.ok(find(card.shadowRoot,"button","Start charging"));
@@ -2068,6 +2070,7 @@ async function main(){
   find(card.shadowRoot,"button","Start charging").click();
   assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeStart+1,"One click dispatches one authorized backend-default command");
   assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).duration_minutes,undefined,"The frontend does not select a default duration");
+  assert.match(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).request_id,/^mc1:test-runtime-epoch:/);
   assert.equal(find(card.shadowRoot,"button","Start manual charging"),undefined,"Direct Start requires no second confirmation");
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_start"),
@@ -2080,6 +2083,20 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_stop"),
             "Stop button must invoke real native WS command API");
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).request_id,undefined,"STOP does not depend on retry capacity");
+  const staleRequests=[];
+  card._hass.callWS=async req=>{
+    staleRequests.push(req);
+    if(req.type==="robotix_multicharge/command"){
+      fixture.command_request_epoch="new-runtime-epoch";
+      throw Error("REQUEST_EPOCH_EXPIRED: refresh before a new explicit command");
+    }
+    return fixture;
+  };
+  await card.command("drive","manual_start");
+  assert.equal(staleRequests.filter(req=>req.type==="robotix_multicharge/command").length,1,"Expired identity never automatically replays");
+  assert.ok(staleRequests.some(req=>req.type==="robotix_multicharge/get_plan"));
+  assert.equal(card._data.command_request_epoch,"new-runtime-epoch");
   // UC14/21/22: a dirty owner form must not suppress native live
   // evidence or an independent authorized STOP; no fake success on fault.
   const liveData=JSON.parse(JSON.stringify(fixture));
