@@ -321,12 +321,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
     platform_started = perf_counter()
+    runtime._platform_forward_started = platform_started
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     except Exception:
         runtime.stop()
         hass.data[DOMAIN].pop(entry.entry_id, None)
         raise
+    runtime._platform_forward_started = None
     runtime._record_performance("setup_platforms", platform_started)
     frontend_started = perf_counter()
     reconcile_frontend(hass, entry)
