@@ -705,11 +705,46 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         result = await rt.executor.execute("evse", "manual_start",
                                            manual_request={"duration_minutes": 1})
         self.assertEqual(result["status"], "confirmed", result)
-        self.assertFalse(rt.executor.capabilities()["evse"]["paused"])
+        self.assertTrue(rt.executor.capabilities()["evse"]["paused"])
+        self.assertFalse(rt.executor.capabilities()["evse"]["automation_enabled"])
+        self.assertTrue(rt.executor.capabilities()["evse"]["resident_manual_active"])
+        await rt.executor.supervise()
+        self.assertEqual(sources["switch.evse_control"].state, "on")
         rt.executor._sessions["evse"]["hard_stop_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
         await rt.executor.supervise()
         self.assertEqual(sources["switch.evse_control"].state, "off")
         self.assertEqual(rt.executor.capabilities()["evse"]["control_mode"], "Stopped")
+
+    async def test_resident_manual_completion_keeps_automatic_enabled(self):
+        rt, sources, services = rig(mode="Automatic")
+        result = await rt.executor.execute("evse", "manual_start",
+                                           manual_request={"duration_minutes": 1})
+        self.assertEqual(result["status"], "confirmed", result)
+        cap = rt.executor.capabilities()["evse"]
+        self.assertTrue(cap["automation_enabled"])
+        self.assertTrue(cap["resident_manual_active"])
+        rt.executor._sessions["evse"]["hard_stop_at"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await rt.executor.supervise()
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+        cap = rt.executor.capabilities()["evse"]
+        self.assertTrue(cap["automation_enabled"])
+        self.assertFalse(cap["resident_manual_active"])
+        self.assertEqual(cap["control_mode"], "Automatic")
+        self.assertEqual(rt.executor.export_state()["paused"], [])
+        self.assertEqual([c[1] for c in services.calls], ["turn_on", "turn_off"])
+
+    async def test_return_auto_during_manual_with_prior_hold_releases_after_stop(self):
+        rt, sources, services = rig(mode="Automatic")
+        self.assertEqual((await rt.executor.execute("evse", "manual_stop"))["status"], "confirmed")
+        result = await rt.executor.execute("evse", "manual_start",
+                                           manual_request={"duration_minutes": 30})
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertFalse(rt.executor.capabilities()["evse"]["automation_enabled"])
+        result = await rt.executor.execute("evse", "auto")
+        self.assertEqual(result["status"], "confirmed", result)
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+        self.assertEqual(rt.executor.export_state()["paused"], [])
+        self.assertTrue(rt.executor.capabilities()["evse"]["automation_enabled"])
 
     async def test_adjust_resident_session_preserves_identity_and_meter(self):
         rt, sources, services = rig(mode="Automatic")
