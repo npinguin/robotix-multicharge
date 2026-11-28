@@ -345,7 +345,7 @@ const MC_STYLE = [
   ".topic-card{padding:14px;gap:7px}.topic-card>p{margin:0}.topic-card>.row:first-child{align-items:flex-start;gap:8px}.topic-card>.row:first-child h3{flex:1;min-width:0;font-size:17px;overflow-wrap:anywhere}.topic-card .operational-indicator{max-width:50%;text-align:right}.control-label{margin:0!important}.topic-card .topic-quick{margin-top:auto;display:grid;gap:6px}.topic-actions.charge-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.topic-actions.planning-controls{display:flex;flex-wrap:wrap;gap:6px}.topic-actions.planning-controls>button{flex:1 1 110px}.topic-actions.charge-controls>button{width:100%;min-height:42px;padding:6px}.topic-card .object-disclosure{margin:0;border-radius:7px}.topic-card .object-disclosure>summary{padding:9px 10px}.topic-card .financial-headline{margin:0}.topic-card .financial-headline .metric{padding:8px}.topic-card .vehicle-summary{margin:0}.topic-card .goal-outcome{margin:0}.topic-card .manual-summary,.manual-editor{border:1px solid var(--divider-color,#ddd);border-radius:8px;padding:10px}.topic-card .quick-assignment{margin:0}.topic-card .charger-power{min-height:30px}.topic-card .financial-headline .value{line-height:1.2}.topic-card .financial-headline .metric{min-height:65px}.topic-card:has(>details[open]){min-width:0}.object-grid:has(>.expanded),.object-grid:has(>.topic-card>details[open]){align-items:start}.settings-grid:has(>.expanded){align-items:start}.topic-card>*,.settings-card>*{min-width:0;max-width:100%;box-sizing:border-box}.topic-card .pair,.settings-card .pair,.owner-field-value{overflow-wrap:anywhere}.topic-card .session-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-period-row,.finance-group-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;padding:8px 0;align-items:center;border-bottom:1px solid var(--divider-color,#ddd);overflow-wrap:anywhere}.finance-period-note{grid-column:1/-1}.finance-group-row>button{min-width:0;white-space:normal}.finance-session-controls{flex-wrap:wrap}.finance-session-controls>.field{flex:1;min-width:0}.configuration-rows{display:grid;gap:4px;margin:10px 0}.configuration-rows .owner-field{min-width:0}.topic-card .dashboard-field-edit{min-width:0;max-width:100%}.topic-card .charge-controls button.active{font-weight:650}.compact-owner.topic-card{padding:14px}",
   ".vehicle-state>button{min-height:27px;padding:3px 7px;font-size:11px;margin-top:4px}.topic-card .plan-link>button{min-height:32px;font-size:12px}.topic-card .topic-actions.planning-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.topic-card .topic-actions.planning-controls>button{width:100%;min-height:40px}.topic-card .topic-quick{margin-top:auto}.topic-card .vehicle-state{max-width:52%}.topic-card .vehicle-target{flex-wrap:wrap}.topic-card .control-note{line-height:1.35}",
   ".topic-card>.row:first-child{align-items:center}.topic-card>.owner-group>summary{font-size:13px}.topic-card .details{margin:0}.topic-card .native-number,.settings-card .native-number{display:grid;grid-template-columns:minmax(0,1fr) minmax(110px,175px);align-items:center;gap:8px}.topic-card .native-number .row,.settings-card .native-number .row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}.topic-card .native-number input,.settings-card .native-number input{width:100%;box-sizing:border-box}.topic-card .operational-indicator{font-size:13px}.topic-card .goal-outcome p{margin:3px 0}.topic-card .financial-headline .metric{min-height:64px}.topic-card .goal-outcome{padding:5px 0}.topic-card.compact-owner .vehicle-soc{font-size:26px}.topic-card .manual-editor .topic-actions>button{flex:1 1 100px}.owner-group>summary .operational-indicator{margin-left:8px}.settings-grid{align-items:stretch}.settings-card .row{gap:8px}.settings-card .row>span:nth-child(2){flex:1;min-width:0;text-align:right;overflow-wrap:anywhere}@media(max-width:600px){.topic-card .native-number,.settings-card .native-number{grid-template-columns:minmax(0,1fr) minmax(90px,135px)}.topic-card .operational-indicator{font-size:12px}}",
-  ".command-feedback[hidden],.charger-power>[hidden]{display:none!important}.finance-session-link{align-self:flex-start;border:0;background:transparent;padding:4px 0;min-height:32px;font-size:12px;color:var(--primary-color,#1976d2)}.compact-owner{padding:10px 12px}.compact-owner .vehicle-summary{margin:4px 0}.compact-owner .vehicle-soc{font-size:20px}.compact-owner .vehicle-deadline{font-size:12px}.compact-owner .goal-outcome{margin:3px 0;padding-top:3px}.compact-owner .object-disclosure{margin:3px 0}.compact-owner .overview-actions{margin:4px 0}.compact-owner .financial-headline{margin:3px 0}",
+  ".goal-outcome[hidden],.command-feedback[hidden],.charger-power>[hidden]{display:none!important}.finance-session-link{align-self:flex-start;border:0;background:transparent;padding:4px 0;min-height:32px;font-size:12px;color:var(--primary-color,#1976d2)}.compact-owner{padding:10px 12px}.compact-owner .vehicle-summary{margin:4px 0}.compact-owner .vehicle-soc{font-size:20px}.compact-owner .vehicle-deadline{font-size:12px}.compact-owner .goal-outcome{margin:3px 0;padding-top:3px}.compact-owner .object-disclosure{margin:3px 0}.compact-owner .overview-actions{margin:4px 0}.compact-owner .financial-headline{margin:3px 0}",
   ".object-card .controls{margin:10px 0 4px}.object-card .quick-goal{margin:10px 0;background:transparent}.object-card .details{margin-top:14px}.object-card>.small{color:var(--secondary-text-color,#667085)}",
   ".owner-inventory{margin:16px 0 0;border-top:1px solid var(--divider-color,#d9dce2);padding:12px 0 0}.owner-inventory>h4{font-size:14px;margin:0 0 8px}.owner-group{margin:6px 0;padding:0;overflow:hidden;border-radius:9px;background:var(--card-background-color,#fff)}",
   ".owner-group>summary{cursor:pointer;padding:11px 12px;font-size:13px;font-weight:600;display:list-item;list-style-position:inside;user-select:none}.owner-group>summary:hover{background:var(--secondary-background-color,#f6f8fa)}.owner-group[open]>summary{border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-summary-count{font-size:11px;font-weight:400;color:var(--secondary-text-color,#65717e);margin-left:7px}",
@@ -2020,6 +2020,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         mcTr("Confirm removal")+" · "+record.name+
         " · "+mcTr("Native history is retained")));
       box.append(mcButton(mcTr("Confirm removal"),async()=>{
+        if(!this.guardDraftNavigation())return;
         const ok=await this.saveSettings(scope,record.id,{},"delete",true,revision,box);
         if(ok){this._confirmDelete="";this._open="";this.render();}
       }));
@@ -2027,6 +2028,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._confirmDelete="";this.render();
       }));
     }else box.append(mcButton(mcTr("Remove")+" "+record.name,()=>{
+      if(!this.guardDraftNavigation())return;
       this._confirmDelete=key;this.render();
     }));
     container.append(box);
@@ -2515,7 +2517,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     shell.addEventListener("click",event=>{
       if(!this._ownerDraftDirty)return;
       const button=event.target?.closest?.("button");
-      if(!button||button.hasAttribute("data-mc-live-command")||button.hasAttribute("data-mc-refresh")||this._ownerDraftDirty.wrapper.contains(button))return;
+      if(!button||button.hasAttribute("data-mc-live-command")||button.hasAttribute("data-mc-refresh")||this._ownerDraftDirty.wrapper.contains(button)&&!button.closest(".dashboard-danger"))return;
       event.preventDefault();event.stopImmediatePropagation();this.guardDraftNavigation();
     },true);
     this.packObjectGrid(root);
@@ -2563,7 +2565,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       "Variable reference price":priced.basis==="spot"?
         "Spot price":"Current price";
     const powers=chargers.map(x=>(observations[x.id]||{}).power_kw);
-    const complete=powers.length>0&&powers.every(x=>x&&x.quality==="ok"&&typeof x.value==="number");
+    const complete=powers.length>0&&powers.every(x=>x&&x.quality==="ok"&&Number.isFinite(x.value));
     const active=chargers.filter(x=>d.charger_states?.[x.id]?.charging_session==="charging").length;
     const connected=chargers.filter(x=>d.charger_states?.[x.id]?.connection_state==="asset_connected").length;
     const activated=chargers.filter(x=>d.charger_states?.[x.id]?.activation==="active").length;
@@ -2580,6 +2582,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     ]){const tone=value==="Unknown"||value==="Unavailable"?"quiet":
         key==="Solar production"?"solar":key==="Actual power"&&active>0?"good":"";
       const el=mcMetric(key,value,"",tone);
+      if(key==="Actual power"){
+        const display=el.children[1];
+        this.liveUpdate(()=>{
+          const current=(this._data.configuration?.chargers||[]).map(ch=>this._data.observations?.chargers?.[ch.id]?.power_kw);
+          display.textContent=current.length&&current.every(p=>p?.quality==="ok"&&Number.isFinite(p.value))?current.reduce((sum,p)=>sum+p.value,0).toFixed(2)+" kW":mcTr("Unknown");
+        });
+      }
       if(source&&source.quality!=="ok"){
         const last=source.last_reported_value;
         el.append(mcEl("p","muted small",typeof last==="number"?mcTr("Last reported")+" "+last+" kW · "+mcReason(source.reason):mcReason(source.reason)));
@@ -3092,7 +3101,9 @@ class RobotixMultiChargeCard extends HTMLElement {
         state?.connection_state==="unknown"?"Connection unknown":
         projection?.reason==="ENABLED_WAITING_FOR_VEHICLE"?"Waiting for vehicle":
         state?.charging_session==="stopped"||state?.charging_session==="paused"?"Not charging":"Idle";
-      const label=({problem:"Problem",charging:"Charging",ready:"Not charging",idle:idleLabel}[tone]||"Unknown");
+      const power=this._data.observations?.chargers?.[current?.id]?.power_kw;
+      const knownZero=power?.quality==="ok"&&Number.isFinite(power.value)&&power.value<=0.05;
+      const label=({problem:"Problem",charging:"Charging",ready:knownZero?"Not charging":"Unknown",idle:idleLabel}[tone]||"Unknown");
       indicator.className="operational-indicator "+(tone==="ready"?"idle":tone);
       indicator.setAttribute("data-control-mode",current?.control_owner!=="external"?control||"":"");
       indicator.setAttribute("data-operational-status",tone);
@@ -3148,9 +3159,22 @@ class RobotixMultiChargeCard extends HTMLElement {
     else goal.append(mcEl("strong","vehicle-soc",mcValue(obs.soc,"%")),
       mcEl("span","muted small"," → "+mcAssetGoalText(asset)));
     const state=mcEl("div","vehicle-state muted small");
-    state.append(mcEl("div","",connection+(activation?" · "+activation:"")),
+    const connectionLabel=mcEl("div","",connection+(activation?" · "+activation:""));
+    this.liveUpdate(()=>{
+      const current=this.liveCharger(charger,asset.id),observed=this._data.charger_states?.[current?.id];
+      connectionLabel.textContent=mcTr(!current?(charger?"Unknown":"Not assigned"):observed?.connection_state==="asset_connected"?"Connected":observed?.connection_state==="no_asset_connected"?"Disconnected":"Connection unknown")+(observed?.activation==="inactive"?" · "+mcTr("Inactive"):"");
+    });
+    state.append(connectionLabel,
       mcEl("div","",charger?.name||mcTr("No charger assigned")));
-    row.append(goal,state);summary.append(row);if(!finite)mcSocBar(summary,obs.soc,color);
+    row.append(goal,state);summary.append(row);
+    if(!finite){
+      const battery=mcEl("div");summary.append(battery);
+      this.liveUpdate(()=>{
+        const current=this._data.observations?.assets?.[asset.id]?.soc;
+        battery.replaceChildren();mcSocBar(battery,current,color);
+        const value=goal.children[0];if(value?.className==="vehicle-soc")value.textContent=mcValue(current,"%");
+      });
+    }
     const due=obs.next_ready_by!==undefined?obs.next_ready_by:asset.ready_by;
     const schedule=mcEl("div","row vehicle-deadline");
     const repeat=asset.ready_by_repeat==="daily"?mcTr("Daily"):
@@ -3249,6 +3273,13 @@ class RobotixMultiChargeCard extends HTMLElement {
         (typeof minimum==="number"?" · "+minimum.toFixed(2)+" kW":"")));
     }
     this.disclosure(detailsTarget||result,"goal:"+asset.id+":"+charger.id,"Planning details",technical);
+    // The goal is a planning outcome, not a physical activity indicator.
+    this.liveUpdate(()=>{
+      const current=this._data.goal_assessments?.[charger.id];
+      if(!current||current.asset_id!==asset.id||current.status!==goal.status||Boolean(current.conditional)!==Boolean(goal.conditional)){
+        result.hidden=true; // old plan evidence must not look current while editing
+      }else result.hidden=false;
+    });
     card.append(result);
     const socGoal=asset.target_soc!==undefined&&
       ["requested_kwh","requested_duration_minutes","requested_budget_amount"].every(k=>asset[k]==null);
@@ -3377,7 +3408,10 @@ class RobotixMultiChargeCard extends HTMLElement {
       });
       schedule.disabled=this._settingsBusy;planning.append(schedule);
     }
-    if(planning.children.length)block.append(planning);
+    if(planning.children.length){
+      if(!charger&&this._detailLevel==="Basic"&&this.compactOwner(charger,a))this.disclosure(block,"asset:"+a.id+":planning","Charging plan",planning);
+      else block.append(planning);
+    }
     card.append(block);
     this.assetChargerAssignment(card,a,charger,chargers,assignment||block);
     if(showPlan){
@@ -3606,6 +3640,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const d=this._data;
     const card=mcEl("div","card object-card topic-card");card.setAttribute("data-mc-object","asset:"+a.id);const folds=mcEl("div");const charger=chargers.find(x=>x.asset===a.id);
     const obs=((d.observations||{}).assets||{})[a.id]||{};
+    const compact=this._detailLevel==="Basic"&&this.compactOwner(charger,a);
     const header=mcEl("div","row");header.append(mcIconLabel(mcEl("h3","",a.name),a.name,mcAssetIcon(a)),this.operationalIndicator(charger,a));
     if(this._open==="asset:"+a.id||this._goalEditor===a.id||this._scheduleEditor===a.id||
         this._assignmentEditor===a.id||this._batteryEditor===a.id||this._editingField.startsWith("asset:"+a.id+":"))card.className+=" expanded";
@@ -3613,7 +3648,9 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.controlLabel(card,charger,a.id);
     const assignment=this.vehicleSummary(card,a,charger);
     this.goalAssessment(card,a,charger,folds);
-    this.financialSummary(card,"asset",a.id,folds);
+    const financial=compact&&!charger?mcEl("div"):card;
+    this.financialSummary(financial,"asset",a.id,folds);
+    if(financial!==card)this.disclosure(card,"asset:"+a.id+":finance","Finance & Consumption",financial);
     if(a.temporary)card.append(mcEl("p","small",mcTr("Guest")+" · "+mcTime(a.expires_at,d.timezone)));
     this.actualPower(card,charger,a.id);
     this.assetDailyActions(card,a,charger,chargers,overview,assignment);
