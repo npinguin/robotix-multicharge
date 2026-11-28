@@ -860,12 +860,15 @@ def session_costs(receipts, active_sessions, observed, estimates, metrics):
     return result
 
 
-def civil_cost_days(at, zone):
-    """Exact UTC boundaries of local civil days in the current calendar year."""
+def civil_cost_days(at, zone, first_day=None, last_day=None):
+    """Exact UTC boundaries of a bounded local civil range, never future days."""
     local = at.astimezone(ZoneInfo(zone))
-    day = local.date().replace(month=1, day=1)
+    day = first_day if first_day is not None else local.date().replace(month=1, day=1)
+    last = last_day if last_day is not None else local.date()
+    if not day <= last <= local.date() or (last-day).days >= 366:
+        raise ValueError("financial period must contain 1..366 civil days ending no later than today")
     result = {}
-    while day <= local.date():
+    while day <= last:
         start = datetime.combine(day, time.min, local.tzinfo).astimezone(timezone.utc)
         end = datetime.combine(day+timedelta(days=1), time.min, local.tzinfo).astimezone(timezone.utc)
         result[day.isoformat()] = (start, min(end, at))
@@ -1324,16 +1327,17 @@ def session_day_partition(historical, bindings, configuration, first, last, quot
     return {"groups": groups, "session_portions": details, "session_reconciliation": residual}
 
 
-def civil_period_costs(days, available):
-    """Merge day evidence without inventing missing dates, currency or prices."""
+def civil_period_costs(days, available, periods=None):
+    """Merge day evidence using one valuation path for all requested periods."""
     if not days:
         return {}
     today = next(reversed(days))
-    periods = {
-        "today": [today],
-        "month": [day for day in days if day[:7] == today[:7]],
-        "year": list(days),
-    }
+    if periods is None:
+        periods = {
+            "today": [today],
+            "month": [day for day in days if day[:7] == today[:7]],
+            "year": list(days),
+        }
     owners = {"controller": {"site"}, "charger": set(), "asset": set()}
     for day in available.values():
         for kind, values in day.items():

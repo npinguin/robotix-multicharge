@@ -98,6 +98,8 @@ def charger_setup_projection(hass, registry, runtime, charger):
     vol.Optional("end"): str,
     vol.Optional("day"): vol.In(("today", "tomorrow", "both")),
     vol.Optional("history_date"): str,
+    vol.Optional("finance_start"): str,
+    vol.Optional("finance_end"): str,
     vol.Optional("charger_id"): str,
     vol.Optional("asset_id"): str,
     vol.Optional("include_history", default=True): bool,
@@ -124,14 +126,30 @@ async def websocket_get_plan(
         connection.send_error(msg["id"], websocket_api.ERR_NOT_FOUND, reason)
         return
     try:
+        if "finance_start" in msg or "finance_end" in msg:
+            if any(key in msg for key in ("day", "start", "end", "history_date",
+                                          "charger_id", "asset_id", "discover_charger")):
+                raise ValueError("finance period and plan/history scope are mutually exclusive")
+            first = datetime.strptime(msg["finance_start"], "%Y-%m-%d").date()
+            last = datetime.strptime(msg["finance_end"], "%Y-%m-%d").date()
+            if first.isoformat() != msg["finance_start"] or last.isoformat() != msg["finance_end"]:
+                raise ValueError("finance requires ISO civil dates")
+            entry_id, runtime = selected
+            result = await runtime.read_finance_period(first, last)
+            entry = hass.config_entries.async_get_entry(entry_id)
+            if (not runtime.active or hass.data.get(DOMAIN, {}).get(entry_id) is not runtime
+                    or entry is None or effective_configuration(entry) != runtime.configuration):
+                raise ValueError("configuration changed while reading finance; retry")
+            connection.send_result(msg["id"], result)
+            return
         if "history_date" in msg:
             if any(key in msg for key in ("day", "start", "end")):
                 raise ValueError("history date and plan interval are mutually exclusive")
             local_tz = ZoneInfo(hass.config.time_zone)
             chosen = datetime.strptime(msg["history_date"], "%Y-%m-%d").date()
             today = datetime.now(local_tz).date()
-            if chosen.isoformat() != msg["history_date"] or not today.replace(month=1, day=1) <= chosen <= today:
-                raise ValueError("history date outside current financial year")
+            if chosen.isoformat() != msg["history_date"] or chosen > today:
+                raise ValueError("history date must not be in the future")
             start = datetime.combine(chosen, time.min, local_tz)
             end = datetime.combine(chosen + timedelta(days=1), time.min, local_tz)
         elif "day" in msg:

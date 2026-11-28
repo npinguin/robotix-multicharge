@@ -350,6 +350,29 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(period["controller"]["site"]["today"]["cost"], 0)
         self.assertIsNone(period["controller"]["site"]["today"]["average_price_per_kwh"])
 
+    def test_selected_finance_range_uses_same_day_aggregation(self):
+        at = datetime(2026, 11, 28, 12, tzinfo=timezone.utc)
+        days = mod.civil_cost_days(at, "Europe/Brussels",
+                                  datetime(2025, 12, 31).date(), datetime(2026, 1, 2).date())
+        self.assertEqual(list(days), ["2025-12-31", "2026-01-01", "2026-01-02"])
+        bucket = mod._cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=2)
+        bucket["valuations"][("EUR", "effective")] = [0.6, 2]
+        available = {"2025-12-31": {"controller": {"site": bucket}, "charger": {"evse": bucket}, "asset": {}}}
+        periods = {"selected": list(days), "2025-12": ["2025-12-31"],
+                   "2026-01": ["2026-01-01", "2026-01-02"]}
+        totals = mod.civil_period_costs(days, available, periods)
+        selected = totals["controller"]["site"]["selected"]
+        self.assertEqual(selected["observed_energy_kwh"], 2)
+        self.assertEqual(selected["covered_cost"], 0.6)
+        self.assertIsNone(selected["cost"])
+        self.assertEqual(selected["days_available"], 1)
+        self.assertEqual(selected["days_expected"], 3)
+        self.assertEqual(totals["controller"]["site"]["2026-01"]["quality"], "history_pending")
+        self.assertEqual(mod.period_cost_reconciliation(totals)["selected"]["charger"]["energy_kwh"], 0)
+        with self.assertRaises(ValueError):
+            mod.civil_cost_days(at, "Europe/Brussels", datetime(2024, 1, 1).date(), datetime(2026, 1, 2).date())
+
     def test_civil_cost_days_respect_dst_and_missing_measurements(self):
         at = datetime(2026, 10, 26, 11, tzinfo=timezone.utc)
         days = mod.civil_cost_days(at, "Europe/Brussels")
