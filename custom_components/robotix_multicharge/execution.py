@@ -76,7 +76,9 @@ def _assert_safe_expert_import(runtime, updated, *, source_changed=False):
         return
     executor = runtime.executor
     if (not executor._persistence_verified or executor._inflight
-            or executor._start_pending or executor._quarantine):
+            or executor._start_pending or executor._current_pending
+            or executor._stop_pending or executor._interrupted_sessions
+            or executor._quarantine):
         raise ValueError("EXPERT_IMPORT_REQUIRES_RECONCILED_CONTROL_STATE")
     now = datetime.now(timezone.utc)
     for uid in before.keys() | after.keys():
