@@ -821,6 +821,62 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(outcome["estimated_variable_cost"], 2.5)
         self.assertAlmostEqual(outcome["estimated_variable_cost_energy_kwh"], 25)
 
+    def test_dense_history_scale_reconciles_all_owners_and_sessions(self):
+        from time import perf_counter
+        from unittest.mock import patch
+
+        first = NOW-timedelta(hours=4)
+        quotes = [self._price(first+timedelta(minutes=15*i),
+                  first+timedelta(minutes=15*(i+1)), 0.25) for i in range(16)]
+        for count in (1, 4, 10):
+            cfg = {"chargers": [], "assets": []}
+            bindings, history, receipts = {}, {}, []
+            for i in range(count):
+                uid, asset, entity = f"drive_{i}", f"car_{i}", f"sensor.power_{i}"
+                cfg["chargers"].append({"id": uid})
+                cfg["assets"].append({"id": asset})
+                bindings[uid] = [{"start": None, "entity": entity}]
+                history[entity] = mod._RecorderSamples([
+                    recorded(first+timedelta(seconds=5*j), 2000 if j % 720 < 360 else 0)
+                    for j in range(2881)
+                ])
+                receipts.extend({"charger_id": uid, "asset_id": asset,
+                    "started_at": (first+timedelta(hours=h)).isoformat(),
+                    "ended_at": (first+timedelta(hours=h, minutes=30)).isoformat(),
+                    "physical_stop_confirmed": True} for h in range(4))
+            started = perf_counter()
+            with patch.object(mod, "_sample", wraps=mod._sample) as normalized:
+                actual = mod.reconciled_quarter_history(
+                    history, bindings, {}, list(bindings), receipts, None, first, NOW, NOW)
+                partition = mod.session_day_partition(
+                    history, bindings, cfg, first, NOW, quotes, receipts, {}, [], {})
+                # Exactly once per physical sample across both projections.
+                self.assertEqual(normalized.call_count, count*2881)
+            site = partition["groups"]["controller"]["site"]["today"]
+            self.assertEqual(len(actual), count*16)
+            self.assertTrue(all(row["quality"] == "measured_power_integral" for row in actual))
+            self.assertAlmostEqual(sum(row["actual_energy_kwh"] for row in actual), count*4)
+            self.assertAlmostEqual(site["observed_energy_kwh"], count*4)
+            self.assertAlmostEqual(site["covered_cost"], count)
+            self.assertAlmostEqual(partition["session_reconciliation"]["controller"]["site"]["energy_kwh"], 0)
+            self.assertAlmostEqual(partition["session_reconciliation"]["controller"]["site"]["covered_cost"], 0)
+            print("MC_HISTORY_SCALE", count, "samples", count*2881,
+                  "projection_ms", round((perf_counter()-started)*1000, 2), flush=True)
+
+    def test_indexed_run_window_preserves_boundary_zero_and_unknown(self):
+        first = NOW-timedelta(hours=4)
+        data = [recorded(first+timedelta(seconds=5*i), 0) for i in range(1440)]
+        begin = first+timedelta(hours=2)
+        data += [recorded(begin, 2000), recorded(begin+timedelta(minutes=15), 0)]
+        end = begin+timedelta(minutes=15)
+        indexed = mod._RecorderSamples(data)
+        rows = mod._observed_runs(indexed, begin, end, NOW)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["start_known"])
+        self.assertTrue(rows[0]["end_known"])
+        self.assertEqual(rows[0]["segments"], [(begin, end, 2.0)])
+        self.assertFalse(mod._observed_runs(indexed, begin+timedelta(minutes=1), end, NOW)[0]["start_known"])
+
     def test_dst_days_are_92_and_100_real_utc_quarters(self):
         zone = ZoneInfo("Europe/Brussels")
         for (y, m, d), count in (
