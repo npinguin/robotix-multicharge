@@ -176,7 +176,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const first=finance[0];
     first.querySelector("summary").click();
     financeCompact=financeCompact&&first.open&&
-      first.querySelector(".financial-details").textContent.includes("Charging cost this year")&&
+      first.querySelector(".financial-details").textContent.includes("This year")&&
       first.querySelector(".financial-details").getBoundingClientRect().height>0;
     // Real resident drilldown: period and group selection, then one bounded
     // date read. Retired identity and qualified weighted rate remain visible.
@@ -551,7 +551,10 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   }
   // Inspect default geometry before opening any object detail.
   const defaultCards=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].map(el=>el.getBoundingClientRect());
-  const equalCardRows=defaultCards.every(a=>defaultCards.every(b=>Math.abs(a.top-b.top)>2||Math.abs(a.height-b.height)<=2));
+  const equalCardRows=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].every(el=>{
+    const rect=el.getBoundingClientRect(),last=[...el.children].filter(c=>c.getBoundingClientRect().height>0).at(-1);
+    return !last||rect.bottom-last.getBoundingClientRect().bottom<=parseFloat(getComputedStyle(el).paddingBottom)+3;
+  });
   const balancedActions=[...card.shadowRoot.querySelectorAll(".topic-card > .topic-quick > .topic-actions")].every(group=>{
     const box=group.getBoundingClientRect();
     const buttons=[...group.querySelectorAll(":scope > button")].map(b=>b.getBoundingClientRect()).filter(b=>b.height>0);

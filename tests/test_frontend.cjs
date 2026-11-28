@@ -976,6 +976,8 @@ async function main(){
   const viewCard=new Card();
   viewCard.hass={user:{id:"view-user",is_admin:true},states:{},callWS:async()=>fixture};
   await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(find(viewCard.shadowRoot,"button","Expert"));find(viewCard.shadowRoot,"button","Expert").click();
+  assert.equal(viewCard._detailLevel,"Expert");assert.equal(viewCard._folds["plan:technical"],true);
   viewCard.selectViewRange("both","charger:drive");
   await new Promise(resolve=>setImmediate(resolve));
   const reopened=new Card();
@@ -984,6 +986,9 @@ async function main(){
     callWS:async msg=>{viewCalls.push(msg);return fixture;}};
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(reopened._day,"both");
+  assert.equal(reopened._detailLevel,"Expert");assert.equal(reopened._folds["plan:technical"],true);
+  assert.ok(!viewCalls.some(msg=>msg.type!=="robotix_multicharge/get_plan"),"Detail level never writes settings or commands");
+  reopened.setDetailLevel("Basic");assert.equal(reopened._folds["plan:technical"],false);
   assert.equal(reopened._filter,"charger:drive");
   assert.equal(viewCalls[0].day,"both");
   assert.ok(!viewCalls[0].charger_id,"restored filter is validated against current configuration");
