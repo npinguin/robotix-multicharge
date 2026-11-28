@@ -370,6 +370,11 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(selected["days_expected"], 3)
         self.assertEqual(totals["controller"]["site"]["2026-01"]["quality"], "history_pending")
         self.assertEqual(mod.period_cost_reconciliation(totals)["selected"]["charger"]["energy_kwh"], 0)
+        partial = mod.civil_period_costs({"2025-12-31": days["2025-12-31"]}, available,
+            {"selected": ["2025-12-31"]}, incomplete_days={"2025-12-31"})["controller"]["site"]["selected"]
+        self.assertEqual(partial["observed_energy_kwh"], 2)
+        self.assertIsNone(partial["cost"])
+        self.assertEqual(partial["days_partial"], 1)
         with self.assertRaises(ValueError):
             mod.civil_cost_days(at, "Europe/Brussels", datetime(2024, 1, 1).date(), datetime(2026, 1, 2).date())
 

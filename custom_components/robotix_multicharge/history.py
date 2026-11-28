@@ -1327,7 +1327,7 @@ def session_day_partition(historical, bindings, configuration, first, last, quot
     return {"groups": groups, "session_portions": details, "session_reconciliation": residual}
 
 
-def civil_period_costs(days, available, periods=None):
+def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
     """Merge day evidence using one valuation path for all requested periods."""
     if not days:
         return {}
@@ -1368,7 +1368,8 @@ def civil_period_costs(days, available, periods=None):
                 values = charged_values or values
                 currency, basis = next(iter(values)) if len(values) == 1 else (None, None)
                 covered_cost, covered_energy = values[(currency, basis)] if currency else (None, None)
-                complete = (present == len(keys)
+                partial_days = sum(day in incomplete_days for day in keys)
+                complete = (present == len(keys) and not partial_days
                             and abs(bucket["expected_seconds"]-bucket["observed_seconds"]) < 0.001
                             and bucket["unpriced_energy_kwh"] < 0.000001
                             and (kind != "asset" or bucket["unattributed_energy_kwh"] < 0.000001)
@@ -1377,6 +1378,7 @@ def civil_period_costs(days, available, periods=None):
                     "start": days[keys[0]][0].isoformat(),
                     "end": days[keys[-1]][1].isoformat(),
                     "days_available": present, "days_expected": len(keys),
+                    "days_partial": partial_days,
                     "cost": round(covered_cost, 6) if complete and covered_cost is not None else None,
                     "covered_cost": round(covered_cost, 6) if covered_cost is not None else None,
                     "covered_energy_kwh": round(covered_energy, 6) if covered_energy is not None else None,

@@ -237,6 +237,7 @@ class MultiChargeRuntime:
         available = ({day: deepcopy(row) for day, row in self._daily_costs.items()
                       if day in days} if self._cost_time_zone == zone else {})
         today = next(reversed(civil_cost_days(at, zone)))
+        incomplete_days = set()
         # Existing daily projections take precedence; native statistics may
         # provide older closed days, read in the same 31-day bound as backfill.
         missing = [day for day in days if day not in available and day != today]
@@ -255,8 +256,11 @@ class MultiChargeRuntime:
                 continue
             for day, (a, b) in window.items():
                 slices = hour_slices(a, b)
-                if all(key in archived for key in slices):
-                    available[day] = merge_slices({key: archived[key] for key in slices})
+                pieces = {key: archived[key] for key in slices if key in archived}
+                if pieces:
+                    available[day] = merge_slices(pieces)
+                    if len(pieces) != len(slices):
+                        incomplete_days.add(day)
         if not self.active or identity != self._current_session_cost_identity():
             raise ValueError("financial snapshot changed; retry")
         keys = list(days)
@@ -266,7 +270,7 @@ class MultiChargeRuntime:
             # exact same per-owner aggregation as the selected total.
             label = day if len(keys) <= 45 else day[:7]
             periods.setdefault(label, []).append(day)
-        totals = civil_period_costs(days, available, periods)
+        totals = civil_period_costs(days, available, periods, incomplete_days=incomplete_days)
         return {
             "finance_start": keys[0], "finance_end": keys[-1],
             "snapshot_at": at.isoformat(), "timezone": zone,

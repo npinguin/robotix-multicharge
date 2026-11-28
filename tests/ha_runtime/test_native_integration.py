@@ -3493,6 +3493,24 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
                               cfg, binding, [], allow_recompose=False) == {}
     assert await read_archive(hass, "original-entry", {"day": (whole_start, middle)},
                               cfg, binding, []) == {}
+    # The analytical period must retain qualified partial native archive
+    # evidence even when raw states and the original owner are unavailable.
+    from custom_components.robotix_multicharge.runtime import MultiChargeRuntime
+    from zoneinfo import ZoneInfo
+    runtime = MultiChargeRuntime(hass, validate_configuration({
+        "controller": {"id": "site", "name": "Site", "mode": "Off", "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [], "chargers": [],
+    }))
+    runtime.statistics_namespace = "split-entry"
+    civil_day = whole_start.astimezone(ZoneInfo(hass.config.time_zone)).date()
+    projection = await runtime.read_finance_period(civil_day, civil_day)
+    site_row = projection["period_costs"]["controller"]["site"]["selected"]
+    asset_row = projection["period_costs"]["asset"]["retired_vehicle"]["selected"]
+    assert site_row["observed_energy_kwh"] == pytest.approx(3.0)
+    assert asset_row["observed_energy_kwh"] == pytest.approx(3.0)
+    assert site_row["covered_cost"] == pytest.approx(-0.6)
+    assert site_row["cost"] is None and site_row["days_partial"] == 1
+    assert projection["period_reconciliation"]["selected"]["asset"]["energy_kwh"] == 0
     records = archive_records("original-entry", slices, projections)
     raw = {uid: [{"start": r["start"].timestamp(), "mean": r["mean"]} for r in s["rows"]]
            for uid, s in records.items()}
