@@ -3849,6 +3849,32 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             await rt.executor.execute("evse", "set_current", current_a=11, request_id="amps")
         self.assertEqual(services.calls, [])
 
+    async def test_shared_configuration_guard_preserves_live_writer_and_recovery(self):
+        from copy import deepcopy
+        from multicharge_physical_execution_test.execution import (
+            _assert_safe_expert_import, _assert_safe_yaml_ui_commit,
+        )
+
+        rt, sources, services = rig()
+        updated = deepcopy(rt.configuration)
+        updated["chargers"][0]["power_entity"] = "sensor.replacement_power"
+        sources["sensor.replacement_power"] = state(0, "W")
+        _assert_safe_expert_import(rt, updated)
+        _assert_safe_yaml_ui_commit(rt, updated)
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        for guard in (_assert_safe_expert_import, _assert_safe_yaml_ui_commit):
+            with self.assertRaisesRegex(ValueError, "VERIFIED_IDLE"):
+                guard(rt, updated)
+        renamed = deepcopy(rt.configuration)
+        renamed["chargers"][0]["name"] = "Renamed EVSE"
+        _assert_safe_yaml_ui_commit(rt, renamed)
+        self.assertEqual((await rt.executor.execute("evse", "stop"))["status"], "confirmed")
+        sources["sensor.replacement_power"] = state("unavailable", "W")
+        for guard in (_assert_safe_expert_import, _assert_safe_yaml_ui_commit):
+            with self.assertRaisesRegex(ValueError, "VERIFIED_IDLE"):
+                guard(rt, updated)
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+
     async def test_scoped_request_epoch_rotation_never_replays_old_start(self):
         from unittest.mock import patch
 
