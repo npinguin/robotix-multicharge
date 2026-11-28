@@ -3861,6 +3861,15 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         sources["sensor.replacement_power"] = state(0, "W")
         _assert_safe_expert_import(rt, updated)
         _assert_safe_yaml_ui_commit(rt, updated)
+        for pending in (rt.executor._current_pending, rt.executor._stop_pending):
+            pending.add("evse")
+            with self.assertRaisesRegex(ValueError, "RECONCILED_CONTROL_STATE"):
+                _assert_safe_yaml_ui_commit(rt, updated)
+            pending.clear()
+        rt.executor._interrupted_sessions["evse"] = {"pending": True}
+        with self.assertRaisesRegex(ValueError, "RECONCILED_CONTROL_STATE"):
+            _assert_safe_expert_import(rt, updated)
+        rt.executor._interrupted_sessions.clear()
         self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
         for guard in (_assert_safe_expert_import, _assert_safe_yaml_ui_commit):
             with self.assertRaisesRegex(ValueError, "RECONCILED_CONTROL_STATE|VERIFIED_IDLE"):
