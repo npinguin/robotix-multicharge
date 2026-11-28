@@ -639,6 +639,44 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                          cap["resident_duration_default_minutes"])
         self.assertEqual([call[1] for call in services.calls], ["turn_on"])
 
+    async def test_resident_default_completed_soc_starts_bounded_manual_session(self):
+        rt, sources, services = rig(mode="Automatic")
+        asset = rt.configuration["assets"][0]
+        asset.pop("requested_kwh")
+        asset.update(soc_entity="sensor.soc", target_soc=90,
+                     capacity_kwh=20, charge_efficiency=0.9)
+        sources["sensor.soc"] = state(92, "%")
+        rt.refresh()
+        original = asset.copy()
+        cap = rt.executor.capabilities()["evse"]
+        self.assertEqual(cap["resident_goal_reasons"]["goal"], "TARGET_ALREADY_MET")
+        self.assertEqual(cap["resident_default_kind"], "duration")
+        self.assertEqual(cap["resident_default_reason"], "READY")
+        outcome = await rt.executor.execute("evse", "manual_start")
+        self.assertEqual(outcome["status"], "confirmed", outcome)
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["requested_duration_minutes"],
+                         cap["resident_duration_default_minutes"])
+        self.assertEqual(asset, original)
+        self.assertEqual(rt.configuration["controller"]["mode"], "Automatic")
+        self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+
+    async def test_resident_default_completed_soc_does_not_override_unknown_or_disconnected(self):
+        for soc, connected in (("unavailable", "on"), (92, "off")):
+            with self.subTest(soc=soc, connected=connected):
+                rt, sources, services = rig(mode="Automatic")
+                asset = rt.configuration["assets"][0]
+                asset.pop("requested_kwh")
+                asset.update(soc_entity="sensor.soc", target_soc=90,
+                             capacity_kwh=20, charge_efficiency=0.9)
+                sources["sensor.soc"] = state(soc, "%")
+                sources["binary_sensor.cable"] = state(connected)
+                rt.refresh()
+                cap = rt.executor.capabilities()["evse"]
+                self.assertNotEqual(cap["resident_default_reason"], "READY")
+                outcome = await rt.executor.execute("evse", "manual_start")
+                self.assertEqual(outcome["status"], "rejected", outcome)
+                self.assertEqual(services.calls, [])
+
     async def test_resident_default_does_not_replace_blocked_configured_goal(self):
         rt, sources, services = rig(mode="Automatic")
         sources["sensor.meter"].state = "unavailable"
