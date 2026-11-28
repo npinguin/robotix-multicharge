@@ -132,6 +132,14 @@ class MultiChargeRuntime:
         self._recorder_cache_identity = None
         self.active = True
 
+    def platform_setup_started(self, name):
+        """Distinguish native platform dispatch/import wait from local build."""
+        started = perf_counter()
+        forwarded = getattr(self, "_platform_forward_started", None)
+        if forwarded is not None:
+            self._record_performance("setup_" + name + "_dispatch", forwarded)
+        return started
+
     def _record_performance(self, operation, started):
         elapsed_ms = (perf_counter() - started) * 1000
         count, samples = self._performance.get(operation, (0, None))
@@ -695,7 +703,13 @@ class MultiChargeRuntime:
 
     def projected_capabilities(self):
         cached = getattr(self, "_notification_capabilities", None)
-        return cached if cached is not None else self.executor.capabilities()
+        if cached is not None:
+            return cached
+        started = perf_counter()
+        try:
+            return self.executor.capabilities()
+        finally:
+            self._record_performance("uncached_capability_projection", started)
 
     def stop(self):
         self.active = False
