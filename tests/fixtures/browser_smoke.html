@@ -124,7 +124,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     data.period_reconciliation={today:{asset:{energy_kwh:0,covered_cost:0},charger:{energy_kwh:0,covered_cost:0}}};
   }
   const metricsMode=args.get("metrics")==="1", initialStarted=performance.now();
-  let firstLiveMs=null;
+  let firstLiveMs=null,historyReturned=false,firstLiveBeforeHistory=false;
   card.hass={user:{id:"browser-"+role,is_admin:role==="admin"},language:"en",states:{},
     callWS:async request=>{
       requests.push(request);
@@ -135,13 +135,13 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
         }]};
       }
       if(metricsMode&&request.type==="robotix_multicharge/get_plan"){
-        if(request.include_history)await new Promise(resolve=>setTimeout(resolve,250));
+        if(request.include_history){await new Promise(resolve=>setTimeout(resolve,250));historyReturned=true;}
         else return {...data,actual_slots:[],observed_sessions:[],actual_history_quality:"NOT_REQUESTED"};
       }
       return data;
     },callService:async(...args)=>{services.push(args);}};
   for(let elapsed=0;elapsed<400;elapsed+=10){
-    if(firstLiveMs===null&&card._data)firstLiveMs=performance.now()-initialStarted;
+    if(firstLiveMs===null&&card._data){firstLiveMs=performance.now()-initialStarted;firstLiveBeforeHistory=!historyReturned;}
     await new Promise(resolve=>setTimeout(resolve,10));
   }
   if(!card._data)throw Error("real browser failed to receive backend sample");
@@ -158,7 +158,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       render:!!root.querySelector(".root"),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
       apexHosts:hosts.length,apexLive:hosts.filter(h=>h.querySelector(".apexcharts-svg")).length,
-      domElements:root.querySelectorAll("*").length,renderMs,firstLiveMs,
+      domElements:root.querySelectorAll("*").length,renderMs,firstLiveMs,firstLiveBeforeHistory,
       planRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan").length,
       historyRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan"&&r.include_history).length
     });return;
