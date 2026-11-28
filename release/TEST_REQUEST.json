@@ -3,8 +3,8 @@
   "distribution": "open_source_community",
   "expected_tag": "v0.1.31",
   "precompile": false,
-  "qualification_scope": "Full owner-approved v0.1.31 batch in PR #39 / Issue #1: charging lifecycle, consistent six-view UX/eight locales, grouped owner editing and native/YAML parity, live dirty draft/fault/STOP, retry and configuration safety, performance and history/finance continuity, full exact candidate native HA/browser/artifact/upgrade/rollback qualification. No scope reduction.",
-  "limitations": "HACS TEST only; owner explicitly requested final batch followed by HACS TEST on 28 November 2026. No STABLE or site cutover. Wessels physical field acceptance, Safari/iPad and site endurance remain separate. Retain native HA backup/database and matching v0.1.30 code; confirm STOP before rollback and restore matching checkpoint; no code-only downgrade or live-state merge.",
+  "qualification_scope": "Charging lifecycle and safe manual/automatic control, consistent six-view dashboard and eight languages, grouped owner settings with native/YAML parity, live status during editing, safe command retries and configuration changes, history/finance continuity and performance improvements.",
+  "limitations": "HACS TEST prerelease only, not STABLE. Physical charger, Safari/iPad and site endurance acceptance remain separate. Before rollback retain a native Home Assistant backup/database and the matching v0.1.30 code; confirm STOP and restore the matching checkpoint. Do not downgrade code alone or merge live state.",
   "rollback_evidence": {
     "tag": "v0.1.30",
     "source_sha": "a17097b1c5d34be475e306d6b046e9be23901251",
