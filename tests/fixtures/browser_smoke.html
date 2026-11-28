@@ -638,13 +638,20 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
   });
   let stableFoldWidth=true;
+  // Capture the untouched Basic disclosure state before the geometry
+  // interaction below opens the owning settings fold.
+  const initialOwnerFolds=[...card.shadowRoot.querySelectorAll("details.owner-group")];
+  const firstFoldClosed=initialOwnerFolds.length?initialOwnerFolds.every(f=>!f.open):null;
   if(view==="asset"||view==="charger"){
     const before=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].map(el=>({id:el.getAttribute("data-mc-object"),width:el.getBoundingClientRect().width,left:el.getBoundingClientRect().left}));
     const details=[...card.shadowRoot.querySelectorAll("details > summary")].find(
       b=>b.textContent===(view==="asset"?"Asset settings":"Charger settings"));
     if(details)details.click();
     const after=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")];
-    stableFoldWidth=before.every(b=>{const el=after.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
+    const opened=[...card.shadowRoot.querySelectorAll("details > summary")].find(
+      b=>b.textContent===(view==="asset"?"Asset settings":"Charger settings"));
+    stableFoldWidth=(!details||!!opened?.parentElement?.open)&&before.every(b=>{const el=after.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
+    if(opened?.parentElement?.open)opened.click();
   }
   let defaultChartHosts=0,foldedChartHosts=0,chartLifecycle=true;
   if(view==="plan"){
@@ -728,7 +735,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
         root.querySelector(".vehicle-summary").getBoundingClientRect().top),
     assetAssignmentActions:[...root.querySelectorAll("button")].filter(x=>["Change charger","Assign charger"].includes(x.textContent)&&x.getBoundingClientRect().height>0).length,
     quickEditable:quick.filter(x=>!x.disabled).length,
-    firstFoldClosed:folds.length?folds[0].open===false:null,
+    firstFoldClosed,
     keyboardSummary:folds.every(x=>x.firstElementChild?.tagName==="SUMMARY"),
     goalEditable:[...root.querySelectorAll("button")].some(x=>x.textContent==="Set charging goal"&&x.getBoundingClientRect().height>0),
     technicalReadable:root.textContent.includes("Complete object settings & sources"),
