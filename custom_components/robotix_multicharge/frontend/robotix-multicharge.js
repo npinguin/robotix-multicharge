@@ -119,7 +119,6 @@ for(const [locale,labels] of Object.entries({
   de:["Laden anpassen","Änderung anwenden","Aktuelles Ziel beibehalten","Aktuelle Leistung beibehalten","Restzeit","Restenergie","Restbudget"],
   es:["Ajustar carga","Aplicar ajuste","Mantener objetivo actual","Mantener potencia actual","Tiempo restante","Energía restante","Presupuesto restante"]
 }))Object.assign(MC_TEXT[locale],Object.fromEntries(["Adjust charging","Apply charging adjustment","Keep current goal","Keep current power","Remaining time","Remaining energy","Remaining budget"].map((key,i)=>[key,labels[i]])));
-const MC_SETTINGS = ["Charging site", "Sources & bindings", "Charging strategy", "Safety & limits", "Integrations"];
 // Pause is a persistent Charger admission hold, not a second strategy.
 for (const [locale, terms] of Object.entries({
   nl:{"Pause charging":"Laden pauzeren","Resume charging":"Laden hervatten","Paused":"Gepauzeerd","Ready for next plan":"Klaar voor volgend laadplan"},
@@ -311,7 +310,7 @@ const MC_STYLE = [
   ".tabs button[aria-selected=true]{color:var(--primary-color,#1976d2);border-bottom-color:var(--primary-color,#1976d2);background:transparent;font-weight:650}button.active{background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}",
   "button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--primary-color,#1976d2);outline-offset:2px}",
   ".grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}",
-  ".card{border:1px solid var(--divider-color,#e1e4e8);border-radius:10px;padding:14px;min-width:0;margin:8px 0}.settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}.settings-card{margin:0;min-height:0}.settings-card.expanded{min-width:0}.schedule-days{gap:4px}.schedule-days button{min-width:0;padding:7px 9px}.settings-heading{min-width:0;flex:1}.settings-heading p{margin-top:5px}.settings-card .row{align-items:flex-start}.config-code{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid var(--divider-color,#e1e4e8);border-radius:8px;background:var(--secondary-background-color,#f7f8fa);font-size:12px;line-height:1.5}",
+  ".card{border:1px solid var(--divider-color,#e1e4e8);border-radius:10px;padding:14px;min-width:0;margin:8px 0}.settings-grid{display:grid;grid-template-columns:1fr;gap:8px;margin-top:8px}.settings-card{margin:0;min-height:0}.settings-card.expanded{min-width:0}.schedule-days{gap:4px}.schedule-days button{min-width:0;padding:7px 9px}.settings-heading{min-width:0;flex:1}.settings-heading p{margin-top:5px}.settings-card .row{align-items:flex-start}.config-code{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid var(--divider-color,#e1e4e8);border-radius:8px;background:var(--secondary-background-color,#f7f8fa);font-size:12px;line-height:1.5}",
   ".mc-icon{--mdc-icon-size:20px;display:inline-block;vertical-align:middle;margin-right:6px;flex:none;color:var(--primary-color,#1976d2)}.mc-icon.good{color:var(--success-color,#278355)}.mc-icon.warn{color:var(--warning-color,#b57418)}.mc-icon.bad{color:var(--error-color,#d43b38)}.mc-icon.quiet{color:var(--secondary-text-color,#65717e)}.mc-icon.solar{color:var(--warning-color,#b57418)}button .mc-icon{--mdc-icon-size:18px;color:inherit}.tabs .mc-icon{color:inherit}.metric .mc-icon{--mdc-icon-size:24px}.soc-track{height:8px;border-radius:6px;background:var(--divider-color,#ddd);overflow:hidden;margin:7px 0}.soc-fill{height:100%;background:var(--primary-color,#1976d2);border-radius:6px}.message[role=alert]{color:var(--error-color,#d43b38);white-space:pre-wrap;overflow-wrap:anywhere}",
   ".metric{background:var(--secondary-background-color,#f6f8fa);border:1px solid var(--divider-color,#e1e4e8);border-radius:8px;padding:10px;min-width:0}",
   ".row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}",
@@ -1103,12 +1102,12 @@ for(const [locale,entries] of Object.entries({"nl":{"Manual charging overrides t
 // Native entity controls and Options Flow below stay the only real writers.
 const MC_OWNER_GROUPS = {
   controller: [
-    ["Identity & strategy",[
-      "id","name","mode","max_parallel","max_power_kw","power_adjustment_interval_minutes",
-      "phase_limits_a","plan_label_mode","plan_color_by",
-      "show_indicative_forecast"
+    ["Charging site",[
+      "id","name","plan_label_mode","plan_color_by","show_indicative_forecast"
     ]],
-    ["Energy & tariff sources",[
+    ["Charging strategy",["mode"]],
+    ["Safety & limits",["max_parallel","max_power_kw","power_adjustment_interval_minutes","phase_limits_a"]],
+    ["Sources & bindings",[
       "price_entity","current_price_entity","export_price_entity",
       "solar_entity","solar_source_kind","solar_power_entity",
       "solar_surplus_entity","home_power_entity","grid_power_entity",
@@ -1959,11 +1958,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     container.append(row);
     if(this.canEditSettings()&&this._editingField===key)this.dashboardEditField(container,scope,record,field,unit,label);
   }
-  siteLimitRows(container,ctl){
-    this.contextualField(container,"controller",ctl,"max_power_kw","Maximum group power","kW");
-    this.contextualField(container,"controller",ctl,"max_parallel","Maximum parallel chargers");
-    this.contextualField(container,"controller",ctl,"power_adjustment_interval_minutes","Power adjustment interval","min");
-  }
   dashboardEditField(container,scope,record,field,unit="",label=""){
     const body=mcEl("div","dashboard-field-edit");
     body.setAttribute("data-edit-field",scope+":"+record.id+":"+field);
@@ -2319,15 +2313,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     container.append(panel);
   }
-  openNative(scope,uid,field){
-    if(!this.canEditSettings())return;
-    this._editingField=scope+":"+uid+":"+field;
-    if(scope==="controller"){this._tab="Settings";this._settingsOpen="Charging site";}
-    else{this._tab=scope==="charger"?"Chargers":"Chargeable Assets";this._open=scope+":"+uid;}
-    const group=(MC_OWNER_GROUPS[scope]||[]).find(([,fields])=>fields.includes(field));
-    if(group)this._folds[scope+":"+uid+":"+group[0]]=true;
-    this.render();
-  }
   stageNativeEdit(container,inputs,save,enabled=true,onCancel=null){
     if(!enabled)return;
     // Native owner services remain canonical. A change is a draft, never a write.
@@ -2351,17 +2336,6 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._unsavedInput=changed;submit.disabled=!enabled||!changed;cancel.disabled=!changed&&!onCancel;actions.hidden=!changed&&!onCancel;
     });
     actions.append(submit,cancel);container.append(actions);
-  }
-  ownerColorControl(container,scope,row){
-    const palette=this._data?.plan_palette||{};
-    const entity=this.ownerEntity(scope,row.id,"plan_color");
-    const options=Object.keys(palette).map(key=>[key,mcTr(key)]);
-    const pick=this.field(container,"Plan color",row.plan_color,null,options);
-    pick.disabled=!this.canEditSettings()||!entity||this._settingsBusy;
-    this.stageNativeEdit(container,[pick],()=>this.nativeSelect(
-      scope,row.id,"plan_color",pick.value
-    ),!pick.disabled);
-    return pick;
   }
   field(container,title,value,type,choices){
     const wrapper=mcEl("div","field"),label=mcEl("label","",title);
@@ -2602,13 +2576,18 @@ class RobotixMultiChargeCard extends HTMLElement {
     const ctl=c.controller||{};
     const configRows=mcEl("div","configuration-rows");
     configRows.append(mcEl("h4","","Charging configuration"));
-    this.siteLimitRows(configRows,ctl);
-    this.contextualField(configRows,"controller",ctl,"mode","Charging strategy");
-    this.contextualField(configRows,"controller",ctl,"phase_limits_a","Electrical limits");
+    for(const [field,label] of [["max_power_kw","Maximum group power"],["max_parallel","Maximum parallel chargers"],["power_adjustment_interval_minutes","Power adjustment interval"],["mode","Charging strategy"],["phase_limits_a","Electrical limits"]])
+      mcPair(configRows,mcTr(label),mcOwnerReadValue(ctl[field],field,d.timezone));
+    if(this.canEditSettings())configRows.append(mcButton("Settings",()=>{
+      this._tab="Settings";this._settingsOpen="Safety & limits";this.render();
+    }));
     technical.append(configRows);
     const sourcesPanel=mcEl("div","configuration-rows");
-    for(const [field,label] of [["current_price_entity","Current import price source"],["price_entity","Future tariff interval source"],["solar_power_entity","Solar production sensor"],["home_power_entity","Home consumption sensor"],["grid_power_entity","Grid import/export sensor"],["solar_surplus_entity","Available solar surplus sensor"],["export_price_entity","Current export price source"],["solar_entity","Solar interval source"],["site_power_entity","Site capacity meter"],["binding_entity","Power envelope source"],["solar_source_kind","Solar strategy"],["grid_power_direction","Grid sensor sign"]])this.contextualField(sourcesPanel,"controller",ctl,field,label);
-    if(this._editingField.startsWith("controller:"+ctl.id+":")&&sourcesPanel.children.length)this._folds["site:energy"]=true;
+    for(const [,fields] of MC_OWNER_GROUPS.controller.filter(([title])=>title==="Sources & bindings"))
+      for(const field of fields)mcPair(sourcesPanel,mcTr(MC_OWNER_NAMES[field]||field),mcOwnerReadValue(ctl[field],field,d.timezone));
+    if(this.canEditSettings())sourcesPanel.append(mcButton("Sources & bindings",()=>{
+      this._tab="Settings";this._settingsOpen="Sources & bindings";this.render();
+    }));
     this.disclosure(technical,"site:source-bindings","Sources & bindings",sourcesPanel);
     this.disclosure(site,"site:energy","Site energy & technical details",technical);
     container.append(site);
@@ -2968,16 +2947,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     });
     fold.append(summary,content);container.append(fold);
   }
-  ownerFacts(container,scope,record,primaryFields=[],showHeading=true,direct=false){
+  ownerFacts(container,scope,record,primaryFields=[]){
     // Every accepted persisted field appears under the one owning Device.
     // Details are compact by default and fold independently by stable ID.
     const groups=MC_OWNER_GROUPS[scope]||[];
     const wrapper=mcEl("section","owner-inventory");
-    if(showHeading)wrapper.append(mcEl("h4","",mcTr("Complete object settings & sources")));
     const covered=new Set(),readers=new Map();
     const revision=this._data?.configuration_revision;
-    const canDraft=direct&&this.canEditSettings();
-    if(direct)wrapper.setAttribute("data-owner-editor",scope+":"+record.id);
+    const canDraft=this.canEditSettings();
+    wrapper.setAttribute("data-owner-editor",scope+":"+record.id);
     const renderField=(parent,field)=>{
       const label=MC_OWNER_NAMES[field]||field.replace(/_/g," ");
       if(canDraft&&!primaryFields.includes(field)&&!["id","physical_commissioned","dedicated_asset_id"].includes(field)){
@@ -2995,28 +2973,13 @@ class RobotixMultiChargeCard extends HTMLElement {
         mcEl("div","owner-field-value",
           mcOwnerReadValue(record[field],field,this._data?.timezone)));
       line.append(info);
-      const key=scope+":"+record.id+":"+field;
-      // Primary controls already have an owning editor in this view. Keep
-      // expert values visible but do not mount a second editable form.
-      const nativePrimary=primaryFields.includes(field)||(scope==="controller"&&["name","mode","solar_source_kind","grid_power_direction"].includes(field)&&this.ownerEntity(scope,record.id,field))||(scope==="charger"&&field==="asset"&&this.ownerEntity(scope,record.id,field));
-      if(!direct&&this.canEditSettings()&&!nativePrimary&&!["id","physical_commissioned","dedicated_asset_id"].includes(field)){
-        const edit=mcButton(mcTr("Edit"),()=>{
-          this._editingField=this._editingField===key?"":key;this.render();
-        });
-        edit.setAttribute("aria-label",mcTr("Edit")+" "+mcTr(label)+" · "+record.name);
-        line.append(edit);
-      }
       parent.append(line);
-      if(!direct&&this.canEditSettings()&&!nativePrimary&&this._editingField===key)
-        this.dashboardEditField(parent,scope,record,field);
     };
     const fold=(title,fields,key)=>{
-      const configured=fields.filter(field=>
-        record[field]!==undefined&&record[field]!==null&&record[field]!=="").length;
       const fieldsNode=mcEl("div","owner-fields");
       fields.forEach(field=>renderField(fieldsNode,field));
-      if(this._folds[key]===undefined&&(this._detailLevel==="Expert"||direct&&groups[0]?.[0]===title||direct&&this._detailLevel==="Advanced"&&groups[1]?.[0]===title))this._folds[key]=true;
-      const section=this.disclosure(wrapper,key,title,fieldsNode,direct?"":configured+"/"+fields.length+" "+mcTr("configured fields"));
+      if(this._folds[key]===undefined&&(this._detailLevel==="Expert"||groups[0]?.[0]===title||this._detailLevel==="Advanced"&&groups[1]?.[0]===title))this._folds[key]=true;
+      const section=this.disclosure(wrapper,key,title,fieldsNode);
       section.setAttribute("data-owner-group",key);
     };
     for(const [title,fields] of groups){
@@ -3634,7 +3597,7 @@ class RobotixMultiChargeCard extends HTMLElement {
           }else if(current?.requested_budget_amount!=null)
             mcPair(detail,mcTr("Budget progress"),mcTr("Unavailable"));
         }
-        this.ownerFacts(detail,"asset",a,[],false,true);
+        this.ownerFacts(detail,"asset",a);
       }
       this.ownerDetails(card,"asset",a,detail);
       if(this.compactOwner(charger,a))card.className+=" compact-owner";
@@ -4360,7 +4323,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         mcPair(detail,"Status",mcTr(actual.status==="confirmed"?"Confirmed":actual.status==="rejected"?"Rejected":actual.status==="execution_unknown"?"Unavailable":"No action"));
         if(actual.reason)mcPair(detail,"Reason",mcReason(actual.reason));
         if(actual.readback_at)mcPair(detail,"Measured confirmation",mcTime(actual.readback_at,d.timezone));
-        this.ownerFacts(detail,"charger",c,["asset","dedicated_asset_id"],false,true);
+        this.ownerFacts(detail,"charger",c,["asset","dedicated_asset_id"]);
       }
 
       const block=mcEl("div","topic-quick");
@@ -4466,178 +4429,36 @@ class RobotixMultiChargeCard extends HTMLElement {
       "Legacy file-owned configuration is read-only; migrate once to GUI ownership"
     );
     this.feedback(container);
-    const settingsGrid=mcEl("div","settings-grid");
-    for(const title of MC_SETTINGS){
-      const open=title===(this._settingsOpen||"Charging site");
-      const group=mcEl("section","card settings-card"+(open?" expanded":""));
-      const heading=mcEl("div","settings-heading");
-      heading.append(mcIconLabel(mcEl("h3","",title),title,mcIconFor(title)));
-      const summary=title==="Charging site"?ctl.name||"Not set":
-        title==="Sources & bindings"?[ctl.price_entity||ctl.current_price_entity?"Tariff":null,
-          ctl.solar_entity||ctl.solar_power_entity||ctl.solar_surplus_entity?"Solar":null,
-          ctl.home_power_entity?"Home":null,
-          ctl.grid_power_entity?"Grid":null,
-          ctl.binding_entity?"Capacity":null].filter(Boolean).join(" · ")||"No source":
-        title==="Charging strategy"?ctl.mode||"Off":
-        title==="Safety & limits"?(ctl.max_power_kw===undefined?"No capacity":ctl.max_power_kw+" kW")+" · "+(ctl.max_parallel||1)+" parallel":
-        title==="Integrations"?(c.chargers||[]).length+" chargers":
-        d.configuration_managed_by_yaml?"Legacy file source · read-only":"One dashboard-owned configuration";
-      heading.append(mcEl("p","muted small",summary));
-      const row=mcEl("div","row");
-      row.append(heading);
-      row.append(mcButton(open?"Close":"Details",()=>{
-        this._settingsOpen=open?"closed":title;this.render();
-      }));
-      group.append(row);
-      if(open){
-        const detail=mcEl("div","details");
-        if(title==="Charging site"){
-          const identity=mcEl("div");mcPair(identity,mcTr("Site controller ID"),ctl.id);
-          this.disclosure(detail,"controller:identity","Technical details",identity);
-          if(this.canEditSettings()&&this.ownerEntity("controller",ctl.id,"name")){
-            const rename=mcEl("div","row");
-            rename.append(mcEl("span","",mcTr("Site name")),mcEl("strong","",ctl.name),
-              mcButton("Edit",()=>this.openNative("controller",ctl.id,"name")));
-            detail.append(rename);
-            if(this._editingField==="controller:"+ctl.id+":name")this.dashboardEditField(detail,"controller",ctl,"name");
-          }else mcPair(detail,"Site name",ctl.name);
-          this.siteLimitRows(detail,ctl);
-
-        }else if(title==="Charging strategy"){
-          const options=mcEl("div","chips");
-          for(const mode of this.canEditSettings()?MC_MODES:[]){
-            const btn=mcButton(mode,()=>this.nativeSelect("controller",ctl.id,"mode",mode));
-            btn.disabled=this._settingsBusy||mode===ctl.mode||
-              !this.ownerEntity("controller",ctl.id,"mode");
-            if(mode===ctl.mode)btn.className="active";
-            options.append(btn);
-          }
-          detail.append(options);
-          if(!this.canEditSettings())mcPair(detail,"Charging mode",ctl.mode||"Unknown");
-        }else if(title==="Sources & bindings"){
-          detail.append(mcEl("h4","",mcTr("Site energy configuration")));
-          detail.append(mcEl("p","muted small",mcTr("Select your import price sensor. Forecast intervals are detected automatically; use a separate forecast source only when needed.")));
-          const price=d.observations?.sources||{};
-          mcPair(detail,"Forecast source",price.tariff_source||mcTr("Not set"));
-          mcPair(detail,"Forecast intervals",price.tariff_slot_count??0);
-          mcPair(detail,"Prices available until",price.tariff_coverage_until?mcTime(price.tariff_coverage_until,d.timezone):mcTr("Unknown"));
-          mcPair(detail,"Tariff",mcReason(price.tariff_quality));
-          if(price.tariff_tomorrow_quality)mcPair(detail,"Tomorrow",price.tariff_tomorrow_quality==="OK"?mcTr("Ready"):mcReason(price.tariff_tomorrow_quality));
-          const solarMode=ctl.solar_source_kind||
-            (ctl.solar_entity?"intervals":"none");
-          mcPair(detail,mcTr("Solar source type"),mcTr(solarMode));
-          mcPair(detail,mcTr("Grid meter direction"),
-            mcTr(ctl.grid_power_direction||"import_positive"));
-          if(this.canEditSettings()){
-            for(const [field,caption,choices] of [
-              ["solar_source_kind","Solar source type (native)",[
-                ["none",mcTr("Not configured")],
-                ["intervals",mcTr("Qualified Solar intervals")],
-                ["grid_export",mcTr("Measured grid export")],
-                ["direct_surplus",mcTr("Measured solar surplus")]
-              ]],
-              ["grid_power_direction","Grid meter direction (native)",[
-                ["import_positive",mcTr("Import is positive")],
-                ["export_positive",mcTr("Export is positive")]
-              ]]
-            ]){
-              if(!this.ownerEntity("controller",ctl.id,field))continue;
-              const value=field==="solar_source_kind"?solarMode:
-                ctl.grid_power_direction||"import_positive";
-              const select=this.field(detail,mcTr(caption),value,null,choices);
-              select.disabled=this._settingsBusy;
-              this.stageNativeEdit(detail,[select],()=>{
-                if(field==="solar_source_kind"&&
-                  (select.value==="intervals"&&!ctl.solar_entity||
-                   select.value==="grid_export"&&!ctl.grid_power_entity||
-                   select.value==="direct_surplus"&&!ctl.solar_surplus_entity)){
-                  this._settingsFeedback={status:"rejected",
-                    message:mcTr("Select the required native meter before enabling this Solar mode")};
-                  this.render();return;
-                }
-                return this.nativeSelect("controller",ctl.id,field,select.value);
-              },!select.disabled);
-            }
-          }
-          const advancedSources=mcEl("div","owner-fields");
-          const advancedFields=["solar_surplus_entity","export_price_entity","solar_entity","site_power_entity","binding_entity"];
-          for(const [field,label] of [
-            ["current_price_entity","Current import price"],
-            ["price_entity","Future tariff intervals"],
-            ["solar_power_entity","Solar production"],
-            ["home_power_entity","Home consumption"],
-            ["grid_power_entity","Grid power"],
-            ["solar_surplus_entity","Solar surplus"],
-            ["export_price_entity","Current export price"],
-            ["solar_entity","Solar intervals"],
-            ["site_power_entity","Site power"],["binding_entity","Capacity"]
-          ]){
-            const parent=advancedFields.includes(field)?advancedSources:detail;
-            const sourceRow=mcEl("div","row");
-            sourceRow.append(mcEl("span","",mcTr(label)),mcEl("span","muted small",ctl[field]||mcTr("Not set")));
-            if(this.canEditSettings()){
-              const key="controller:"+ctl.id+":"+field;
-              sourceRow.append(
-                mcButton(mcTr("Edit"),()=>{
-                  this._editingField=this._editingField===key?"":key;this.render();
-                }));
-              parent.append(sourceRow);
-              if(this._editingField===key)
-                this.dashboardEditField(parent,"controller",ctl,field);
-            }else parent.append(sourceRow);
-          }
-          const advancedKey="controller:"+ctl.id+":advanced-sources";
-          if(advancedFields.some(field=>this._editingField==="controller:"+ctl.id+":"+field))
-            this._folds[advancedKey]=true;
-          this.disclosure(detail,advancedKey,"Advanced source bindings",advancedSources);
-        }else if(title==="Safety & limits"){
-          this.contextualField(detail,"controller",ctl,"max_power_kw","Maximum group kW","kW");
-          const phaseValues=Object.entries(ctl.phase_limits_a||{});
-          mcPair(detail,"Electrical limits",phaseValues.length?
-            phaseValues.map(([id,amps])=>id+": "+amps+" A").join(" · "):
-            mcTr("Not set"));
-          if(this.canEditSettings()){
-            const key="controller:"+ctl.id+":phase_limits_a";
-            const row=mcEl("div","row");
-            row.append(mcEl("span","muted small","Phase and circuit limits"),
-              mcButton(mcTr("Edit"),()=>{
-                this._editingField=key;this.render();
-              }));
-            detail.append(row);
-            if(this._editingField===key)
-              this.dashboardEditField(detail,"controller",ctl,"phase_limits_a");
-          }
-        }else if(title==="Integrations"){
-          const tariff=d.observations?.sources||{};
-          mcPair(detail,"Forecast price basis",tariff.tariff_basis||mcTr("Unknown"));
-          if(this.canEditSettings())detail.append(mcButton("Sources & bindings",()=>{this._settingsOpen="Sources & bindings";this.render();}));
-          mcPair(detail,"Solar",mcReason((d.observations||{}).sources?.solar_quality));
-          mcPair(detail,"Capacity",mcReason((d.observations||{}).sources?.binding_quality));
-          for(const [field,label,unit] of [
-            ["solar_power","Solar production","kW"],
-            ["home_power","Home consumption","kW"],
-            ["grid_power","Grid power","kW"],
-            ["available_solar_kw","Available surplus","kW"],
-            ["current_export_price","Current export price",""]
-          ]){
-            const reading=(d.observations||{}).sources?.[field];
-            mcPair(detail,label,reading?.quality==="ok"||reading?.quality==="OK"?
-              String(reading.value)+(unit?" "+unit:"") : mcTr("Unknown"));
-          }
-
-        }
-        group.append(detail);
+    if(!this._yamlEditorOpen){
+      const selected=this._settingsOpen;
+      if(selected){
+        this._folds["controller:"+ctl.id+":"+selected]=true;
+        this._settingsOpen="";
       }
-      settingsGrid.append(group);
+      const settingsGrid=mcEl("div","settings-grid");
+      this.ownerFacts(settingsGrid,"controller",ctl);
+      container.append(settingsGrid);
     }
-    container.append(settingsGrid);
-    this.ownerFacts(expert,"controller",ctl,[
-            "solar_power_entity","home_power_entity","grid_power_entity","solar_surplus_entity",
-            "current_price_entity","price_entity","export_price_entity","solar_entity",
-            "site_power_entity","binding_entity","phase_limits_a",
-            "max_power_kw","max_parallel","power_adjustment_interval_minutes"
-          ],false);
-    if(this._editingField.startsWith("controller:"+ctl.id+":")&&this._settingsOpen!=="Sources & bindings"&&this._settingsOpen!=="Safety & limits"&&!this._editingField.endsWith(":name"))this._folds["controller:expert"]=true;
+    const diagnostics=mcEl("div");
+    const tariff=d.observations?.sources||{};
+    mcPair(diagnostics,"Forecast source",tariff.tariff_source||mcTr("Not set"));
+    mcPair(diagnostics,"Forecast intervals",tariff.tariff_slot_count??0);
+    mcPair(diagnostics,"Prices available until",tariff.tariff_coverage_until?mcTime(tariff.tariff_coverage_until,d.timezone):mcTr("Unknown"));
+    mcPair(diagnostics,"Forecast price basis",tariff.tariff_basis||mcTr("Unknown"));
+    mcPair(diagnostics,"Tariff",mcReason(tariff.tariff_quality));
+    if(tariff.tariff_tomorrow_quality)mcPair(diagnostics,"Tomorrow",tariff.tariff_tomorrow_quality==="OK"?mcTr("Ready"):mcReason(tariff.tariff_tomorrow_quality));
+    mcPair(diagnostics,"Solar",mcReason(tariff.solar_quality));
+    mcPair(diagnostics,"Capacity",mcReason(tariff.binding_quality));
+    for(const [field,label,unit] of [
+      ["solar_power","Solar production","kW"],["home_power","Home consumption","kW"],
+      ["grid_power","Grid power","kW"],["available_solar_kw","Available surplus","kW"],
+      ["current_export_price","Current export price",""]
+    ]){
+      const reading=tariff[field];
+      mcPair(diagnostics,label,reading?.quality==="ok"||reading?.quality==="OK"?
+        String(reading.value)+(unit?" "+unit:""):mcTr("Unknown"));
+    }
+    this.disclosure(container,"controller:integrations","Integrations",diagnostics);
     this.disclosure(container,"controller:expert","Complete object settings & sources",expert);
   }
 }
