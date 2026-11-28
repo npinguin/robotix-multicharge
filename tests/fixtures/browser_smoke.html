@@ -498,13 +498,12 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     data.configuration.controller.solar_power_entity="sensor.energy_solar_power";
     card._tab="Settings";
     card._settingsOpen="Sources & bindings";
-    card._editingField="controller:home:solar_power_entity";
     card.render();
     const root=card.shadowRoot;
-    const field=root.querySelector(".dashboard-field-edit input");
-    if(!field)throw Error("Typed Controller source field absent");
-    if(root.querySelectorAll(".dashboard-field-edit").length!==1)
-      throw Error("Duplicate source editor rendered");
+    const editors=root.querySelectorAll('[data-owner-editor="controller:home"]');
+    const fields=root.querySelectorAll('[data-owner-field="controller:home:solar_power_entity"] input');
+    const field=fields[0];
+    if(!field||editors.length!==1||fields.length!==1)throw Error("Expected exactly one Controller owner/source field");
     field.focus();
     field.value="sensor.user_is_still_typing";
     field.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
@@ -539,7 +538,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     field.blur();
     await card.load();
     const dirtyRetained=field.isConnected&&field.value==="sensor.user_is_still_typing";
-    const save=root.querySelector(".dashboard-field-edit button");
+    const save=root.querySelector("[data-owner-editor] .owner-draft-actions button");
     if(!save)throw Error("Typed source Save missing");
     save.click();
     await new Promise(resolve=>setTimeout(resolve,90));
