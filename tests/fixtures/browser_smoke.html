@@ -595,7 +595,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const action=c.querySelector(":scope > .topic-quick");
     const fold=c.querySelector(":scope > details");
     const summary=c.querySelector(":scope > .financial-headline");
-    return !action||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
+    return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
   });
   let stableFoldWidth=true;
   if(view==="asset"||view==="charger"){
