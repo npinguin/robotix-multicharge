@@ -173,6 +173,8 @@ class MultiChargeRuntime:
             self._record_performance("recorder_completed_cache_hit", started)
             return rows
         task = self._recorder_inflight.get(key)
+        if task is not None and not task.done():
+            self._record_performance("recorder_inflight_cache_hit", perf_counter())
         if task is None or task.done():
             async def query():
                 started = perf_counter()
@@ -207,7 +209,8 @@ class MultiChargeRuntime:
         started = perf_counter()
         try:
             return await read_actual_history(self.hass, configuration, start, end,
-                                             read_samples=self._read_recorder_samples, **kwargs)
+                                             read_samples=self._read_recorder_samples,
+                                             record_performance=self._record_performance, **kwargs)
         finally:
             self._record_performance("history_projection", started)
 
