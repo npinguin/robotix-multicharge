@@ -325,7 +325,7 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Manual"
     original_session = runtime.executor.session_snapshot()["plug"]
-    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug",
+    await client.send_json({"id": 102, "type": "robotix_multicharge/command", "charger_id": "plug",
                             "action": "manual_adjust", "session_started_at": original_session["started_at"],
                             "duration_minutes": 20})
     reply = await client.receive_json()
@@ -334,11 +334,11 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert amended["started_at"] == original_session["started_at"]
     assert amended["requested_duration_minutes"] == 20
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 102, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
+    await client.send_json({"id": 103, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Stopped"
-    await client.send_json({"id": 103, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
+    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Automatic"
