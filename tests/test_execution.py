@@ -1306,6 +1306,18 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(restored.executor._inflight)
         self.assertFalse(restored.executor._sessions)
 
+    async def test_stale_optional_meter_at_start_explains_unknown_energy(self):
+        rt, sources, services = rig()
+        rt.configuration["chargers"][0].pop("asset")
+        sources["sensor.meter"].last_updated = datetime.now(timezone.utc)-timedelta(hours=2)
+        started = await rt.executor.execute(
+            "evse", "start", manual_request={"duration_minutes": 30})
+        self.assertEqual(started["status"], "confirmed")
+        row = rt.executor.session_snapshot()["evse"]
+        self.assertIsNone(row["starting_energy_kwh"])
+        self.assertEqual(row["energy_evidence_reason"], "SOURCE_STALE")
+        self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+
     async def test_optional_energy_meter_loss_does_not_stop_duration(self):
         rt, sources, services = rig()
         rt.configuration["chargers"][0].pop("asset")
@@ -1317,10 +1329,14 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         await rt.executor.supervise()
         self.assertEqual([call[1] for call in services.calls], ["turn_on"])
         self.assertIsNone(rt.executor.session_snapshot()["evse"]["actual_energy_kwh"])
+        self.assertEqual(rt.executor.session_snapshot()["evse"]["energy_evidence_reason"],
+                         "SOURCE_UNAVAILABLE")
         rt.executor._sessions["evse"]["started_at"] -= timedelta(minutes=31)
         await rt.executor.supervise()
         self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
         self.assertIsNone(rt.executor.completed_sessions()[0]["actual_energy_kwh"])
+        self.assertEqual(rt.executor.completed_sessions()[0]["energy_evidence_reason"],
+                         "SOURCE_UNAVAILABLE")
 
     async def test_external_adjustable_kw_only_does_not_require_amp_readback(self):
         rt, sources, services = rig(group_kw=5)

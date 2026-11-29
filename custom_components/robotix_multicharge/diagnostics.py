@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from .configuration import charger_is_active, charger_operating_grid
+from .source_evidence import number
 from .const import DOMAIN, DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
 
 
@@ -150,9 +151,13 @@ def build_diagnostics(runtime, entry, captured_at=None):
                 for key, value in obs.get("sources", {}).items()
             },
             "chargers": {
-                _alias(uid): {key: _evidence(readings.get(key))
-                              for key in ("connected", "power_kw", "session")}
-                for uid, readings in obs.get("chargers", {}).items()
+                _alias(uid): {
+                    **{key: _evidence(readings.get(key))
+                       for key in ("connected", "power_kw", "session")},
+                    "energy_meter": _evidence(number(
+                        runtime.hass, effective[uid].get("energy_entity"), "energy", when)),
+                }
+                for uid, readings in obs.get("chargers", {}).items() if uid in effective
             },
             "assets": {
                 _alias(uid): {
