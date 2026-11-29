@@ -2536,10 +2536,11 @@ class NativeSwitchExecutor:
             current = session.get("target_current_a")
             if current is None or slot.current_a is None or current > slot.current_a+1e-6:
                 return False
-            power = round(current * charger["voltage_v"] * charger["phase_count"] / 1000, 6)
         unsafe, limit, _ = self._active_safety(charger, confirmed, candidate_slot=slot)
         if unsafe or limit is not None:
             return False
+        if charger["kind"] == "variable_current":
+            power = round(current * charger["voltage_v"] * charger["phase_count"] / 1000, 6)
         record = {
             "charger_id": charger["id"], "asset_id": slot.asset_uid,
             "start": slot.start, "end": slot.end,
