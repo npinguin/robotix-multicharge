@@ -241,8 +241,20 @@ def connection(hass, entity_id: str | None, now: datetime, *,
     value = allowed.get(raw)
     if value is None:
         return Evidence(None, "invalid", evidence.observed_at, "CONNECTION_AMBIGUOUS")
-    return Evidence(value, "ok", evidence.observed_at,
-                    "USER_CONFIRMED_CONNECTION" if raw == "manual_confirmed" and value else "OK")
+    if raw == "manual_confirmed" and value:
+        # A repeated HA report is valid hardware freshness, but cannot renew
+        # a user declaration. Use the existing native semantic transition.
+        try:
+            confirmed_at = _date(obj.last_changed)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return Evidence(None, "invalid", evidence.observed_at,
+                            "SOURCE_TIME_INVALID")
+        if confirmed_at > now + timedelta(minutes=2):
+            return Evidence(None, "invalid", confirmed_at, "SOURCE_TIME_FUTURE")
+        if now - confirmed_at > timedelta(minutes=30):
+            return Evidence(None, "stale", confirmed_at, "SOURCE_STALE")
+        return Evidence(True, "ok", confirmed_at, "USER_CONFIRMED_CONNECTION")
+    return Evidence(value, "ok", evidence.observed_at, "OK")
 
 
 
