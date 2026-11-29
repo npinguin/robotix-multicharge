@@ -3827,14 +3827,17 @@ async def test_observed_external_session_from_actual_ha_recorder(
         "charger_id": "outside", "asset_id": "retired_vehicle",
         "started_at": run["started_at"], "ended_at": run["ended_at"],
         "duration_minutes": (finished - begun).total_seconds() / 60,
-        "actual_energy_kwh": run["observed_energy_kwh"],
-        "energy_quality": "measured", "physical_stop_confirmed": True,
+        "actual_energy_kwh": None,
+        "energy_quality": "unknown", "physical_stop_confirmed": True,
         "cost": None, "currency": None, "cost_quality": "unknown",
     }
     prior = MultiChargeRuntime(hass, cfg).executor.export_state()
     prior["sessions"] = [receipt]
     prior["power_bindings"] = {
         "outside": [{"start": None, "entity": "sensor.external_power"}],
+    }
+    prior["energy_bindings"] = {
+        "outside": [{"start": None, "entity": "sensor.external_meter"}],
     }
     prior["tariff_bindings"] = {
         "site": [{"start": None, "entity": "sensor.reference"}],
@@ -3864,6 +3867,8 @@ async def test_observed_external_session_from_actual_ha_recorder(
     assert row["charger_id"] == "outside"
     assert row["started_at"] == receipt["started_at"]
     assert row["ended_at"] == receipt["ended_at"]
+    assert row["actual_energy_kwh"] is None
+    assert row["recovered_meter"]["meter_energy_kwh"] == pytest.approx(0.001)
     finance = result["day_finance"]
     assert "session_portions" not in finance, "Internal tuple keys must not cross JSON"
     groups = finance["groups"]
@@ -3893,6 +3898,8 @@ async def test_observed_external_session_from_actual_ha_recorder(
     original = native["completed_sessions"][0]
     for field in ("charger_id", "asset_id", "started_at", "ended_at", "actual_energy_kwh"):
         assert original[field] == receipt[field]
+    assert original["recovered_meter"] == row["recovered_meter"]
+    assert original["observed_energy_kwh"] == row["observed_energy_kwh"]
     assert native["observed_sessions"] == [], "Owned receipt must not be duplicated"
     assert native["actual_history_quality"] != "NOT_REQUESTED"
     assert runtime.executor.completed_sessions() == [receipt]
