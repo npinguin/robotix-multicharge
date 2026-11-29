@@ -553,6 +553,62 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertIsNone(mod._session_asset_at_time(
             evidence, "drive", when, when+timedelta(minutes=15)))
 
+    def test_quarter_attribution_recovers_only_exclusively_measured_vehicle_energy(self):
+        first = NOW-timedelta(minutes=15)
+        at = lambda minute: first+timedelta(minutes=minute)
+        bindings = {"drive": [{"start": None, "entity": "sensor.power"}]}
+        def receipt(asset, a, b):
+            return {"charger_id": "drive", "asset_id": asset,
+                    "started_at": at(a).isoformat(), "ended_at": at(b).isoformat(),
+                    "physical_stop_confirmed": True}
+        states = {"sensor.power": [recorded(at(0), 0), recorded(at(2), 2000),
+                                    recorded(at(7), 0), recorded(at(9), 2000),
+                                    recorded(at(13), 0)]}
+        def query(receipts, asset=None, samples=None):
+            return mod.reconciled_quarter_history(
+                states if samples is None else samples, bindings, {}, ["drive"],
+                receipts, asset, first, NOW, NOW,
+            )
+        same = [receipt("old_car", 2, 7), receipt("old_car", 9, 13)]
+        row = query(same)[0]
+        self.assertEqual(row["asset_id"], "old_car")
+        self.assertAlmostEqual(row["actual_energy_kwh"], 0.3)
+        self.assertEqual(query(same, "old_car"), [row])
+        self.assertEqual(query(same, "new_car"), [])
+        # Different owners, an unowned positive interval or overlapping
+        # competing claims may not acquire one vehicle's identity.
+        for claims in (
+            [same[0], receipt("new_car", 9, 13)],
+            [same[0]],
+            [receipt("old_car", 0, 15), receipt("new_car", 4, 6)],
+            [receipt("old_car", 0, 15), receipt("old_car", 4, 6)],
+        ):
+            with self.subTest(claims=claims):
+                result = query(claims)[0]
+                self.assertIsNone(result["asset_id"])
+                self.assertAlmostEqual(result["actual_energy_kwh"], 0.3)
+                self.assertEqual(query(claims, "old_car"), [])
+        # A missing start sample cannot prove a zero-power remainder.
+        missing = {"sensor.power": states["sensor.power"][1:]}
+        result = query(same, samples=missing)[0]
+        self.assertIsNone(result["asset_id"])
+        self.assertIsNone(result["actual_energy_kwh"])
+
+    def test_partial_receipt_does_not_claim_indivisible_native_meter_delta(self):
+        first = NOW-timedelta(minutes=15)
+        binding = {"drive": [{"start": None, "entity": "sensor.meter"}]}
+        states = {"sensor.meter": [recorded(first, 5, "kWh"),
+                                    recorded(NOW, 5.5, "kWh")]}
+        receipt = {"charger_id": "drive", "asset_id": "car",
+                   "started_at": (first+timedelta(minutes=1)).isoformat(),
+                   "ended_at": NOW.isoformat(), "physical_stop_confirmed": True}
+        row = mod.reconciled_quarter_history(
+            states, {}, binding, ["drive"], [receipt], None, first, NOW, NOW,
+        )[0]
+        self.assertEqual(row["quality"], "measured_energy_delta")
+        self.assertEqual(row["actual_energy_kwh"], 0.5)
+        self.assertIsNone(row["asset_id"])
+
     def test_power_binding_epochs_survive_rebind_and_deletion(self):
         cfg = {"chargers": [{"id": "drive", "power_entity": "sensor.old"}]}
         before = mod.reconcile_power_bindings(None, cfg, NOW)
