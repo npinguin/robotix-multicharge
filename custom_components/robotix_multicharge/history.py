@@ -248,7 +248,9 @@ def _measured_asset_portions(intervals, spans, edges, start, end):
             "asset_id": asset,
             "asset_provenance": ("confirmed_closed_session" if asset is not None
                                  else "unattributed_charger_actual"),
-            "actual_energy_kwh": round(energy, 6),
+            # Preserve the measured integral before owner selection; rounding
+            # a tiny positive unattributed contribution to zero is not proof.
+            "actual_energy_kwh": energy,
             "actual_power_kw": round(energy*3600/seconds, 6),
             "quality": "measured_power_integral",
         })
