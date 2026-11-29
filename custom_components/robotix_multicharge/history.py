@@ -257,21 +257,18 @@ def _measured_asset_portions(intervals, spans, edges, start, end):
     return portions
 
 
-def _estimated_session_variable_cost(states, receipt, price_slots, now):
-    """Indicative variable cost from real Recorder power samples, never a bill.
+def _estimated_session_variable_cost(receipt, metric, price_slots, now):
+    """Expose the stricter legacy effective-tariff view of qualified metrics.
 
-    Integrate observed native power across *each* covered tariff boundary.
-    This does not spread the final session kWh uniformly over unknown time
-    periods, nor replace the independent metered-energy session receipt.
-    Any source gap stays unknown. No optional Robotix or Finance integration.
+    The shared session projection owns physical integration, source/receipt
+    exclusivity and exact price coverage. This compatibility view never
+    performs another energy or cost calculation.
     """
     if (receipt.get("physical_stop_confirmed") is not True
             or receipt.get("energy_quality") != "measured"):
         return None
     metered = receipt.get("actual_energy_kwh")
-    if (isinstance(metered, bool)
-            or not isinstance(metered, (int, float))
-            or not isfinite(metered) or metered < 0):
+    if (type(metered) not in (int, float) or not isfinite(metered) or metered < 0):
         return None
     try:
         start = datetime.fromisoformat(receipt["started_at"])
@@ -279,34 +276,20 @@ def _estimated_session_variable_cost(states, receipt, price_slots, now):
         if (start.utcoffset() is None or end.utcoffset() is None
                 or now.utcoffset() is None):
             return None
-        start, end, at = (
-            value.astimezone(timezone.utc) for value in (start, end, now)
-        )
     except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
         return None
-    if not start < end <= at or end - start > timedelta(hours=48):
-        return None
-    # Reuse the same complete native-power and interval valuation paths as
-    # all other session/plan cost projections. Keep the stricter independent
-    # receipt and effective-only requirements of this existing public field.
-    if any(getattr(row, "basis", None) != "effective" for row in price_slots):
-        return None
-    segments = _covered_power_segments(states, start, end)
-    if not segments:
-        return None
-    value = _run_valuation(segments, price_slots)
-    if value is None:
-        return None
-    measured_kwh = sum(power*(right-left).total_seconds()/3600
-                       for left, right, power in segments)
-    if not isfinite(measured_kwh):
+    if (not start < end <= now or end-start > timedelta(hours=48)
+            or metric.get("peak_power_kw") is None
+            or metric.get("estimated_cost_basis") != "effective"
+            or metric.get("estimated_cost") is None
+            or any(q.basis != "effective" for q in price_slots
+                   if q.start < end and q.end > start)):
         return None
     return {
-        "estimated_variable_cost": value["estimated_cost"],
-        "estimated_variable_cost_currency": value["estimated_cost_currency"],
-        "estimated_variable_cost_energy_kwh": round(measured_kwh, 6),
-        "estimated_variable_cost_quality":
-            "observed_power_integral_effective_tariff",
+        "estimated_variable_cost": metric["estimated_cost"],
+        "estimated_variable_cost_currency": metric["estimated_cost_currency"],
+        "estimated_variable_cost_energy_kwh": metric["observed_energy_kwh"],
+        "estimated_variable_cost_quality": "observed_power_integral_effective_tariff",
         "estimated_variable_cost_basis": "indicative_variable_energy_only",
     }
 
@@ -1697,27 +1680,9 @@ async def read_actual_history(hass, configuration, start, end, *,
                         continue
                     key = (charger, receipt["started_at"], receipt["ended_at"])
                     metric = metrics.get(key, {})
-                    # Keep the legacy, stricter effective-only receipt fields,
-                    # but consume the same exclusive-source/receipt valuation
-                    # rather than integrate the physical power a second time.
-                    if (receipt.get("physical_stop_confirmed") is True
-                            and receipt.get("energy_quality") == "measured"
-                            and type(receipt.get("actual_energy_kwh")) in (int, float)
-                            and isfinite(receipt["actual_energy_kwh"])
-                            and receipt["actual_energy_kwh"] >= 0
-                            and ended-started <= timedelta(hours=48)
-                            and metric.get("peak_power_kw") is not None
-                            and metric.get("estimated_cost_basis") == "effective"
-                            and metric.get("estimated_cost") is not None
-                            and all(q.basis == "effective" for q in quotes
-                                    if q.start < ended and q.end > started)):
-                        valued[key] = {
-                            "estimated_variable_cost": metric["estimated_cost"],
-                            "estimated_variable_cost_currency": metric["estimated_cost_currency"],
-                            "estimated_variable_cost_energy_kwh": metric["observed_energy_kwh"],
-                            "estimated_variable_cost_quality": "observed_power_integral_effective_tariff",
-                            "estimated_variable_cost_basis": "indicative_variable_energy_only",
-                        }
+                    evidence = _estimated_session_variable_cost(receipt, metric, quotes, now)
+                    if evidence is not None:
+                        valued[key] = evidence
             if not include_observed_sessions:
                 return (rows, quality, valued)
             observed = (_observed_session_rows(
