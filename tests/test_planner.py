@@ -225,6 +225,40 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(result.plan.slots[0].start, NOW + timedelta(minutes=15))
         self.assertEqual(result.coverage["c0"], "COMPLETE")
 
+    def test_economy_reuses_constrained_alternative_for_cheaper_equal_rank_goals(self):
+        controller = ChargeController(uid="home", name="Home", max_parallel=1,
+                                      max_group_power_kw=4)
+        _, chargers = build(n=2, power=4)
+        chargers["c0"] = Charger(uid="c0", name="Small", controller_uid="home",
+                                 control_kind="on_off", rated_power_kw=2)
+        quarter = timedelta(minutes=15)
+        rates = [0.10, 0.40]
+        prices = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, rate, "EUR")
+                       for i, rate in enumerate(rates))
+        demands = [demand(0, kwh=0.5, deadline=NOW+2*quarter),
+                   demand(1, kwh=1, deadline=NOW+2*quarter)]
+        result = compile_plan(controller, chargers, demands, NOW,
+                              mode="Economy", tariffs={uid: prices for uid in chargers})
+        self.assertEqual(result.coverage, {"c0": "COMPLETE", "c1": "COMPLETE"})
+        self.assertEqual(result.proposed_kwh, {"c0": 0.5, "c1": 1.0})
+        self.assertEqual([(row.charger_uid, row.start) for row in result.plan.slots],
+                         [("c1", NOW), ("c0", NOW+quarter)])
+        cost = sum(row.expected_power_kw/4*rates[(row.start-NOW)//quarter]
+                   for row in result.plan.slots)
+        # Enumerate both feasible allocations of the two slots.
+        alternatives = [0.5*rates[0]+rates[1], rates[0]+0.5*rates[1]]
+        self.assertAlmostEqual(cost, min(alternatives))
+        # An explicit higher priority is not displaced for a cheaper total.
+        demands[0] = demand(0, kwh=0.5, priority=2, deadline=NOW+2*quarter)
+        priority = compile_plan(controller, chargers, demands, NOW,
+                                mode="Economy", tariffs={uid: prices for uid in chargers})
+        self.assertEqual(priority.plan.slots[0].charger_uid, "c0")
+        # A missing expensive interval is unknown, not a zero-price slot.
+        unknown = compile_plan(controller, chargers, demands, NOW,
+                               mode="Economy", tariffs={uid: prices[:1] for uid in chargers})
+        self.assertEqual(len(unknown.plan.slots), 1)
+        self.assertEqual(unknown.coverage["c1"], "INCOMPLETE")
+
     def test_force_charge_accepts_explicit_demand_without_deadline(self):
         ctl, chargers = build()
         request = ChargeDemand("guest", "c0", 1.0, None)
