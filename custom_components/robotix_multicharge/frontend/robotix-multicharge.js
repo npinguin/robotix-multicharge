@@ -203,6 +203,18 @@ for(const [locale,labels] of Object.entries({nl:["Gemiddelde uit energiemeter","
   MC_TEXT[locale]["Meter-derived average"]=labels[0];
   MC_TEXT[locale]["Measured averages · accepted/proposed setpoints · independently scaled price"]=labels[1];
 }
+for(const [locale,labels] of Object.entries({
+  nl:["Gemeten gemiddelden · bevestigde limieten · voorgestelde schattingen","Gepland toont het verwachte vermogen of de bevestigde laadlimiet, niet het gemeten vermogen."],
+  fr:["Moyennes mesurées · limites confirmées · estimations proposées","La courbe prévue indique la puissance attendue ou la limite de charge confirmée, pas la puissance mesurée."],
+  de:["Gemessene Mittelwerte · bestätigte Grenzen · vorgeschlagene Schätzwerte","Geplant zeigt die erwartete Leistung oder die bestätigte Ladegrenze, nicht die gemessene Leistung."],
+  es:["Medias medidas · límites confirmados · estimaciones propuestas","Lo planificado muestra la potencia prevista o el límite de carga confirmado, no la potencia medida."],
+  da:["Målte gennemsnit · bekræftede grænser · foreslåede estimater","Planlagt viser forventet effekt eller den bekræftede ladegrænse, ikke målt effekt."],
+  nb:["Målte gjennomsnitt · bekreftede grenser · foreslåtte estimater","Planlagt viser forventet effekt eller bekreftet ladegrense, ikke målt effekt."],
+  sv:["Uppmätta medelvärden · bekräftade gränser · föreslagna uppskattningar","Planerat visar förväntad effekt eller bekräftad laddgräns, inte uppmätt effekt."]
+})){
+  MC_TEXT[locale]["Measured averages · confirmed ceilings · proposed estimates"]=labels[0];
+  MC_TEXT[locale]["Planned shows expected draw or the confirmed charging limit, not measured power."]=labels[1];
+}
 for(const [locale,label] of Object.entries({nl:"Gerecupereerde meterenergie",fr:"Énergie récupérée du compteur",de:"Wiederhergestellte Zählerenergie",es:"Energía recuperada del contador",da:"Gendannet målerenergi",nb:"Gjenopprettet målerenergi",sv:"Återskapad mätarenergi"}))
   MC_TEXT[locale]["Recovered meter energy"]=label;
 for(const [locale,labels] of Object.entries({"nl":["Variabel referentietarief","Spotprijs"],"fr":["Prix de référence variable","Prix spot"],"de":["Variabler Referenzpreis","Spotpreis"],"es":["Precio variable de referencia","Precio spot"],"da":["Variabel referencepris","Spotpris"],"nb":["Variabel referansepris","Spotpris"],"sv":["Rörligt referenspris","Spotpris"]})){
@@ -831,7 +843,8 @@ function mcCombinedChargingChart(data, visibleChargers, slots, actuals, forecast
   const wrapper=mcEl("section","card combined-plan");
   wrapper.append(mcEl("h3","",mcTr("All charging · Power & price")));
   wrapper.append(mcEl("p","muted small",
-    mcTr(technical?"Measured averages · accepted/proposed setpoints · independently scaled price":"Actual and planned charging · reference price")));
+    mcTr(technical?"Measured averages · confirmed ceilings · proposed estimates":"Actual and planned charging · reference price")));
+  if(!technical)wrapper.append(mcEl("p","muted small",mcTr("Planned shows expected draw or the confirmed charging limit, not measured power.")));
   const from=Date.parse(data.start),until=Date.parse(data.end);
   if(!Number.isFinite(from)||!Number.isFinite(until)||until<=from){
     wrapper.append(mcEl("p","muted",mcTr("No qualified timeline")));return wrapper;
