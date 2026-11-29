@@ -3709,12 +3709,16 @@ async def test_observed_external_session_from_actual_ha_recorder(
     attrs = {"device_class": "power", "unit_of_measurement": "W",
              "state_class": "measurement"}
     hass.states.async_set("sensor.external_power", "0", attrs)
+    meter_attrs = {"device_class": "energy", "unit_of_measurement": "kWh",
+                   "state_class": "total_increasing"}
+    hass.states.async_set("sensor.external_meter", "10", meter_attrs)
     await asyncio.sleep(0.03)
     hass.states.async_set("sensor.external_power", "2000", attrs)
     await asyncio.sleep(0.20)
     hass.states.async_set("sensor.external_power", "4000", attrs)
     await asyncio.sleep(0.06)
     hass.states.async_set("sensor.external_power", "0", attrs)
+    hass.states.async_set("sensor.external_meter", "10.001", meter_attrs)
     await hass.async_block_till_done()
     # The native async_block_till_done fast path can see an empty queue
     # while its final state is being inserted (CI SQL trace showed SELECT
@@ -3742,6 +3746,24 @@ async def test_observed_external_session_from_actual_ha_recorder(
     assert run["estimated_cost_currency"] == "EUR"
     assert run["estimated_cost"] > 0
     assert 0.19 <= run["estimated_cost"]/run["observed_energy_kwh"] <= 0.33
+
+    # Same real Recorder samples, now with an owned receipt whose meter
+    # was unavailable at STOP. Read-only recovery must not rewrite it.
+    missing = {"charger_id": "outside", "asset_id": "retired_vehicle",
+               "started_at": run["started_at"], "ended_at": run["ended_at"],
+               "physical_stop_confirmed": True, "actual_energy_kwh": None}
+    meter_config = {"chargers": [{**configuration["chargers"][0],
+                                  "energy_entity": "sensor.external_meter"}]}
+    _, _, _, observed, metrics = await read_actual_history(
+        hass, meter_config, first, end, session_receipts=[missing],
+        include_valuations=True, include_observed_sessions=True,
+        tariff_entity="sensor.reference",
+    )
+    assert observed == []
+    recovered = metrics[("outside", missing["started_at"], missing["ended_at"])]
+    assert recovered["recovered_meter"]["meter_energy_kwh"] == pytest.approx(0.001)
+    assert recovered["observed_energy_kwh"] == pytest.approx(run["observed_energy_kwh"])
+    assert missing["actual_energy_kwh"] is None
 
     # UC15/16/17: the same physical run is now covered by a preserved
     # historical receipt in the native control Store, as after owner removal.
