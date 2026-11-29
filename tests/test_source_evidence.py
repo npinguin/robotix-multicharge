@@ -80,7 +80,7 @@ class EvidenceTests(unittest.TestCase):
             "sensor.grid": state("-1200", "W"),
             "sensor.surplus": state("0", "W"),
             "sensor.negative_pv": state("-100", "W"),
-            "sensor.energy_not_power": state("3.2", "kWh"),
+            "sensor.fixture_not_power": state("3.2", "kWh"),
             "sensor.stale": state("1", "kW", observed=NOW-timedelta(minutes=5)),
             "sensor.price": state("-0.11", "€/kWh"),
             "sensor.price_mwh": state("100", "EUR/MWh"),
@@ -92,7 +92,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(live_power(source, "sensor.surplus", NOW).value, 0)
         self.assertEqual(live_power(source, "sensor.grid", NOW).quality, "invalid")
         self.assertEqual(live_power(source, "sensor.negative_pv", NOW).quality, "invalid")
-        self.assertEqual(live_power(source, "sensor.energy_not_power", NOW).reason,
+        self.assertEqual(live_power(source, "sensor.fixture_not_power", NOW).reason,
                          "POWER_UNIT_UNVERIFIED")
         self.assertEqual(live_power(source, "sensor.stale", NOW).quality, "stale")
         price, currency = live_price(source, "sensor.price", NOW)
@@ -260,12 +260,45 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(overlap.reason, "CONNECTION_MAPPING_AMBIGUOUS")
 
     def test_manual_connection_is_explicit_user_evidence_not_hardware_detection(self):
-        obj = hass({"sensor.manual": state("manual_confirmed"),
-                    "sensor.fault": state("fault")})
+        manual = state("manual_confirmed")
+        manual.last_changed = NOW-timedelta(minutes=10)
+        obj = hass({"sensor.manual": manual, "sensor.fault": state("fault")})
         reading = connection(obj, "sensor.manual", NOW)
         self.assertIs(reading.value, True)
         self.assertEqual(reading.reason, "USER_CONFIRMED_CONNECTION")
         self.assertEqual(connection(obj, "sensor.fault", NOW).reason, "CONNECTION_PROVIDER_BLOCKED")
+
+    def test_manual_presence_repeated_reports_do_not_extend_declaration(self):
+        manual = state("manual_confirmed")
+        manual.last_changed = NOW-timedelta(minutes=31)
+        manual.last_reported = NOW
+        obj = hass({"sensor.manual": manual})
+        expired = connection(obj, "sensor.manual", NOW)
+        self.assertEqual((expired.quality, expired.value), ("stale", None))
+        self.assertEqual(expired.observed_at, manual.last_changed)
+        # An actual new semantic transition can qualify a new declaration.
+        manual.last_changed = NOW-timedelta(minutes=1)
+        renewed = connection(obj, "sensor.manual", NOW)
+        self.assertEqual((renewed.value, renewed.reason), (True, "USER_CONFIRMED_CONNECTION"))
+        self.assertEqual(renewed.observed_at, manual.last_changed)
+        manual.last_changed = NOW+timedelta(minutes=3)
+        self.assertEqual(connection(obj, "sensor.manual", NOW).reason, "SOURCE_TIME_FUTURE")
+        del manual.last_changed
+        self.assertEqual(connection(obj, "sensor.manual", NOW).reason, "SOURCE_TIME_INVALID")
+
+    def test_unchanged_soc_report_and_health_have_independent_freshness(self):
+        soc = state("77", "%", observed=NOW-timedelta(hours=3))
+        health = state("off")
+        obj = hass({"sensor.vehicle": soc, "binary_sensor.health": health})
+        self.assertEqual(soc_with_health(obj, "sensor.vehicle", "binary_sensor.health", NOW).quality, "stale")
+        soc.last_reported = NOW
+        self.assertEqual(soc_with_health(obj, "sensor.vehicle", "binary_sensor.health", NOW).value, 77)
+        health.state = "on"
+        self.assertEqual(soc_with_health(obj, "sensor.vehicle", "binary_sensor.health", NOW).reason,
+                         "SOC_OEM_DATA_STALE")
+        health.state = "off"
+        health.last_reported = NOW-timedelta(hours=3)
+        self.assertEqual(soc_with_health(obj, "sensor.vehicle", "binary_sensor.health", NOW).quality, "stale")
 
     def test_session_status_is_only_read_only_source_evidence(self):
         obj = hass({

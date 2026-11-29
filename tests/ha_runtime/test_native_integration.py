@@ -633,7 +633,7 @@ async def test_native_recorder_remap_keeps_original_measured_quarters(hass: Home
 async def test_direct_native_ha_electricity_price_reference_without_robotix_bridge(
     hass: HomeAssistant,
 ):
-    """UC07/17/28: real HA State/Registry source shape, no Basic dependency."""
+    """UC07/17/28: real HA State/Registry source shape, no external application dependency."""
     from datetime import datetime, timedelta, timezone
     from zoneinfo import ZoneInfo
     from custom_components.robotix_multicharge.source_evidence import intervals
@@ -1410,11 +1410,11 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
             "max_parallel": 1, "max_power_kw": 3.6,
             "plan_label_mode": "both", "plan_color_by": "vehicle",
             "show_indicative_forecast": True,
-            "solar_power_entity": "sensor.energy_solar_power",
-            "home_power_entity": "sensor.energy_home_power",
-            "grid_power_entity": "sensor.energy_grid_power",
-            "solar_surplus_entity": "sensor.energy_surplus_power",
-            "current_price_entity": "sensor.energy_current_price",
+            "solar_power_entity": "sensor.fixture_solar_power",
+            "home_power_entity": "sensor.fixture_home_power",
+            "grid_power_entity": "sensor.fixture_grid_power",
+            "solar_surplus_entity": "sensor.fixture_surplus_power",
+            "current_price_entity": "sensor.fixture_current_price",
             "solar_source_kind": "direct_surplus",
             "grid_power_direction": "import_positive",
         },
@@ -1441,9 +1441,9 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
             ("wall_a", "Wall A"), ("wall_b", "Wall B"),
             ("outside", "Outside"),
         ))] + [{
-            "id": "utility_plug", "name": "Utility Plug",
+            "id": "fixture_fixed_plug", "name": "Test fixed plug",
             "kind": "on_off", "rated_power_kw": 2,
-            "control_entity": "switch.utility_plug",
+            "control_entity": "switch.fixture_fixed_plug",
             "connected_entity": "sensor.utility_connected",
             "power_entity": "sensor.utility_power",
             "energy_entity": "sensor.utility_session_energy",
@@ -1478,7 +1478,7 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
     actual = entry.options["configuration"]
     assert len(actual["assets"]) == len(actual["chargers"]) == 4
     assert actual["controller"]["solar_source_kind"] == "direct_surplus"
-    assert actual["controller"]["current_price_entity"] == "sensor.energy_current_price"
+    assert actual["controller"]["current_price_entity"] == "sensor.fixture_current_price"
     assert [c["kind"] for c in actual["chargers"]] == (
         ["variable_current"] * 3 + ["on_off"]
     )
@@ -1780,7 +1780,7 @@ async def test_optional_one_click_install_and_native_guided_configure(
     hass.states.async_set("sensor.wallbox_test_power", "0", {"unit_of_measurement": "kW"})
     charger = await hass.config_entries.options.async_configure(
         new_charger["flow_id"], {
-            "action": "save", "id": "garage_white", "name": "Garage White",
+            "action": "save", "id": "fixture_ac_primary", "name": "Test AC charger",
             "kind": "on_off", "rated_power_kw": 3.6,
             "control_entity": "switch.wallbox_test",
             "power_entity": "sensor.wallbox_test_power",
@@ -1788,18 +1788,18 @@ async def test_optional_one_click_install_and_native_guided_configure(
     )
     assert charger["type"] == FlowResultType.CREATE_ENTRY, charger.get("errors")
     await hass.async_block_till_done()
-    assert entry.options["configuration"]["chargers"][0]["id"] == "garage_white"
+    assert entry.options["configuration"]["chargers"][0]["id"] == "fixture_ac_primary"
     assert entry.options["configuration"]["chargers"][0]["control_owner"] == "multicharge"
 
     choose_existing = await menu_step("charger_pick")
     assert choose_existing["data_schema"].schema
     edit_charger = await hass.config_entries.options.async_configure(
-        choose_existing["flow_id"], {"selected": "garage_white"},
+        choose_existing["flow_id"], {"selected": "fixture_ac_primary"},
     )
     assert edit_charger["step_id"] == "charger"
     name_marker = next(k for k in edit_charger["data_schema"].schema
                        if str(k) == "name")
-    assert name_marker.default() == "Garage White"
+    assert name_marker.default() == "Test AC charger"
     edited_charger = await hass.config_entries.options.async_configure(
         edit_charger["flow_id"], {"action": "save", "name": "White Wallbox",
                                  "kind": "on_off", "rated_power_kw": 3.6,
@@ -1808,7 +1808,7 @@ async def test_optional_one_click_install_and_native_guided_configure(
     assert edited_charger["type"] == FlowResultType.CREATE_ENTRY, edited_charger.get("errors")
     await hass.async_block_till_done()
     saved_charger = entry.options["configuration"]["chargers"][0]
-    assert saved_charger["id"] == "garage_white"
+    assert saved_charger["id"] == "fixture_ac_primary"
     assert saved_charger["name"] == "White Wallbox"
     assert saved_charger["control_entity"] == "switch.wallbox_test"
 
@@ -1818,14 +1818,14 @@ async def test_optional_one_click_install_and_native_guided_configure(
     )
     saved_asset = await hass.config_entries.options.async_configure(
         new_asset["flow_id"], {
-            "action": "save", "id": "audi_q8", "name": "Audi Q8",
+            "action": "save", "id": "fixture_vehicle_primary", "name": "Test vehicle",
             "kind": "car", "soc_entity": "sensor.audi_oem_soc",
             "target_soc": 80,
         },
     )
     assert saved_asset["type"] == FlowResultType.CREATE_ENTRY, saved_asset.get("errors")
     await hass.async_block_till_done()
-    assert entry.options["configuration"]["assets"][0]["id"] == "audi_q8"
+    assert entry.options["configuration"]["assets"][0]["id"] == "fixture_vehicle_primary"
     assert entry.options["configuration"]["assets"][0]["soc_entity"] == "sensor.audi_oem_soc"
 
     source_form = await menu_step("energy")
@@ -1834,28 +1834,28 @@ async def test_optional_one_click_install_and_native_guided_configure(
         source_form["flow_id"], {
             "use_energy_dashboard": False, "solar_source_kind": "none",
             "grid_power_direction": "import_positive",
-            "current_price_entity": "sensor.energy_current_price",
-            "solar_power_entity": "sensor.energy_solar_power",
+            "current_price_entity": "sensor.fixture_current_price",
+            "solar_power_entity": "sensor.fixture_solar_power",
         },
     )
     assert energy["type"] == FlowResultType.CREATE_ENTRY, energy.get("errors")
     await hass.async_block_till_done()
     final = entry.options["configuration"]
-    assert final["controller"]["current_price_entity"] == "sensor.energy_current_price"
-    assert final["controller"]["solar_power_entity"] == "sensor.energy_solar_power"
-    assert final["assets"][0]["id"] == "audi_q8"
-    assert final["chargers"][0]["id"] == "garage_white"
+    assert final["controller"]["current_price_entity"] == "sensor.fixture_current_price"
+    assert final["controller"]["solar_power_entity"] == "sensor.fixture_solar_power"
+    assert final["assets"][0]["id"] == "fixture_vehicle_primary"
+    assert final["chargers"][0]["id"] == "fixture_ac_primary"
 
     choose_current_asset = await menu_step("asset_pick")
     edit_asset = await hass.config_entries.options.async_configure(
-        choose_current_asset["flow_id"], {"selected": "audi_q8"},
+        choose_current_asset["flow_id"], {"selected": "fixture_vehicle_primary"},
     )
     soc_marker = next(k for k in edit_asset["data_schema"].schema
                       if str(k) == "soc_entity")
     assert soc_marker.default() == "sensor.audi_oem_soc"
     update_asset = await hass.config_entries.options.async_configure(
         edit_asset["flow_id"], {
-            "action": "save", "name": "Audi Q8", "kind": "car",
+            "action": "save", "name": "Test vehicle", "kind": "car",
             "target_soc": 85,
         },
     )
@@ -1868,7 +1868,7 @@ async def test_optional_one_click_install_and_native_guided_configure(
 
     choose_current_charger = await menu_step("charger_pick")
     delete_form = await hass.config_entries.options.async_configure(
-        choose_current_charger["flow_id"], {"selected": "garage_white"},
+        choose_current_charger["flow_id"], {"selected": "fixture_ac_primary"},
     )
     deleted = await hass.config_entries.options.async_configure(
         delete_form["flow_id"], {"action": "delete", "name": "White Wallbox",
@@ -1880,10 +1880,10 @@ async def test_optional_one_click_install_and_native_guided_configure(
 
     choose_current_asset = await menu_step("asset_pick")
     delete_asset = await hass.config_entries.options.async_configure(
-        choose_current_asset["flow_id"], {"selected": "audi_q8"},
+        choose_current_asset["flow_id"], {"selected": "fixture_vehicle_primary"},
     )
     deleted_asset = await hass.config_entries.options.async_configure(
-        delete_asset["flow_id"], {"action": "delete", "name": "Audi Q8",
+        delete_asset["flow_id"], {"action": "delete", "name": "Test vehicle",
                                   "kind": "car"},
     )
     assert deleted_asset["type"] == FlowResultType.CREATE_ENTRY, deleted_asset.get("errors")
@@ -2025,6 +2025,18 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
     await hass.async_block_till_done()
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert commands == []
+    from datetime import timedelta
+    data = {"start": initial.isoformat(),
+            "end": (initial + timedelta(hours=2)).isoformat(),
+            "charger_id": "drive", "include_history": False}
+    native = await hass.services.async_call(
+        DOMAIN, "get_plan", data, blocking=True, return_response=True,
+    )
+    assert any(row["proposed_power_kw"] > 0 for row in native["slots"]
+               if row["proposed_power_kw"] is not None)
+    assert all(row["asset_id"] == "car" for row in native["slots"])
+    assert native["revision"] == runtime.assessment.plan.revision
+    assert commands == []
 
     async def quarter(minute):
         when = initial.replace(minute=minute)
@@ -2097,13 +2109,14 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize("source_first", [False, True])
+@pytest.mark.parametrize(("source_first", "lower_grant", "binding_loss"), [
+    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+])
 @pytest.mark.asyncio
 async def test_installed_adjustable_consecutive_quarters_keep_one_physical_session(
-    hass: HomeAssistant, freezer, monkeypatch, source_first,
+    hass: HomeAssistant, freezer, monkeypatch, source_first, lower_grant, binding_loss,
 ):
     """Native time callback admits the next grant without repeated START/STOP."""
-    import asyncio
     from datetime import datetime, timezone
     from pytest_homeassistant.common import async_fire_time_changed
 
@@ -2115,7 +2128,8 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
         shutil.copytree(source, installed)
     cfg = validate_configuration({
         "controller": {"id": "site", "name": "Quarter continuity", "mode": "Automatic",
-                       "max_parallel": 1, "max_power_kw": 3.6},
+                       "max_parallel": 1, "max_power_kw": 3.6,
+                       **({"binding_entity": "sensor.cont_capacity"} if lower_grant else {})},
         "assets": [{"id": "car", "name": "Car", "kind": "car",
                     "soc_entity": "sensor.cont_soc", "target_soc": 90,
                     "capacity_kwh": 30, "charge_efficiency": 0.9}],
@@ -2136,7 +2150,24 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     hass.states.async_set("sensor.cont_meter", "5", {"unit_of_measurement": "kWh"})
     hass.states.async_set("number.cont_limit", "6", number_attrs)
 
+    def capacity(kw, revision):
+        begin = initial.replace(minute=0)
+        until = begin.replace(hour=10)
+        hass.states.async_set("sensor.cont_capacity", "ready", {
+            "kind": "binding_power_envelope", "authority": "binding",
+            "provider_id": "capacity", "revision": revision,
+            "issued_at": begin.isoformat(), "valid_until": until.isoformat(),
+            "intervals": [{"start": begin.isoformat(), "end": until.isoformat(),
+                           "max_charging_kw": kw}],
+        })
+
+    if lower_grant:
+        capacity(3.6, "initial")
+
     def draw(amps):
+        # Independently observed draw may be lower than the native setpoint.
+        if lower_grant:
+            amps = min(amps, 9)
         hass.states.async_set("sensor.cont_power", str(amps*230), {"unit_of_measurement": "W"})
         hass.states.async_set("sensor.cont_current", str(amps), {"unit_of_measurement": "A"})
 
@@ -2197,11 +2228,16 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     await hass.async_block_till_done()
     assert hass.states.get("switch.cont_drive").state == "on", commands
     session = runtime.executor.session_snapshot()["drive"]
+    if lower_grant:
+        assert session["target_current_a"] == 15
+        assert float(hass.states.get("sensor.cont_power").state) == 2070
     assert [action for action, _ in commands if action != "current"] == ["start"]
     assert runtime.executor.completed_sessions() == []
 
     second = initial.replace(minute=30)
     freezer.move_to(second)
+    if lower_grant:
+        capacity(2.3, "lower")
     # Provider changes and both native timers may arrive in the same event-loop
     # turn; do not artificially advance the planner from a browser/source event.
     hass.states.async_set("binary_sensor.cont_cable", "on")
@@ -2209,8 +2245,22 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     hass.states.async_set("sensor.cont_meter", "5.3", {"unit_of_measurement": "kWh"})
     draw(float(hass.states.get("number.cont_limit").state))
     if source_first:
-        await asyncio.sleep(0)
+        # Reproduce a real scheduling delay, not only a shared ready queue:
+        # all ordinary source reconciliation completes before the quarter
+        # callback is delivered. No new START may be issued by a source event.
+        await hass.async_block_till_done()
+        assert hass.states.get("switch.cont_drive").state == "on", commands
+        assert runtime.executor.session_snapshot()["drive"]["started_at"] == session["started_at"]
+        assert [action for action, _ in commands if action != "current"] == ["start"]
+        assert runtime.executor._accepted["drive"]["end"] == initial.replace(minute=45)
+        if lower_grant:
+            assert runtime.executor.session_snapshot()["drive"]["target_current_a"] == 10
+            assert float(hass.states.get("sensor.cont_power").state) == 2070
+            assert runtime.executor._accepted["drive"]["power_kw"] == pytest.approx(2.3)
+        accepted_before_timer = runtime.executor._accepted_history[("drive", second)].copy()
         quarter_callbacks[0](second)
+        await hass.async_block_till_done()
+        assert runtime.executor._accepted_history[("drive", second)] == accepted_before_timer
     else:
         async_fire_time_changed(hass, second)
     await hass.async_block_till_done()
@@ -2226,8 +2276,17 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     # test_seven_minute_regulation_keeps_cadence_across_quarter_and_expiry.
     third = initial.replace(minute=45)
     freezer.move_to(third)
-    hass.states.async_set("sensor.cont_soc", "90", {"unit_of_measurement": "%"})
+    if binding_loss:
+        # The still-unmet goal must never keep a previous grant alive after
+        # its selected binding source is lost at the next quarter boundary.
+        hass.states.async_set("sensor.cont_capacity", "unavailable")
+    else:
+        hass.states.async_set("sensor.cont_soc", "90", {"unit_of_measurement": "%"})
     if source_first:
+        # No native callback yet: invalid capacity or reached target must STOP.
+        await hass.async_block_till_done()
+        assert hass.states.get("switch.cont_drive").state == "off", commands
+        assert [action for action, _ in commands if action != "current"] == ["start", "stop"]
         quarter_callbacks[0](third)
     else:
         async_fire_time_changed(hass, third)
@@ -2396,12 +2455,12 @@ async def test_minimal_native_setup_then_yaml_takes_over_same_entry(hass: HomeAs
         **entry.data["configuration"],
         "controller": {
             **entry.data["configuration"]["controller"],
-            "name": "Legacy Wessels source",
+            "name": "Legacy test source",
         },
         "chargers": [{
-            "id": "garage_white", "name": "Garage White",
+            "id": "fixture_ac_primary", "name": "Test AC charger",
             "kind": "on_off", "rated_power_kw": 3.6,
-            "control_entity": "switch.garage_white",
+            "control_entity": "switch.fixture_ac_primary",
             "control_owner": "external", "physical_commissioned": False,
         }],
     })
@@ -2445,7 +2504,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     expert = {
         "Controller": {"ID": "home", "Name": "Home charging"},
         "Charger": [{
-            "Name": "Garage White",
+            "Name": "Fixture AC Primary",
             "Charging-Session-sensor": "sensor.white_session",
             "Charging-startstop-entity": "switch.white_control",
             "Charging-amp-entity": "number.white_amps",
@@ -2505,7 +2564,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     )
     devices = dr.async_get(hass)
     before = devices.async_get_device_by_identifier(
-        (DOMAIN, "charger/garage_white"), entry.entry_id
+        (DOMAIN, "charger/fixture_ac_primary"), entry.entry_id
     )
     assert before is not None
     before_id = before.id
@@ -2541,7 +2600,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     assert entry.data["configuration"]["chargers"][0]["physical_commissioned"] is False
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert devices.async_get_device_by_identifier(
-        (DOMAIN, "charger/garage_white"), entry_id
+        (DOMAIN, "charger/fixture_ac_primary"), entry_id
     ).id == before_id
     assert entry.state.value == "loaded"
 
@@ -2697,6 +2756,38 @@ def test_dashboard_structural_config_rejects_unsafe_field_updates():
     assert after["controller"]["name"] == "New Home"
     assert after["chargers"] == cfg["chargers"]
     assert after["assets"] == cfg["assets"]
+
+
+@pytest.mark.asyncio
+async def test_native_manual_presence_and_oem_report_freshness(hass: HomeAssistant, freezer):
+    """Native HA report and state-transition timestamps have distinct meanings."""
+    from datetime import datetime, timedelta, timezone
+    from custom_components.robotix_multicharge.source_evidence import connection, soc_with_health
+
+    first = datetime(2026, 11, 29, 8, tzinfo=timezone.utc)
+    freezer.move_to(first)
+    hass.states.async_set("sensor.manual_presence", "manual_confirmed")
+    hass.states.async_set("sensor.vehicle_soc", "77", {"unit_of_measurement": "%"})
+    hass.states.async_set("binary_sensor.vehicle_data_stale", "off")
+    assert connection(hass, "sensor.manual_presence", first).reason == "USER_CONFIRMED_CONNECTION"
+    later = first+timedelta(hours=3)
+    freezer.move_to(later)
+    hass.states.async_set("sensor.manual_presence", "manual_confirmed")
+    hass.states.async_set("binary_sensor.vehicle_data_stale", "off")
+    assert hass.states.get("sensor.manual_presence").last_changed == first
+    assert hass.states.get("sensor.manual_presence").last_reported == later
+    assert connection(hass, "sensor.manual_presence", later).quality == "stale"
+    assert soc_with_health(hass, "sensor.vehicle_soc",
+                           "binary_sensor.vehicle_data_stale", later).quality == "stale"
+    hass.states.async_set("sensor.vehicle_soc", "77", {"unit_of_measurement": "%"})
+    assert soc_with_health(hass, "sensor.vehicle_soc",
+                           "binary_sensor.vehicle_data_stale", later).value == 77
+    hass.states.async_set("binary_sensor.vehicle_data_stale", "on")
+    assert soc_with_health(hass, "sensor.vehicle_soc",
+                           "binary_sensor.vehicle_data_stale", later).reason == "SOC_OEM_DATA_STALE"
+    hass.states.async_set("sensor.manual_presence", "disconnected")
+    hass.states.async_set("sensor.manual_presence", "manual_confirmed")
+    assert connection(hass, "sensor.manual_presence", later).value is True
 
 
 @pytest.mark.asyncio
@@ -3684,12 +3775,16 @@ async def test_observed_external_session_from_actual_ha_recorder(
     attrs = {"device_class": "power", "unit_of_measurement": "W",
              "state_class": "measurement"}
     hass.states.async_set("sensor.external_power", "0", attrs)
+    meter_attrs = {"device_class": "energy", "unit_of_measurement": "kWh",
+                   "state_class": "total_increasing"}
+    hass.states.async_set("sensor.external_meter", "10", meter_attrs)
     await asyncio.sleep(0.03)
     hass.states.async_set("sensor.external_power", "2000", attrs)
     await asyncio.sleep(0.20)
     hass.states.async_set("sensor.external_power", "4000", attrs)
     await asyncio.sleep(0.06)
     hass.states.async_set("sensor.external_power", "0", attrs)
+    hass.states.async_set("sensor.external_meter", "10.001", meter_attrs)
     await hass.async_block_till_done()
     # The native async_block_till_done fast path can see an empty queue
     # while its final state is being inserted (CI SQL trace showed SELECT
@@ -3717,6 +3812,24 @@ async def test_observed_external_session_from_actual_ha_recorder(
     assert run["estimated_cost_currency"] == "EUR"
     assert run["estimated_cost"] > 0
     assert 0.19 <= run["estimated_cost"]/run["observed_energy_kwh"] <= 0.33
+
+    # Same real Recorder samples, now with an owned receipt whose meter
+    # was unavailable at STOP. Read-only recovery must not rewrite it.
+    missing = {"charger_id": "outside", "asset_id": "retired_vehicle",
+               "started_at": run["started_at"], "ended_at": run["ended_at"],
+               "physical_stop_confirmed": True, "actual_energy_kwh": None}
+    meter_config = {"chargers": [{**configuration["chargers"][0],
+                                  "energy_entity": "sensor.external_meter"}]}
+    _, _, _, observed, metrics = await read_actual_history(
+        hass, meter_config, first, end, session_receipts=[missing],
+        include_valuations=True, include_observed_sessions=True,
+        tariff_entity="sensor.reference",
+    )
+    assert observed == []
+    recovered = metrics[("outside", missing["started_at"], missing["ended_at"])]
+    assert recovered["recovered_meter"]["meter_energy_kwh"] == pytest.approx(0.001)
+    assert recovered["observed_energy_kwh"] == pytest.approx(run["observed_energy_kwh"])
+    assert missing["actual_energy_kwh"] is None
 
     # UC15/16/17: the same physical run is now covered by a preserved
     # historical receipt in the native control Store, as after owner removal.
@@ -3748,14 +3861,17 @@ async def test_observed_external_session_from_actual_ha_recorder(
         "charger_id": "outside", "asset_id": "retired_vehicle",
         "started_at": run["started_at"], "ended_at": run["ended_at"],
         "duration_minutes": (finished - begun).total_seconds() / 60,
-        "actual_energy_kwh": run["observed_energy_kwh"],
-        "energy_quality": "measured", "physical_stop_confirmed": True,
+        "actual_energy_kwh": None,
+        "energy_quality": "unknown", "physical_stop_confirmed": True,
         "cost": None, "currency": None, "cost_quality": "unknown",
     }
     prior = MultiChargeRuntime(hass, cfg).executor.export_state()
     prior["sessions"] = [receipt]
     prior["power_bindings"] = {
         "outside": [{"start": None, "entity": "sensor.external_power"}],
+    }
+    prior["energy_bindings"] = {
+        "outside": [{"start": None, "entity": "sensor.external_meter"}],
     }
     prior["tariff_bindings"] = {
         "site": [{"start": None, "entity": "sensor.reference"}],
@@ -3785,6 +3901,8 @@ async def test_observed_external_session_from_actual_ha_recorder(
     assert row["charger_id"] == "outside"
     assert row["started_at"] == receipt["started_at"]
     assert row["ended_at"] == receipt["ended_at"]
+    assert row["actual_energy_kwh"] is None
+    assert row["recovered_meter"]["meter_energy_kwh"] == pytest.approx(0.001)
     finance = result["day_finance"]
     assert "session_portions" not in finance, "Internal tuple keys must not cross JSON"
     groups = finance["groups"]
@@ -3804,6 +3922,21 @@ async def test_observed_external_session_from_actual_ha_recorder(
         assert remainder["covered_cost"] == 0
     assert runtime.executor.completed_sessions() == [receipt]
     assert (await store.async_load())["sessions"] == [receipt]
+    # Headless action uses the same real Recorder and original historical owner.
+    native = await hass.services.async_call(
+        DOMAIN, "get_plan", {"start": first.isoformat(), "end": end.isoformat(),
+                             "charger_id": "outside", "include_history": True},
+        blocking=True, return_response=True,
+    )
+    assert len(native["completed_sessions"]) == 1
+    original = native["completed_sessions"][0]
+    for field in ("charger_id", "asset_id", "started_at", "ended_at", "actual_energy_kwh"):
+        assert original[field] == receipt[field]
+    assert original["recovered_meter"] == row["recovered_meter"]
+    assert original["observed_energy_kwh"] == row["observed_energy_kwh"]
+    assert native["observed_sessions"] == [], "Owned receipt must not be duplicated"
+    assert native["actual_history_quality"] != "NOT_REQUESTED"
+    assert runtime.executor.completed_sessions() == [receipt]
     # Concurrent identical native Recorder reads use the real SQLite history,
     # not the separate delayed test double. Recent evidence remains uncached.
     from time import perf_counter
@@ -3857,3 +3990,68 @@ async def test_observed_external_session_from_actual_ha_recorder(
     rejected = await client.receive_json()
     assert rejected["id"] == 402 and not rejected["success"]
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAssistant):
+    """Backend consumer sees canonical scope and no write path on genuine HA."""
+    from datetime import datetime, timedelta, timezone
+    from homeassistant.exceptions import ServiceValidationError
+
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Independent site", "mode": "Off"},
+        "assets": [{"id": "asset", "name": "Car", "kind": "car",
+                    "requested_kwh": 2.0}],
+        "chargers": [{"id": "point", "name": "Point", "kind": "on_off",
+                      "rated_power_kw": 1.0, "control_owner": "external",
+                      "control_entity": "switch.example", "asset": "asset"}],
+    })
+    hass.states.async_set("switch.example", "off")
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="MultiCharge",
+        data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN,
+        options={"enable_ux": False},
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    first = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    last = first + timedelta(hours=1)
+    scope = {"controller_id": "site", "start": first.isoformat(),
+             "end": last.isoformat(), "charger_id": "point",
+             "asset_id": "asset", "include_history": False}
+    before = runtime.executor.snapshot()
+    response = await hass.services.async_call(
+        DOMAIN, "get_plan", scope, blocking=True, return_response=True,
+    )
+    canonical = runtime.read_plan(first, last, charger_id="point", asset_id="asset")
+    for key in ("controller_id", "configuration_revision", "revision",
+                "start", "end", "slots", "forecast_slots", "goal_assessments"):
+        assert response[key] == canonical[key], key
+    assert response["actual_history_quality"] == "NOT_REQUESTED"
+    assert response["actual_slots"] == []
+    assert "configuration" not in response and "command_capabilities" not in response
+    assert runtime.executor.snapshot() == before
+    assert hass.states.get("switch.example").state == "off"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    for invalid in (
+        {"charger_id": "missing"},
+        {"controller_id": "missing"},
+        {"end": (first + timedelta(hours=50)).isoformat()},
+        {"start": first.replace(tzinfo=None).isoformat()},
+    ):
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN, "get_plan", {**scope, **invalid},
+                blocking=True, return_response=True,
+            )
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, "get_plan", scope, blocking=True, return_response=True,
+        )

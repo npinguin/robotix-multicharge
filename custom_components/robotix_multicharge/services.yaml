@@ -1,0 +1,35 @@
+get_plan:
+  name: Read charging plan
+  description: Read the canonical charging plan, measured intervals and session evidence without starting or changing charging.
+  fields:
+    controller_id:
+      name: Controller ID
+      description: Logical controller ID. Omit for the single loaded controller.
+      selector:
+        text:
+    start:
+      name: Start
+      description: ISO 8601 timestamp with a timezone offset.
+      required: true
+      selector:
+        text:
+    end:
+      name: End
+      description: ISO 8601 timestamp with a timezone offset; maximum interval is 49 hours.
+      required: true
+      selector:
+        text:
+    charger_id:
+      name: Charger ID
+      selector:
+        text:
+    asset_id:
+      name: Chargeable asset ID
+      selector:
+        text:
+    include_history:
+      name: Include measured history
+      description: Include Recorder-backed actual intervals and observed sessions.
+      default: true
+      selector:
+        boolean:

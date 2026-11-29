@@ -1,6 +1,6 @@
 name: Publish HACS TEST
 
-# Community source distribution; this is not a protected Premium build.
+# Standalone community source distribution.
 # Trigger only after exact main source validation, never on dev or PR checks.
 on:
   workflow_run:

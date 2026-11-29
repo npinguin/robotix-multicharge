@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.31";
+const MC_FRONTEND_VERSION="0.1.32";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -199,6 +199,24 @@ for(const [locale,terms] of Object.entries({"nl":["Indicatieve variabele energie
   MC_TEXT[locale]["Indicative variable energy cost"]=terms[0];
   MC_TEXT[locale]["Power-derived estimate, not a bill"]=terms[1];
 }
+for(const [locale,labels] of Object.entries({nl:["Gemiddelde uit energiemeter","Gemeten gemiddelden · aanvaarde/voorgestelde setpoints · afzonderlijke prijsschaal"],fr:["Moyenne issue du compteur","Moyennes mesurées · consignes acceptées/proposées · échelle de prix distincte"],de:["Zählerbasierter Mittelwert","Gemessene Mittelwerte · akzeptierte/vorgeschlagene Sollwerte · separate Preisskala"],es:["Media del contador","Medias medidas · consignas aceptadas/propuestas · escala de precios independiente"],da:["Målerbaseret gennemsnit","Målte gennemsnit · accepterede/foreslåede setpunkter · særskilt prisskala"],nb:["Målerbasert gjennomsnitt","Målte gjennomsnitt · aksepterte/foreslåtte settpunkter · separat prisskala"],sv:["Mätarbaserat medelvärde","Uppmätta medelvärden · accepterade/föreslagna börvärden · separat prisskala"]})){
+  MC_TEXT[locale]["Meter-derived average"]=labels[0];
+  MC_TEXT[locale]["Measured averages · accepted/proposed setpoints · independently scaled price"]=labels[1];
+}
+for(const [locale,labels] of Object.entries({
+  nl:["Gemeten gemiddelden · bevestigde limieten · voorgestelde schattingen","Gepland toont het verwachte vermogen of de bevestigde laadlimiet, niet het gemeten vermogen."],
+  fr:["Moyennes mesurées · limites confirmées · estimations proposées","La courbe prévue indique la puissance attendue ou la limite de charge confirmée, pas la puissance mesurée."],
+  de:["Gemessene Mittelwerte · bestätigte Grenzen · vorgeschlagene Schätzwerte","Geplant zeigt die erwartete Leistung oder die bestätigte Ladegrenze, nicht die gemessene Leistung."],
+  es:["Medias medidas · límites confirmados · estimaciones propuestas","Lo planificado muestra la potencia prevista o el límite de carga confirmado, no la potencia medida."],
+  da:["Målte gennemsnit · bekræftede grænser · foreslåede estimater","Planlagt viser forventet effekt eller den bekræftede ladegrænse, ikke målt effekt."],
+  nb:["Målte gjennomsnitt · bekreftede grenser · foreslåtte estimater","Planlagt viser forventet effekt eller bekreftet ladegrense, ikke målt effekt."],
+  sv:["Uppmätta medelvärden · bekräftade gränser · föreslagna uppskattningar","Planerat visar förväntad effekt eller bekräftad laddgräns, inte uppmätt effekt."]
+})){
+  MC_TEXT[locale]["Measured averages · confirmed ceilings · proposed estimates"]=labels[0];
+  MC_TEXT[locale]["Planned shows expected draw or the confirmed charging limit, not measured power."]=labels[1];
+}
+for(const [locale,label] of Object.entries({nl:"Gerecupereerde meterenergie",fr:"Énergie récupérée du compteur",de:"Wiederhergestellte Zählerenergie",es:"Energía recuperada del contador",da:"Gendannet målerenergi",nb:"Gjenopprettet målerenergi",sv:"Återskapad mätarenergi"}))
+  MC_TEXT[locale]["Recovered meter energy"]=label;
 for(const [locale,labels] of Object.entries({"nl":["Variabel referentietarief","Spotprijs"],"fr":["Prix de référence variable","Prix spot"],"de":["Variabler Referenzpreis","Spotpreis"],"es":["Precio variable de referencia","Precio spot"],"da":["Variabel referencepris","Spotpris"],"nb":["Variabel referansepris","Spotpris"],"sv":["Rörligt referenspris","Spotpris"]})){
   MC_TEXT[locale]["Variable reference price"]=labels[0];
   MC_TEXT[locale]["Spot price"]=labels[1];
@@ -692,6 +710,10 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
   const config=data.configuration||{};
   const labels=config.controller?.plan_label_mode||"both";
   const groups=new Map();
+  // Backend-owned disjoint portions replace their physical parent only for
+  // rendering; never plot or add the physical quarter twice.
+  actuals=actuals.flatMap(row=>row.asset_portions?.length?
+    row.asset_portions.map(part=>({...part,charger_id:row.charger_id})): [row]);
   for(const [source,key,status,index] of [
     [rows,"proposed_power_kw","Proposed",0],
     [rows,"accepted_power_kw","Accepted",1],
@@ -708,13 +730,14 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
       const color=!technical&&anonymous?"#757d87":mcPlanOwnerColor(data,assetId,row.charger_id);
       const knownAsset=(config.assets||[]).find(a=>a.id===assetId);
       const knownCharger=(config.chargers||[]).find(c=>c.id===row.charger_id);
-      const label=technical?mcPlanName({...row,asset_id:assetId},config,labels):
-        mcPlanName({...row,asset_id:knownAsset?.id||null},config,labels);
+      const label=mcPlanName({...row,asset_id:assetId},config,labels);
       const groupByCharger=config.controller?.plan_color_by==="charger";
       const ownerKey=anonymous?"unidentified:"+row.charger_id:groupByCharger?"charger:"+row.charger_id:assetId?"asset:"+assetId:"unidentified:"+row.charger_id;
       const ownerLabel=anonymous?mcTr("Vehicle unknown")+" · "+(knownCharger?.name||mcTr("Unknown")):groupByCharger?knownCharger?.name:knownAsset?.name;
-      const id=JSON.stringify([index,row.charger_id,assetId]);
-      if(!groups.has(id))groups.set(id,{name:mcTr(!technical&&index===0?"Planned":!technical&&index===2?"Actual":status)+" · "+label,color,index,chargerId:row.charger_id,ownerKey,ownerLabel:ownerLabel||label,intervals:new Map()});
+      const meterAverage=index===2&&row.quality==="measured_energy_delta";
+      const id=JSON.stringify([index,row.charger_id,assetId,meterAverage]);
+      const seriesLabel=meterAverage?"Meter-derived average":!technical&&index===0?"Planned":!technical&&index===2?"Actual":status;
+      if(!groups.has(id))groups.set(id,{name:mcTr(seriesLabel)+" · "+label,color,index,chargerId:row.charger_id,ownerKey,ownerLabel:ownerLabel||label,intervals:new Map()});
       const g=groups.get(id);
       const x=Math.max(a,from),y=Math.min(b,until);
       if(!g.intervals.has(x))g.intervals.set(x,{start:x,end:y,power:row[key]});
@@ -820,7 +843,8 @@ function mcCombinedChargingChart(data, visibleChargers, slots, actuals, forecast
   const wrapper=mcEl("section","card combined-plan");
   wrapper.append(mcEl("h3","",mcTr("All charging · Power & price")));
   wrapper.append(mcEl("p","muted small",
-    mcTr(technical?"Measured physical · accepted · proposed · independently scaled price":"Actual and planned charging · reference price")));
+    mcTr(technical?"Measured averages · confirmed ceilings · proposed estimates":"Actual and planned charging · reference price")));
+  if(!technical)wrapper.append(mcEl("p","muted small",mcTr("Planned shows expected draw or the confirmed charging limit, not measured power.")));
   const from=Date.parse(data.start),until=Date.parse(data.end);
   if(!Number.isFinite(from)||!Number.isFinite(until)||until<=from){
     wrapper.append(mcEl("p","muted",mcTr("No qualified timeline")));return wrapper;
@@ -1572,7 +1596,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const prior=new Map([...(source.completed_sessions||[]),...(source.recent_completed_sessions||[])].map(r=>[key(r),r]));
     const fields=["estimated_variable_cost","estimated_variable_cost_currency","estimated_variable_cost_quality",
       "estimated_cost","estimated_cost_currency","estimated_cost_basis","estimated_covered_cost","estimated_covered_energy_kwh","estimated_variable_cost_energy_kwh","observed_energy_kwh",
-      "elapsed_minutes","average_power_kw","peak_power_kw"];
+      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter"];
     for(const row of [...(target.completed_sessions||[]),...(target.recent_completed_sessions||[])]){
       const earlier=prior.get(key(row));
       if(earlier)for(const k of fields)if(earlier[k]!==undefined)row[k]=earlier[k];
@@ -2562,7 +2586,6 @@ class RobotixMultiChargeCard extends HTMLElement {
   overview(container){
     const d=this._data,c=d.configuration||{},assets=c.assets||[],chargers=c.chargers||[];
     this.title(container,"Charging overview");
-    const observations=(d.observations||{}).chargers||{};
     const sources=(d.observations||{}).sources||{};
     const priced=sources.current_price||{};
     const priceLabel=priced.quality==="ok"&&typeof priced.value==="number"&&priced.currency
@@ -2571,17 +2594,20 @@ class RobotixMultiChargeCard extends HTMLElement {
     const priceKind=priced.basis==="variable_reference"?
       "Variable reference price":priced.basis==="spot"?
         "Spot price":"Current price";
-    const powers=chargers.map(x=>(observations[x.id]||{}).power_kw);
-    const complete=powers.length>0&&powers.every(x=>x&&x.quality==="ok"&&Number.isFinite(x.value));
-    const active=chargers.filter(x=>d.charger_states?.[x.id]?.charging_session==="charging").length;
-    const connected=chargers.filter(x=>d.charger_states?.[x.id]?.connection_state==="asset_connected").length;
-    const activated=chargers.filter(x=>d.charger_states?.[x.id]?.activation==="active").length;
+    // The Controller owns all aggregate counts and coverage. A missing
+    // native source must not become a browser-derived zero.
+    const aggregate=d.live||{};
+    const count=value=>Number.isFinite(value)?String(value):mcTr("Unknown");
+    const power=value=>Number.isFinite(value)?value.toFixed(2)+" kW":mcTr("Unknown");
+    const active=aggregate.charging_chargers;
+    const connected=aggregate.connected_chargers;
+    const activated=aggregate.active_chargers;
     const metrics=mcEl("div","grid");
     for(const [key,value,source] of [
-      ["Managed chargers",String(activated)],
-      ["Connected chargers",String(connected)],
-      ["Charging now",String(active)],
-      ["Actual power",complete?(powers.reduce((sum,x)=>sum+x.value,0).toFixed(2)+" kW"):"Unknown"],
+      ["Managed chargers",count(activated)],
+      ["Connected chargers",count(connected)],
+      ["Charging now",count(active)],
+      ["Actual power",power(aggregate.actual_power_kw)],
       [priceKind,priceLabel],
       ["Solar production",mcValue(sources.solar_power," kW"),sources.solar_power],
       ["Home consumption",mcValue(sources.home_power," kW"),sources.home_power],
@@ -2592,8 +2618,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(key==="Actual power"){
         const display=el.children[1];
         this.liveUpdate(()=>{
-          const current=(this._data.configuration?.chargers||[]).map(ch=>this._data.observations?.chargers?.[ch.id]?.power_kw);
-          display.textContent=current.length&&current.every(p=>p?.quality==="ok"&&Number.isFinite(p.value))?current.reduce((sum,p)=>sum+p.value,0).toFixed(2)+" kW":mcTr("Unknown");
+          display.textContent=power(this._data.live?.actual_power_kw);
         });
       }
       if(source&&source.quality!=="ok"){
@@ -2621,8 +2646,14 @@ class RobotixMultiChargeCard extends HTMLElement {
     site.append(mcEl("h3","",mcTr("Charging site")),primary);
     this.financialSummary(primary,"controller","site",folds);
     const counts=mcEl("div","row site-counts");
-    for(const [name,value] of [["Managed chargers",activated],["Connected chargers",connected],["Charging now",active]]){
-      counts.append(mcEl("span","muted small",mcTr(name)+" · "+value+(name==="Charging now"&&Number.isFinite(c.controller?.max_parallel)?" / "+c.controller.max_parallel:"")));
+    for(const [name,field] of [["Managed chargers","active_chargers"],["Connected chargers","connected_chargers"],["Charging now","charging_chargers"]]){
+      const label=mcEl("span","muted small");
+      const renderCount=()=>{
+        const current=this._data.live?.[field];
+        const limit=this._data.configuration?.controller?.max_parallel;
+        label.textContent=mcTr(name)+" · "+count(current)+(field==="charging_chargers"&&Number.isFinite(current)&&Number.isFinite(limit)?" / "+limit:"");
+      };
+      counts.append(label);this.liveUpdate(renderCount);
     }
     site.append(counts);
     site.append(chips);
@@ -3426,10 +3457,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       });
       schedule.disabled=this._settingsBusy;planning.append(schedule);
     }
-    if(planning.children.length){
-      if(!charger&&this._detailLevel==="Basic"&&this.compactOwner(charger,a))this.disclosure(block,"asset:"+a.id+":planning","Charging plan",planning);
-      else block.append(planning);
-    }
+    if(planning.children.length)block.append(planning);
     card.append(block);
     this.assetChargerAssignment(card,a,charger,chargers,assignment||block);
     if(showPlan){
@@ -4219,13 +4247,15 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   sessionMetrics(container,row,observed,omitCost=false){
     const num=(v,unit,dec=2)=>typeof v==="number"&&Number.isFinite(v)?v.toFixed(dec)+" "+unit:mcTr("Unknown");
-    const meter=observed?row.meter_energy_kwh:row.actual_energy_kwh;
+    const recovered=observed?null:row.recovered_meter;
+    const meter=observed?row.meter_energy_kwh:(row.actual_energy_kwh??recovered?.meter_energy_kwh);
     const derived=row.observed_energy_kwh;
     const duration=observed?row.observed_duration_minutes:(row.duration_minutes??row.elapsed_minutes);
     const avg=row.average_power_kw??(typeof meter==="number"&&duration>0?meter*60/duration:null);
     const grid=mcEl("div","session-metrics");
     const metrics=[
-      [typeof meter!=="number"&&typeof derived==="number"?"Power-derived energy":"Measured energy",num(meter??derived,"kWh")],
+      [recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
+        typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived,"kWh")],
       ["Duration",typeof duration==="number"&&duration>0&&duration<1?
         num(Math.max(1,Math.round(duration*60)),"s",0):num(duration,"min",1)],
       ["Average power",num(avg,"kW")],["Peak power",num(row.peak_power_kw,"kW")],
@@ -4239,8 +4269,9 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!omitCost&&typeof row.cost!=="number"&&(typeof row.estimated_cost==="number"||typeof row.estimated_variable_cost==="number"))
       container.append(mcEl("p","muted small",mcTr("Power-derived estimate, not a bill")+" · "+
         (row.estimated_cost_basis||"effective")));
-    if(observed&&row.meter_observed_at)container.append(mcEl("p","muted small",
-      "Meter reading · "+mcTime(row.meter_observed_at,this._data.timezone)));
+    const meterTime=recovered?.meter_observed_at??(observed?row.meter_observed_at:null);
+    if(meterTime)container.append(mcEl("p","muted small",
+      "Meter reading · "+mcTime(meterTime,this._data.timezone)));
     if(observed&&!row.complete_observed_window)container.append(mcEl("p","plan-caution",
       "Incomplete start/end or source coverage · observed portion only"));
   }

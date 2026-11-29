@@ -351,9 +351,17 @@ def compile_plan(
             for stamp in intervals
         )
 
-    ranked = sorted(demands, key=lambda d: (
-        *priority_deadline(d), flexibility(d) if _constrained_first else 0,
-        d.charger_uid or "", d.asset_uid,
+    def constrained_order(demand):
+        # Keep explicit priority/deadline ahead of resource allocation.
+        # Economy can test scarce cheap capacity against a larger energy
+        # reservation first, without a second scheduling algorithm.
+        charger = chargers.get(demand.charger_uid)
+        power = minimum_planning_power(charger) if charger and mode == "Economy" else 0
+        return (*priority_deadline(demand), flexibility(demand), -power,
+                demand.charger_uid or "", demand.asset_uid)
+
+    ranked = sorted(demands, key=constrained_order if _constrained_first else lambda d: (
+        *priority_deadline(d), d.charger_uid or "", d.asset_uid,
     ))
     for demand in ranked:
         uid = demand.charger_uid
@@ -867,13 +875,18 @@ def compile_plan(
         coverage=coverage,
         strategy=strategy,
     )
-    # One bounded retry with the SAME planner only when a constrained
-    # equal-priority/deadline request could benefit. Keep a previously
-    # covered goal covered; never replace it with another shortfall.
-    if not _constrained_first and any(value == "INCOMPLETE" for value in coverage.values()):
-        alternate_order = sorted(ranked, key=lambda d: (
-            *priority_deadline(d), flexibility(d), d.charger_uid or "", d.asset_uid,
-        ))
+    # One bounded retry with the SAME planner. Compare cost only for
+    # ordinary complete Economy goals without explicit urgency overrides.
+    # Do not trade a resident's goal/priority for a cheaper proposal.
+    economy_compare = (mode == "Economy" and not _recovery_ids
+                       and len(ranked) > 1
+                       and all(value in ("COMPLETE", "NOT_REQUIRED") for value in coverage.values())
+                       and all(d.minimum_priority_kwh == 0 and d.low_soc_priority_kwh == 0
+                               and d.low_price_trigger_per_kwh is None
+                               and d.remaining_budget_amount is None for d in ranked))
+    if not _constrained_first and (economy_compare or
+            any(value == "INCOMPLETE" for value in coverage.values())):
+        alternate_order = sorted(ranked, key=constrained_order)
         if alternate_order != ranked:
             alternative = compile_plan(
                 controller, chargers, demands, now, mode=mode, tariffs=tariffs,
@@ -887,6 +900,25 @@ def compile_plan(
                                    if value == "COMPLETE"}
             if covered < alternative_covered:
                 assessment = alternative
+            elif (economy_compare and coverage == alternative.coverage
+                    and proposed.keys() == alternative.proposed_kwh.keys()
+                    and all(abs(value-alternative.proposed_kwh[uid]) < 1e-6
+                            for uid, value in proposed.items())):
+                # Compare like-for-like expected energy at the unique quotes
+                # for each selected quarter, never electrical setpoint kW.
+                totals, bases = [], set()
+                for candidate in (assessment, alternative):
+                    total = 0.0
+                    for row in candidate.plan.slots:
+                        quote = indexed((tariffs or {}).get(row.charger_uid, ())).get(row.start)
+                        if quote is None:
+                            break
+                        bases.add((quote.currency, quote.basis))
+                        total += row.expected_power_kw / 4 * quote.effective_price_per_kwh
+                    else:
+                        totals.append(total)
+                if len(totals) == 2 and len(bases) == 1 and totals[1] < totals[0]-1e-9:
+                    assessment = alternative
     # Reuse the same planner once for endangered energy deadlines. A higher
     # verified setpoint is a recovery request, not proof of battery draw.
     if not _recovery_ids and not _constrained_first and not indicative_only and mode in (

@@ -435,7 +435,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_expert_json_single_objects_and_optional_inputs(self):
         cfg = normalize_expert_json({
-            "Charger": {"Name": "Utility Plug",
+            "Charger": {"Name": "Test fixed plug",
                         "Charging-startstop-entity": "switch.utility"},
             "ChargingAsset": {"Name": "Second car", "Asset type": "Véhicule"},
         })
@@ -926,18 +926,18 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_four_external_chargers_and_four_assets_monitor_only_parity(self):
         # Realistic full-site *shape*, deliberately with generic native source
-        # IDs: site-owned Wessels mappings must not enter this public product.
+        # IDs: provider bindings are selected explicitly, never hardcoded.
         cfg = {
             "controller": {
                 "id": "home", "name": "Test Home", "mode": "Automatic",
                 "max_parallel": 1, "max_power_kw": 3.6,
                 "plan_label_mode": "both", "plan_color_by": "vehicle",
                 "show_indicative_forecast": True,
-                "solar_power_entity": "sensor.energy_solar_power",
-                "home_power_entity": "sensor.energy_home_power",
-                "grid_power_entity": "sensor.energy_grid_power",
-                "solar_surplus_entity": "sensor.energy_solar_surplus",
-                "current_price_entity": "sensor.energy_current_price",
+                "solar_power_entity": "sensor.fixture_solar_power",
+                "home_power_entity": "sensor.fixture_home_power",
+                "grid_power_entity": "sensor.fixture_grid_power",
+                "solar_surplus_entity": "sensor.fixture_solar_surplus",
+                "current_price_entity": "sensor.fixture_current_price",
                 "solar_source_kind": "direct_surplus",
                 "grid_power_direction": "import_positive",
             },
@@ -967,9 +967,9 @@ class ConfigurationTests(unittest.TestCase):
                     ("charger_outside", "Outside charger"),
                 ))
             ] + [{
-                "id": "utility_plug", "name": "Utility Plug", "kind": "on_off",
+                "id": "fixture_fixed_plug", "name": "Test fixed plug", "kind": "on_off",
                 "rated_power_kw": 2,
-                "control_entity": "switch.utility_plug",
+                "control_entity": "switch.fixture_fixed_plug",
                 "connected_entity": "sensor.utility_connection",
                 "power_entity": "sensor.utility_power",
                 "energy_entity": "sensor.utility_energy",
@@ -1038,7 +1038,7 @@ class ConfigurationTests(unittest.TestCase):
     def test_conflicting_power_sources_fail_closed(self):
         cfg = default_configuration()
         cfg["controller"]["site_power_entity"] = "sensor.site_power"
-        cfg["controller"]["binding_entity"] = "sensor.energy_envelope"
+        cfg["controller"]["binding_entity"] = "sensor.fixture_envelope"
         with self.assertRaisesRegex(ValueError, "one authoritative"):
             validate_configuration(cfg)
 
@@ -1417,13 +1417,13 @@ class YamlEditorConfigurationTests(unittest.TestCase):
         updated = prepare_expert_yaml_revision(old, {
             "controller": {"name": "Updated"},
             "assets": [{"id": "guest", "requested_kwh": 2.0}],
-            "chargers": [{"id": "white", "name": "Garage White"}],
+            "chargers": [{"id": "white", "name": "Test AC charger"}],
         }, "merge")
         self.assertEqual(updated["controller"]["name"], "Updated")
         self.assertEqual(len(updated["chargers"]), 2)
         self.assertEqual(len(updated["assets"]), 2)
         self.assertEqual(updated["chargers"][0]["asset"], "family")
-        self.assertEqual(updated["chargers"][0]["name"], "Garage White")
+        self.assertEqual(updated["chargers"][0]["name"], "Test AC charger")
         self.assertEqual(updated["assets"][1]["requested_kwh"], 2)
         self.assertEqual(old["chargers"][0]["name"], "White")
         with self.assertRaisesRegex(ValueError, "duplicate"):

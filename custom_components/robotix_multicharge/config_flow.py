@@ -600,7 +600,7 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             f"{len(cfg['chargers'])} charging points, {len(cfg['assets'])} assets. "
             f"{limit}. New chargers default Active; choose Inactive for monitoring. Use "
             "relevant native "
-            "sensor and safe-idle readback. No RHI modules are required."
+            "sensor and safe-idle readback."
         )}
 
     async def async_step_import(self, user_input):

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -41,6 +43,38 @@ class PackageTest(unittest.TestCase):
                 (ROOT / path).read_text(encoding="utf8"),
                 f"{path} must point to the single canonical UC authority",
             )
+
+    def test_standalone_product_boundary(self):
+        """Guard native runtime independence and public repository references."""
+        manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf8"))
+        self.assertEqual(manifest["dependencies"], [])
+        self.assertEqual(manifest["requirements"], [])
+        self.assertLessEqual(set(manifest["after_dependencies"]),
+                             {"energy", "frontend", "http", "recorder"})
+        for path in COMPONENT.rglob("*.py"):
+            syntax = ast.parse(path.read_text(encoding="utf8"))
+            for node in ast.walk(syntax):
+                modules = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                           else [node.module or ""] if isinstance(node, ast.ImportFrom)
+                           and node.level == 0 else [])
+                for module in modules:
+                    root = module.split(".", 1)[0]
+                    # The only non-stdlib libraries are supplied by Home Assistant.
+                    native = {"homeassistant", "aiohttp", "voluptuous", "yaml"}
+                    own = (module == "custom_components.robotix_multicharge"
+                           or module.startswith("custom_components.robotix_multicharge."))
+                    self.assertTrue(
+                        own or root in sys.stdlib_module_names or root in native,
+                        f"{path.name}:{node.lineno}: unsupported runtime import {module}",
+                    )
+        # This product's own repository and explicitly reviewed public upstream
+        # projects are the only repository references in its public documents.
+        public_repositories = {"npinguin/robotix-multicharge",
+                               "jonasbkarlsson/ev_smart_charging"}
+        for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
+            source = path.read_text(encoding="utf8")
+            for repo in re.findall(r"https://github[.]com/([\w.-]+/[\w.-]+)", source):
+                self.assertIn(repo, public_repositories, path.name)
 
     def test_manifest_key_order_for_hassfest(self):
         text = (COMPONENT / "manifest.json").read_text(encoding="utf8")

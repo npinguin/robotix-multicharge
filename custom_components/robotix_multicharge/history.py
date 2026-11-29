@@ -190,13 +190,9 @@ def receipt_overlaps(receipt, start, end):
         return False
 
 
-def _session_asset_at_time(receipts, charger_id, start, end):
-    """Only an independently closed, whole-quarter session proves attribution.
-
-    Current charger.asset is explicitly NOT consulted; no retroactive relabeling
-    after swapping a vehicle or deleting its persistent profile.
-    """
-    matched = []
+def _confirmed_session_intervals(receipts, charger_id, start, end):
+    """Original closed receipt claims overlapping the requested interval."""
+    intervals = []
     for receipt in receipts:
         if (receipt.get("charger_id") != charger_id
                 or receipt.get("physical_stop_confirmed") is not True):
@@ -204,31 +200,75 @@ def _session_asset_at_time(receipts, charger_id, start, end):
         try:
             since = datetime.fromisoformat(receipt["started_at"])
             until = datetime.fromisoformat(receipt["ended_at"])
-        except (KeyError, ValueError, TypeError):
+            if (since.utcoffset() is None or until.utcoffset() is None
+                    or not since < until or since >= end or until <= start):
+                continue
+        except (KeyError, ValueError, TypeError, OverflowError):
             continue
-        if (since.tzinfo is None or until.tzinfo is None
-                or since.utcoffset() is None or until.utcoffset() is None):
-            continue
-        if since <= start and until >= end:
-            matched.append(receipt.get("asset_id"))
-    return matched[0] if len(matched) == 1 else None
+        intervals.append((since, until, receipt.get("asset_id")))
+    return intervals
 
 
-def _estimated_session_variable_cost(states, receipt, price_slots, now):
-    """Indicative variable cost from real Recorder power samples, never a bill.
+def _exclusive_session_asset(intervals, start, end):
+    """A partially overlapping competing receipt is also ambiguous."""
+    matches = [(a, b, asset) for a, b, asset in intervals
+               if a < end and b > start]
+    if len(matches) == 1 and matches[0][0] <= start and end <= matches[0][1]:
+        return matches[0][2]
+    return None
 
-    Integrate observed native power across *each* covered tariff boundary.
-    This does not spread the final session kWh uniformly over unknown time
-    periods, nor replace the independent metered-energy session receipt.
-    Any source gap stays unknown. No optional Robotix or Finance integration.
+
+def _session_asset_at_time(receipts, charger_id, start, end):
+    """Whole-interval attribution, never the current charger assignment."""
+    return _exclusive_session_asset(
+        _confirmed_session_intervals(receipts, charger_id, start, end), start, end,
+    )
+
+
+def _measured_asset_portions(intervals, spans, edges, start, end):
+    """Partition complete power evidence at original session boundaries."""
+    if not intervals:
+        return []
+    previous_end = start
+    for a, b, _ in sorted(intervals, key=lambda row: row[0]):
+        if max(start, a) < previous_end:
+            return []  # conflicting original receipt claims
+        previous_end = min(end, b)
+    cuts = sorted({start, end} | {t for a, b, _ in intervals for t in (a, b)
+                                  if start < t < end})
+    portions = []
+    for a, b in zip(cuts, cuts[1:]):
+        energy, observed = _interval_power_evidence(spans, edges, a, b)
+        seconds = (b-a).total_seconds()
+        if abs(observed-seconds) >= 0.001:
+            return []
+        asset = _exclusive_session_asset(intervals, a, b)
+        portions.append({
+            "start": a.isoformat(), "end": b.isoformat(),
+            "asset_id": asset,
+            "asset_provenance": ("confirmed_closed_session" if asset is not None
+                                 else "unattributed_charger_actual"),
+            # Preserve the measured integral before owner selection; rounding
+            # a tiny positive unattributed contribution to zero is not proof.
+            "actual_energy_kwh": energy,
+            "actual_power_kw": round(energy*3600/seconds, 6),
+            "quality": "measured_power_integral",
+        })
+    return portions
+
+
+def _estimated_session_variable_cost(receipt, metric, price_slots, now):
+    """Expose the stricter legacy effective-tariff view of qualified metrics.
+
+    The shared session projection owns physical integration, source/receipt
+    exclusivity and exact price coverage. This compatibility view never
+    performs another energy or cost calculation.
     """
     if (receipt.get("physical_stop_confirmed") is not True
             or receipt.get("energy_quality") != "measured"):
         return None
     metered = receipt.get("actual_energy_kwh")
-    if (isinstance(metered, bool)
-            or not isinstance(metered, (int, float))
-            or not isfinite(metered) or metered < 0):
+    if (type(metered) not in (int, float) or not isfinite(metered) or metered < 0):
         return None
     try:
         start = datetime.fromisoformat(receipt["started_at"])
@@ -236,34 +276,20 @@ def _estimated_session_variable_cost(states, receipt, price_slots, now):
         if (start.utcoffset() is None or end.utcoffset() is None
                 or now.utcoffset() is None):
             return None
-        start, end, at = (
-            value.astimezone(timezone.utc) for value in (start, end, now)
-        )
     except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
         return None
-    if not start < end <= at or end - start > timedelta(hours=48):
-        return None
-    # Reuse the same complete native-power and interval valuation paths as
-    # all other session/plan cost projections. Keep the stricter independent
-    # receipt and effective-only requirements of this existing public field.
-    if any(getattr(row, "basis", None) != "effective" for row in price_slots):
-        return None
-    segments = _covered_power_segments(states, start, end)
-    if not segments:
-        return None
-    value = _run_valuation(segments, price_slots)
-    if value is None:
-        return None
-    measured_kwh = sum(power*(right-left).total_seconds()/3600
-                       for left, right, power in segments)
-    if not isfinite(measured_kwh):
+    if (not start < end <= now or end-start > timedelta(hours=48)
+            or metric.get("peak_power_kw") is None
+            or metric.get("estimated_cost_basis") != "effective"
+            or metric.get("estimated_cost") is None
+            or any(q.basis != "effective" for q in price_slots
+                   if q.start < end and q.end > start)):
         return None
     return {
-        "estimated_variable_cost": value["estimated_cost"],
-        "estimated_variable_cost_currency": value["estimated_cost_currency"],
-        "estimated_variable_cost_energy_kwh": round(measured_kwh, 6),
-        "estimated_variable_cost_quality":
-            "observed_power_integral_effective_tariff",
+        "estimated_variable_cost": metric["estimated_cost"],
+        "estimated_variable_cost_currency": metric["estimated_cost_currency"],
+        "estimated_variable_cost_energy_kwh": metric["observed_energy_kwh"],
+        "estimated_variable_cost_quality": "observed_power_integral_effective_tariff",
         "estimated_variable_cost_basis": "indicative_variable_energy_only",
     }
 
@@ -496,6 +522,34 @@ def _meter_delta(states, power_states, start, end, now, ongoing):
             "meter_observed_at": b.isoformat()}
 
 
+def _bound_session_meter(historical, bindings, energy_bindings, uid, start, end,
+                         now, ongoing, power_claims, meter_claims):
+    """One native meter recovery for owned receipts and external observations."""
+    meter_epochs = energy_bindings.get(uid, ())
+    power_epochs = bindings.get(uid, ())
+    meter = _binding_for_interval(meter_epochs, start, end)
+    if not meter:
+        return None
+    power = _binding_for_interval(power_epochs, start, end)
+    evidence = _meter_delta(historical.get(meter, ()), historical.get(power, ()),
+                            start, end, now, ongoing)
+    if evidence is None:
+        return None
+    a = datetime.fromisoformat(evidence["meter_baseline_at"])
+    b = max(end, datetime.fromisoformat(evidence["meter_observed_at"]))
+    if (_binding_for_interval(meter_epochs, a, b) != meter
+            or any(other != uid and left < b and right > a
+                   for other, left, right in meter_claims.get(meter, ()))):
+        return None
+    # Power is necessary only when an idle boundary bridges a meter sample.
+    if a < start or b > end:
+        if (not power or _binding_for_interval(power_epochs, a, b) != power
+                or any(other != uid and left < b and right > a
+                       for other, left, right in power_claims.get(power, ()))):
+            return None
+    return evidence
+
+
 def _unowned_run_parts(run, owned):
     """Retain external portions without counting any owned receipt twice."""
     original = run["segments"]
@@ -537,6 +591,9 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
     last = min(last, now)
     price_spans = _price_spans(price_slots, first, last)
     partition = (price_spans, [row[0] for row in price_spans])
+    energy_bindings = energy_bindings or {}
+    power_claims = _source_claims(bindings, first-MAX_OBSERVATION_AGE, now)
+    meter_claims = _source_claims(energy_bindings, first-MAX_OBSERVATION_AGE, now)
     for uid in selected:
         owned = []
         for receipt in [*receipts, *active_sessions.values()]:
@@ -566,19 +623,10 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
                 kwh = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
                 complete = run["start_known"] and (run["end_known"] or run["ongoing"])
                 estimate = _run_valuation(segments, price_slots, partition=partition)
-                meter = None
-                if complete and energy_bindings:
-                    meter_source = _binding_for_interval(energy_bindings.get(uid, ()), a, b)
-                    if meter_source:
-                        meter = _meter_delta(historical.get(meter_source, ()),
-                                             historical.get(entity, ()), a, b, now, run["ongoing"])
-                        if meter:
-                            baseline = datetime.fromisoformat(meter["meter_baseline_at"])
-                            observed = datetime.fromisoformat(meter["meter_observed_at"])
-                            if (_binding_for_interval(energy_bindings.get(uid, ()), baseline, observed)
-                                    != meter_source or
-                                    _binding_for_interval(epochs, baseline, max(b, observed)) != entity):
-                                meter = None
+                meter = (_bound_session_meter(
+                    historical, bindings, energy_bindings, uid, a, b,
+                    now, run["ongoing"], power_claims, meter_claims,
+                ) if complete and energy_bindings else None)
                 rows.append({
                     "charger_id": uid, "asset_id": None,
                     "started_at": a.isoformat(), "ended_at": b.isoformat(),
@@ -670,7 +718,20 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
     result = {}
     price_spans = _price_spans(quotes, first, last)
     partition = (price_spans, [row[0] for row in price_spans])
-    for receipt in [*receipts, *active_sessions.values()]:
+    energy_bindings = energy_bindings or {}
+    power_claims = _source_claims(bindings, first-MAX_OBSERVATION_AGE, now)
+    meter_claims = _source_claims(energy_bindings, first-MAX_OBSERVATION_AGE, now)
+    all_receipts = [*receipts, *active_sessions.values()]
+    intervals_by_charger = {}
+    for receipt in all_receipts:
+        try:
+            a = datetime.fromisoformat(receipt["started_at"])
+            b = datetime.fromisoformat(receipt["ended_at"]) if receipt.get("ended_at") else now
+            if a.utcoffset() is not None and b.utcoffset() is not None and a < b:
+                intervals_by_charger.setdefault(receipt["charger_id"], []).append((a, b, receipt))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    for receipt in all_receipts:
         uid = receipt.get("charger_id")
         if uid not in selected or (asset_id is not None and receipt.get("asset_id") != asset_id):
             continue
@@ -690,14 +751,36 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
             metrics["average_power_kw"] = round(energy*60/duration, 6)
         if a >= first and b <= last:
             source = _binding_for_interval(bindings.get(uid, ()), a, b)
-            segments = _covered_power_segments(historical.get(source, ()), a, b) if source else None
+            peers = intervals_by_charger.get(uid, ())
+            overlapping = any(other is not receipt and left < b and right > a
+                              for left, right, other in peers)
+            if overlapping:
+                result[(uid, receipt["started_at"], receipt.get("ended_at"))] = metrics
+                continue
+            if (energy is None and receipt.get("ended_at")
+                    and receipt.get("physical_stop_confirmed") is True):
+                recovered = _bound_session_meter(
+                    historical, bindings, energy_bindings, uid, a, b,
+                    now, False, power_claims, meter_claims,
+                )
+                if recovered:
+                    baseline = datetime.fromisoformat(recovered["meter_baseline_at"])
+                    observed = datetime.fromisoformat(recovered["meter_observed_at"])
+                    if not any(other is not receipt and left < observed and right > baseline
+                               for left, right, other in peers):
+                        metrics["recovered_meter"] = recovered
+                        metrics["average_power_kw"] = round(recovered["meter_energy_kwh"]*60/duration, 6)
+            source_shared = any(other != uid and left < b and right > a
+                                for other, left, right in power_claims.get(source, ()))
+            segments = (_covered_power_segments(historical.get(source, ()), a, b)
+                        if source and not source_shared else None)
             if segments:
                 metrics["peak_power_kw"] = round(max(power for _, _, power in segments), 6)
                 measured = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
                 # The cost estimator's denominator is the same observed power
                 # integral, not an independent meter delta with different coverage.
                 metrics["observed_energy_kwh"] = round(measured, 6)
-                if energy is None:
+                if energy is None and "recovered_meter" not in metrics:
                     metrics["average_power_kw"] = round(measured*60/duration, 6)
                 metrics.update(_run_valuation(segments, quotes, partition=partition) or {})
             elif energy_bindings and uid in energy_bindings:
@@ -716,7 +799,7 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                     complete = False
                 if complete:
                     metrics["observed_energy_kwh"] = round(measured, 6)
-                    if energy is None:
+                    if energy is None and "recovered_meter" not in metrics:
                         metrics["average_power_kw"] = round(measured*60/duration, 6)
                     metrics["energy_evidence"] = "reconciled_native_meter"
                 pairs = bucket["valuations"]
@@ -1013,10 +1096,7 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
                           for p in prices if p is not None}
             price = (prices[0] if prices and all(p is not None for p in prices)
                      and len(signatures) == 1 else None)
-            overlapping = [(left, right, asset) for left, right, asset in attribution
-                           if left < b and right > a]
-            asset = (overlapping[0][2] if len(overlapping) == 1
-                     and overlapping[0][0] <= a and overlapping[0][1] >= b else None)
+            asset = _exclusive_session_asset(attribution, a, b)
             blocks.append((a, b, delta, price, asset))
     # A repeated source epoch can reference the same samples. Retain each
     # physical increment once; overlapping source claims were rejected above.
@@ -1094,12 +1174,42 @@ def reconciled_quarter_history(historical, bindings, energy_bindings, selected,
                     row.update(actual_energy_kwh=round(energy, 6),
                                actual_power_kw=round(energy*4, 6),
                                quality="measured_energy_delta")
-            attributed = (_session_asset_at_time(receipts_by_charger.get(uid, ()), uid, since, until)
-                          if (source or meter) and not overlaps and not remap else None)
+            attributed, portions = None, []
+            if (source or meter) and not overlaps and not remap:
+                intervals = _confirmed_session_intervals(
+                    receipts_by_charger.get(uid, ()), uid, since, until,
+                )
+                attributed = _exclusive_session_asset(intervals, since, until)
+                if (attributed is None and intervals and source
+                        and row["quality"] == "measured_power_integral"):
+                    if source not in power_cache:
+                        spans = _power_spans(historical.get(source, ()), first, last)
+                        power_cache[source] = (spans, [r[0] for r in spans])
+                    spans, edges = power_cache[source]
+                    portions = _measured_asset_portions(
+                        intervals, spans, edges, since, until,
+                    )
+                    owners = {part["asset_id"] for part in portions
+                              if part["actual_energy_kwh"] > 0}
+                    if len(owners) == 1 and None not in owners:
+                        attributed = next(iter(owners))
+                        portions = []
+                    elif not (owners - {None}):
+                        portions = []
             row.update(charger_id=uid, asset_id=attributed,
                        asset_provenance=("confirmed_closed_session" if attributed is not None
                                          else "unattributed_charger_actual"))
-            if asset_id is None or asset_id == attributed:
+            if portions:
+                if asset_id is not None:
+                    portions = [part for part in portions if part["asset_id"] == asset_id]
+                    if not portions:
+                        continue
+                    energy = round(sum(part["actual_energy_kwh"] for part in portions), 6)
+                    row.update(asset_id=asset_id, asset_provenance="confirmed_closed_session",
+                               actual_energy_kwh=energy, actual_power_kw=round(energy*4, 6))
+                row["asset_portions"] = portions
+                result.append(row)
+            elif asset_id is None or asset_id == attributed:
                 result.append(row)
     return result
 
@@ -1124,7 +1234,7 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
     sessions = {}
     for row in (*receipts, *(dict(row, charger_id=uid)
                               for uid, row in (active_sessions or {}).items())):
-        if not row.get("asset_id") or (row.get("ended_at") is not None
+        if (row.get("ended_at") is not None
                 and row.get("physical_stop_confirmed") is not True):
             continue
         try:
@@ -1134,7 +1244,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                 continue
             a, b = a.astimezone(timezone.utc), b.astimezone(timezone.utc)
             if a < b and a < last and b > first:
-                sessions.setdefault(row["charger_id"], []).append((a, b, row["asset_id"]))
+                # Anonymous confirmed sessions compete with assigned ones.
+                sessions.setdefault(row["charger_id"], []).append((a, b, row.get("asset_id")))
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
 
@@ -1252,9 +1363,7 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                     if power == 0 and session_partition is None:
                         continue  # proven idle does not require a tariff
                     energy = power*(y-x).total_seconds()/3600
-                    matching = [asset for since, until, asset in attribution
-                                if since <= x and until >= y]
-                    asset = matching[0] if len(matching) == 1 else None
+                    asset = _exclusive_session_asset(attribution, x, y)
                     price_index = bisect_right(price_edges, x)-1
                     price = price_spans[price_index][2] if price_index >= 0 else None
                     record_energy(bucket, energy, price, asset, uid, x, y)
@@ -1550,7 +1659,11 @@ async def read_actual_history(hass, configuration, start, end, *,
             # Pure Recorder projections can be CPU-heavy with frequent power
             # samples; never occupy the HA event loop or its physical guards.
             valued = {}
-            if historical is not None and quotes:
+            metrics = _receipt_view_metrics(
+                historical, bindings, selected, history_first, history_end, now,
+                session_receipts, active_sessions, quotes, asset_id, energy_bindings,
+            )
+            if include_valuations and historical is not None and quotes:
                 for receipt in session_receipts:
                     charger = receipt.get("charger_id")
                     if (charger not in selected
@@ -1565,27 +1678,17 @@ async def read_actual_history(hass, configuration, start, end, *,
                             continue
                     except (KeyError, ValueError, TypeError, OverflowError):
                         continue
-                    source = _binding_for_interval(bindings.get(charger, ()), started, ended)
-                    if not source:
-                        continue
-                    evidence = _estimated_session_variable_cost(
-                        historical.get(source, []), receipt, tuple(
-                            row for row in quotes if row.start < ended and row.end > started
-                        ), now,
-                    )
+                    key = (charger, receipt["started_at"], receipt["ended_at"])
+                    metric = metrics.get(key, {})
+                    evidence = _estimated_session_variable_cost(receipt, metric, quotes, now)
                     if evidence is not None:
-                        valued[(charger, receipt["started_at"],
-                                receipt["ended_at"])] = evidence
+                        valued[key] = evidence
             if not include_observed_sessions:
                 return (rows, quality, valued)
             observed = (_observed_session_rows(
                 historical, bindings, selected, history_first, history_end, now,
                 session_receipts, active_sessions, quotes, energy_bindings,
             ) if asset_id is None else [])
-            metrics = _receipt_view_metrics(
-                historical, bindings, selected, history_first, history_end, now,
-                session_receipts, active_sessions, quotes, asset_id, energy_bindings,
-            )
             result = (rows, quality, valued, observed, metrics)
             if include_session_partition:
                 result += (session_day_partition(historical, bindings, configuration, first, history_end, quotes,

@@ -61,6 +61,40 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(ambiguous["session_reconciliation"]["charger"]["drive"]["energy_kwh"], 1.0)
         self.assertAlmostEqual(ambiguous["session_reconciliation"]["charger"]["drive"]["covered_cost"], -0.2)
 
+    def test_anonymous_confirmed_receipt_blocks_conflicting_vehicle_finance(self):
+        first = NOW-timedelta(minutes=15)
+        cfg = {"chargers": [{"id": "drive"}], "assets": [{"id": "car"}]}
+        bindings = {"drive": [{"start": None, "entity": "sensor.drive"}]}
+        states = {"sensor.drive": [recorded(first, 4000)]}
+        assigned = {"charger_id": "drive", "asset_id": "car",
+                    "started_at": first.isoformat(), "ended_at": NOW.isoformat(),
+                    "physical_stop_confirmed": True, "actual_energy_kwh": 1,
+                    "energy_quality": "measured"}
+        anonymous = {**assigned, "asset_id": None}
+        quotes = [self._price(first, NOW, 0.3)]
+        receipts = [assigned, anonymous]
+        result = mod.daily_costs(states, bindings, cfg, first, NOW, quotes, receipts)
+        self.assertAlmostEqual(result["controller"]["site"]["observed_energy_kwh"], 1)
+        self.assertAlmostEqual(result["controller"]["site"]["unattributed_energy_kwh"], 1)
+        self.assertEqual(result["asset"]["car"]["observed_energy_kwh"], 0)
+        rows = mod.reconciled_quarter_history(states, bindings, {}, ["drive"],
+                                              receipts, None, first, NOW, NOW)
+        self.assertIsNone(rows[0]["asset_id"])
+        self.assertEqual(rows[0]["actual_energy_kwh"], 1)
+        metrics = mod._receipt_view_metrics(states, bindings, ["drive"], first, NOW, NOW,
+                                            receipts, {}, quotes, None)
+        self.assertTrue(all("estimated_cost" not in row for row in metrics.values()))
+        # The same physical source assigned to two logical chargers cannot
+        # establish a separate session valuation for either charger.
+        shared = {**bindings, "other": bindings["drive"]}
+        metrics = mod._receipt_view_metrics(states, shared, ["drive"], first, NOW, NOW,
+                                            [assigned], {}, quotes, None)
+        self.assertNotIn("estimated_cost", next(iter(metrics.values())))
+        # An exclusive receipt remains eligible for reference valuation.
+        metrics = mod._receipt_view_metrics(states, bindings, ["drive"], first, NOW, NOW,
+                                            [assigned], {}, quotes, None)
+        self.assertAlmostEqual(next(iter(metrics.values()))["estimated_cost"], 0.3)
+
     def test_session_drilldown_reuses_qualified_priced_denominator(self):
         receipt = {"charger_id": "retired_drive", "asset_id": "retired_car",
                    "started_at": (NOW-timedelta(hours=1)).isoformat(),
@@ -503,6 +537,63 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         cost = mod.session_costs([receipt], {}, [], {}, metrics)["asset"]["car"]["last"]
         self.assertIsNone(cost["cost"])
 
+    def test_missing_receipt_energy_recovers_meter_without_rewriting_cost_denominator(self):
+        first = NOW-timedelta(minutes=30)
+        mid = first+timedelta(minutes=15)
+        power = {"a": [{"start": None, "entity": "sensor.power"}]}
+        meter = {"a": [{"start": None, "entity": "sensor.meter"}]}
+        states = {"sensor.power": [recorded(first, 2000), recorded(mid, 2000)],
+                  "sensor.meter": [recorded(first, 10, "kWh"),
+                                   recorded(NOW, 11.1, "kWh")]}
+        receipt = {"charger_id": "a", "asset_id": "car",
+                   "started_at": first.isoformat(), "ended_at": NOW.isoformat(),
+                   "physical_stop_confirmed": True, "actual_energy_kwh": None}
+        quotes = [self._price(first, mid, 0.2), self._price(mid, NOW, 0.4)]
+        metrics = mod._receipt_view_metrics(states, power, ["a"], first, NOW, NOW,
+                                            [receipt], {}, quotes, None, meter)
+        row = next(iter(metrics.values()))
+        self.assertAlmostEqual(row["recovered_meter"]["meter_energy_kwh"], 1.1)
+        self.assertAlmostEqual(row["average_power_kw"], 2.2)
+        self.assertEqual(row["observed_energy_kwh"], 1.0)
+        self.assertAlmostEqual(row["estimated_cost"], 0.3)
+        self.assertIsNone(receipt["actual_energy_kwh"])
+        self.assertNotIn("actual_energy_kwh", row)
+        self.assertNotIn("cost", row)
+        cost = mod.session_costs([receipt], {}, [], {}, metrics)["asset"]["car"]["last"]
+        self.assertAlmostEqual(cost["energy_kwh"], 1.0)
+        self.assertAlmostEqual(cost["average_price_per_kwh"], 0.3)
+
+    def test_meter_recovery_requires_original_exclusive_idle_bounded_evidence(self):
+        first = NOW-timedelta(minutes=30)
+        begin = first+timedelta(minutes=2)
+        end = NOW-timedelta(minutes=2)
+        power = {"a": [{"start": None, "entity": "sensor.power"}]}
+        meter = {"a": [{"start": None, "entity": "sensor.meter"}]}
+        power_samples = [recorded(first, 0), recorded(begin, 2000), recorded(end, 0)]
+        meter_samples = [recorded(first, 10, "kWh"), recorded(NOW, 10.9, "kWh")]
+        receipt = {"charger_id": "a", "asset_id": "car",
+                   "started_at": begin.isoformat(), "ended_at": end.isoformat(),
+                   "physical_stop_confirmed": True, "actual_energy_kwh": None}
+        states = {"sensor.power": power_samples, "sensor.meter": meter_samples}
+
+        def recover(samples, bindings=power, meters=meter, receipts=None):
+            rows = mod._receipt_view_metrics(samples, bindings, ["a"], first, NOW, NOW,
+                                             receipts if receipts is not None else [receipt],
+                                             {}, [], None, meters)
+            return rows[("a", begin.isoformat(), end.isoformat())].get("recovered_meter")
+
+        self.assertAlmostEqual(recover(states)["meter_energy_kwh"], 0.9)
+        self.assertIsNone(recover({**states, "sensor.power": power_samples[1:]}))
+        self.assertIsNone(recover({**states, "sensor.meter": [
+            meter_samples[0], recorded(begin+timedelta(minutes=5), 1, "kWh"), meter_samples[1]]}))
+        self.assertIsNone(recover(states, meters={**meter, "b": meter["a"]}))
+        self.assertIsNone(recover(states, bindings={**power, "b": power["a"]}))
+        self.assertIsNone(recover(states, meters={"a": [
+            *meter["a"], {"start": end.isoformat(), "entity": "sensor.other"}]}))
+        self.assertIsNone(recover(states, receipts=[receipt, {**receipt,
+            "started_at": (begin+timedelta(minutes=1)).isoformat()}]))
+        self.assertIsNone(recover(states, receipts=[{**receipt, "physical_stop_confirmed": False}]))
+
     def test_civil_costs_do_not_combine_currencies_or_missing_tariff(self):
         start = NOW-timedelta(minutes=30)
         mid = start+timedelta(minutes=15)
@@ -552,6 +643,82 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         ]
         self.assertIsNone(mod._session_asset_at_time(
             evidence, "drive", when, when+timedelta(minutes=15)))
+
+    def test_quarter_attribution_recovers_only_exclusively_measured_vehicle_energy(self):
+        first = NOW-timedelta(minutes=15)
+        def at(minute):
+            return first+timedelta(minutes=minute)
+        bindings = {"drive": [{"start": None, "entity": "sensor.power"}]}
+        def receipt(asset, a, b):
+            return {"charger_id": "drive", "asset_id": asset,
+                    "started_at": at(a).isoformat(), "ended_at": at(b).isoformat(),
+                    "physical_stop_confirmed": True}
+        states = {"sensor.power": [recorded(at(0), 0), recorded(at(2), 2000),
+                                    recorded(at(7), 0), recorded(at(9), 2000),
+                                    recorded(at(13), 0)]}
+        def query(receipts, asset=None, samples=None):
+            return mod.reconciled_quarter_history(
+                states if samples is None else samples, bindings, {}, ["drive"],
+                receipts, asset, first, NOW, NOW,
+            )
+        same = [receipt("old_car", 2, 7), receipt("old_car", 9, 13)]
+        row = query(same)[0]
+        self.assertEqual(row["asset_id"], "old_car")
+        self.assertAlmostEqual(row["actual_energy_kwh"], 0.3)
+        self.assertEqual(query(same, "old_car"), [row])
+        self.assertEqual(query(same, "new_car"), [])
+        # Preserve one physical quarter plus disjoint, exactly integrated
+        # contributions. Vehicle-specific queries must not include other energy.
+        for claims, second_owner in (
+            ([same[0], receipt("new_car", 9, 13)], "new_car"),
+            ([same[0]], None),
+        ):
+            row = query(claims)[0]
+            self.assertIsNone(row["asset_id"])
+            self.assertAlmostEqual(row["actual_energy_kwh"], 0.3)
+            parts = row["asset_portions"]
+            self.assertAlmostEqual(sum(p["actual_energy_kwh"] for p in parts), 0.3, places=5)
+            self.assertAlmostEqual(sum(p["actual_energy_kwh"] for p in parts
+                                       if p["asset_id"] == "old_car"), 1/6, places=5)
+            self.assertAlmostEqual(sum(p["actual_energy_kwh"] for p in parts
+                                       if p["asset_id"] == second_owner), 2/15, places=5)
+            scoped = query(claims, "old_car")[0]
+            self.assertEqual(scoped["asset_id"], "old_car")
+            self.assertAlmostEqual(scoped["actual_energy_kwh"], 1/6, places=5)
+            self.assertTrue(all(p["asset_id"] == "old_car" for p in scoped["asset_portions"]))
+            self.assertEqual(scoped["asset_portions"][0]["start"], at(2).isoformat())
+            self.assertEqual(scoped["asset_portions"][0]["end"], at(7).isoformat())
+            self.assertEqual(scoped["asset_portions"][0]["actual_power_kw"], 2)
+        # Overlapping competing claims remain entirely unattributed.
+        for claims in (
+            [receipt("old_car", 0, 15), receipt("new_car", 4, 6)],
+            [receipt("old_car", 0, 15), receipt("old_car", 4, 6)],
+        ):
+            with self.subTest(claims=claims):
+                result = query(claims)[0]
+                self.assertIsNone(result["asset_id"])
+                self.assertAlmostEqual(result["actual_energy_kwh"], 0.3)
+                self.assertEqual(query(claims, "old_car"), [])
+        # A missing start sample cannot prove a zero-power remainder.
+        missing = {"sensor.power": states["sensor.power"][1:]}
+        result = query(same, samples=missing)[0]
+        self.assertIsNone(result["asset_id"])
+        self.assertIsNone(result["actual_energy_kwh"])
+
+    def test_partial_receipt_does_not_claim_indivisible_native_meter_delta(self):
+        first = NOW-timedelta(minutes=15)
+        binding = {"drive": [{"start": None, "entity": "sensor.meter"}]}
+        states = {"sensor.meter": [recorded(first, 5, "kWh"),
+                                    recorded(NOW, 5.5, "kWh")]}
+        receipt = {"charger_id": "drive", "asset_id": "car",
+                   "started_at": (first+timedelta(minutes=1)).isoformat(),
+                   "ended_at": NOW.isoformat(), "physical_stop_confirmed": True}
+        row = mod.reconciled_quarter_history(
+            states, {}, binding, ["drive"], [receipt], None, first, NOW, NOW,
+        )[0]
+        self.assertEqual(row["quality"], "measured_energy_delta")
+        self.assertEqual(row["actual_energy_kwh"], 0.5)
+        self.assertIsNone(row["asset_id"])
 
     def test_power_binding_epochs_survive_rebind_and_deletion(self):
         cfg = {"chargers": [{"id": "drive", "power_entity": "sensor.old"}]}
@@ -715,13 +882,28 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
             currency=currency, basis=basis,
         )
 
+    def _variable_cost(self, samples, receipt, prices, now):
+        # Exercise the production projection and its compatibility view,
+        # rather than a second independent raw-power valuation implementation.
+        first = datetime.fromisoformat(receipt["started_at"])
+        end = datetime.fromisoformat(receipt["ended_at"])
+        uid = receipt["charger_id"]
+        metrics = mod._receipt_view_metrics(
+            {"sensor.power": samples}, {uid: [{"start": None, "entity": "sensor.power"}]},
+            [uid], first, end, now, [receipt], {}, prices, None,
+        )
+        return mod._estimated_session_variable_cost(
+            receipt, metrics.get((uid, receipt["started_at"], receipt["ended_at"]), {}),
+            prices, now,
+        )
+
     def test_two_effective_tariff_intervals_use_actual_metered_power_timeline(self):
         start = NOW - timedelta(minutes=30)
         middle = start + timedelta(minutes=15)
         prices = [self._price(start, middle, 0.20),
                   self._price(middle, NOW, 0.32)]
         samples = [recorded(start, 2000), recorded(middle, 4000)]
-        outcome = mod._estimated_session_variable_cost(
+        outcome = self._variable_cost(
             samples, self._receipt(start, NOW), prices, NOW
         )
         self.assertIsNotNone(outcome)
@@ -738,7 +920,7 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
     def test_partial_boundary_uses_actual_power_not_prorated_meter_total(self):
         start = NOW - timedelta(minutes=30)
         middle = start + timedelta(minutes=7, seconds=30)
-        outcome = mod._estimated_session_variable_cost(
+        outcome = self._variable_cost(
             [recorded(start, 2000)],
             self._receipt(start, NOW),
             [self._price(start, middle, 0.2),
@@ -790,13 +972,13 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         )
         for readings, session, rates, label in cases:
             with self.subTest(label=label):
-                self.assertIsNone(mod._estimated_session_variable_cost(
+                self.assertIsNone(self._variable_cost(
                     readings, session, rates, NOW
                 ), label)
 
     def test_negative_effective_tariff_is_preserved_not_rounded_to_zero(self):
         start = NOW - timedelta(minutes=15)
-        result = mod._estimated_session_variable_cost(
+        result = self._variable_cost(
             [recorded(start, 2000)],
             self._receipt(start, NOW),
             [self._price(start, NOW, -0.2)],
@@ -814,7 +996,7 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
             (start + timedelta(hours=i)).astimezone(zone),
             (start + timedelta(hours=i+1)).astimezone(zone), 0.1
         ) for i in range(25)]
-        outcome = mod._estimated_session_variable_cost(
+        outcome = self._variable_cost(
             steps, self._receipt(start, end), prices, end,
         )
         self.assertIsNotNone(outcome)

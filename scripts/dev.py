@@ -59,7 +59,7 @@ def archive_bytes() -> bytes:
     files = sorted(
         p for p in COMPONENT.rglob("*")
         if p.is_file()
-        and p.suffix in ALLOWED_SUFFIXES
+        and (p.suffix in ALLOWED_SUFFIXES or p == COMPONENT / "services.yaml")
         and "__pycache__" not in p.parts
         and not any(part.startswith(".") for part in p.relative_to(COMPONENT).parts)
     )

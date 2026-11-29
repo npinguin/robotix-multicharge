@@ -3,7 +3,7 @@
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path");
 // UX-OWNER-01 schema-bound coverage. Every accepted persisted owner field
-// must be visible on precisely its owning logical object at D3/D4.
+// must be visible on precisely its owning logical object at Expert depth.
 const configurationSource=fs.readFileSync(path.join(__dirname,
   "../custom_components/robotix_multicharge/configuration.py"),"utf8");
 const uiSource=fs.readFileSync(path.join(__dirname,
@@ -139,6 +139,7 @@ const fixture={
     chargers:[{id:"drive",name:"Driveway",plan_color:"green",kind:"on_off",rated_power_kw:3.6,
                asset:"car",phase_count:1}]
   },
+  live:{active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:2.3},
   plan_palette:{pink:"#B05D81",green:"#32816E",blue:"#3779B9"},
   preference_entities:{
     controller:{name:"text.site_name",mode:"select.site_mode",
@@ -348,7 +349,7 @@ async function main(){
                       "Allowed charging time windows","Opportunistic strategy"]){
     assert.ok(vehicleText.includes(label),"Vehicle object must expose "+label);
   }
-  // Object-first D0 keeps novice actions visible; D3/D4 grouped properties
+  // Object-first Basic keeps novice actions visible; Expert grouped properties
   // are native keyboard-accessible folds, not an intimidating long form.
   const vehicleFolds=[];
   visit(vehicle.shadowRoot,node=>{
@@ -1283,14 +1284,14 @@ async function main(){
   assert.ok(typed,"Controller has one direct owner form");
   const typedInput=find(ownerDraftField(typed,"controller:site:name"),"input");
   assert.ok(typedInput);
-  typedInput.value="Updated Wessels home";typedInput.events.change();
+  typedInput.value="Updated test home";typedInput.events.change();
   find(typed,"button","Save").click();
   await new Promise(resolve=>setImmediate(resolve));
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(dashboardCalls.some(x=>x.scope==="controller"&&
-    x.changes.name==="Updated Wessels home"&&x.structural===true),
+    x.changes.name==="Updated test home"&&x.structural===true),
     "Dashboard Save sends one typed field to the canonical Config Entry");
-  assert.equal(editorFixture.configuration.controller.name,"Updated Wessels home");
+  assert.equal(editorFixture.configuration.controller.name,"Updated test home");
   assert.equal(editorCard._editingField,"");
   editorCard._tab="Chargers";editorCard.render();
   const addChargerInDashboard=find(editorCard.shadowRoot,"button","Add charger");
@@ -1567,8 +1568,8 @@ async function main(){
   assert.ok(apexRegions.every(node=>node.attributes["role"]==="img"),
     "Every interactive chart includes a readable alternative");
 
-  // UX-ROW-03 aggregate power-price chart: one combined Basic-inspired
-  // timeline above every dynamic vehicle/EVSE row, no static Wessels IDs.
+  // UX-ROW-03 aggregate power-price chart: one combined
+  // timeline above every dynamic vehicle/EVSE row, no static site IDs.
   assert.ok(find(card.shadowRoot,"button","48h"),
     "Today, Tomorrow and 48h period choice must be visible");
   let combined=[];
@@ -1624,6 +1625,7 @@ async function main(){
     "Price is explicitly marked as spot and never an invoice");
   assert.ok(content(plot).includes("Actual and planned charging"),
     "Resident chart explains actual and planned without exposing engineering series");
+  assert.ok(content(plot).includes("Planned shows expected draw or the confirmed charging limit, not measured power."));
   let residentPlot;
   visit(plot,node=>{if(node._mcSignature)residentPlot=node;});
   const residentOptions=JSON.parse(residentPlot._mcSignature);
@@ -1653,6 +1655,28 @@ async function main(){
   many._folds["plan:technical"]=false;many.render();
   assert.ok(content(many.shadowRoot).includes("vehicle may be unknown"),
     "Charger metering is shown without fabricating historical Vehicle identity");
+  const savedActual=multiPlan.actual_slots;
+  multiPlan.actual_slots=[{...savedActual[0],actual_power_kw:2.5,asset_portions:[
+    {start:"2026-11-22T12:00:00+01:00",end:"2026-11-22T12:05:00+01:00",
+      asset_id:"retired_car",asset_provenance:"confirmed_closed_session",
+      quality:"measured_power_integral",actual_power_kw:2},
+    {start:"2026-11-22T12:05:00+01:00",end:"2026-11-22T12:15:00+01:00",
+      asset_id:null,asset_provenance:"unattributed_charger_actual",
+      quality:"measured_power_integral",actual_power_kw:2.75}
+  ]},{charger_id:"drive",asset_id:"car",asset_provenance:"confirmed_closed_session",
+    start:"2026-11-22T12:15:00+01:00",end:"2026-11-22T12:30:00+01:00",
+    quality:"measured_energy_delta",actual_power_kw:1.1}];
+  many.render();
+  let portionPlot;
+  visit(many.shadowRoot,node=>{if(node._mcSignature&&node.attributes["aria-label"]==="MultiCharge combined power and price")portionPlot=node;});
+  const portionSeries=JSON.parse(portionPlot._mcSignature).series;
+  assert.ok(portionSeries.some(x=>x.name.includes("retired_car")&&x.data.some(p=>p.y===2)),
+    "Retired vehicle identity and exact portion survive resident projection");
+  assert.ok(portionSeries.some(x=>x.name.startsWith("Actual ·")&&x.data.some(p=>p.y===2.75)));
+  assert.ok(!portionSeries.some(x=>x.name.startsWith("Actual ·")&&x.data.some(p=>p.y===2.5)),
+    "Never plot both a physical parent and its disjoint portions");
+  assert.ok(portionSeries.some(x=>x.name.startsWith("Meter-derived average ·")&&x.data.some(p=>p.y===1.1)));
+  multiPlan.actual_slots=savedActual;
   multiPlan.observations.sources.tariff_tomorrow_quality="INTERVAL_COVERAGE_INCOMPLETE";
   many.render();
   assert.ok(content(many.shadowRoot).includes("Tomorrow · Future tariff intervals · Interval coverage incomplete"),
@@ -2176,14 +2200,22 @@ async function main(){
     if(node.attributes["data-disclosure"]==="asset:car:finance")financeFold=node;
     if(node.attributes["data-disclosure"]==="asset:car:planning")planningFold=node;
   });
-  assert.ok(financeFold&&!financeFold.open&&planningFold&&!planningFold.open);
-  assert.ok(find(planningFold,"button","Set charging goal")&&find(planningFold,"button","Schedule charging"));
+  assert.ok(financeFold&&!financeFold.open&&!planningFold);
+  assert.ok(find(compactCard,"button","Set charging goal")&&find(compactCard,"button","Schedule charging"));
   assert.ok(find(compactCard,"button","Assign charger"));
   assert.ok(find(financeFold,"button"));
   const beforeDepth=liveRequests.length;
   liveCard.setDetailLevel("Advanced");
   assert.equal(liveRequests.length,beforeDepth,"Presentation depth is not a configuration write");
 
+  liveCard._tab="Overview";liveCard._open="";liveData.live={active_chargers:1,connected_chargers:null,charging_chargers:null,actual_power_kw:null};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · Unknown"));
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"));
+  liveData.live={active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:1.75};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · 1"));
+  assert.ok(content(liveCard.shadowRoot).includes("1.75 kW"),"Overview renders the authoritative Controller aggregate, not a sum of charger observations");
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
