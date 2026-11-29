@@ -80,7 +80,7 @@ class EvidenceTests(unittest.TestCase):
             "sensor.grid": state("-1200", "W"),
             "sensor.surplus": state("0", "W"),
             "sensor.negative_pv": state("-100", "W"),
-            "sensor.energy_not_power": state("3.2", "kWh"),
+            "sensor.fixture_not_power": state("3.2", "kWh"),
             "sensor.stale": state("1", "kW", observed=NOW-timedelta(minutes=5)),
             "sensor.price": state("-0.11", "€/kWh"),
             "sensor.price_mwh": state("100", "EUR/MWh"),
@@ -92,7 +92,7 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(live_power(source, "sensor.surplus", NOW).value, 0)
         self.assertEqual(live_power(source, "sensor.grid", NOW).quality, "invalid")
         self.assertEqual(live_power(source, "sensor.negative_pv", NOW).quality, "invalid")
-        self.assertEqual(live_power(source, "sensor.energy_not_power", NOW).reason,
+        self.assertEqual(live_power(source, "sensor.fixture_not_power", NOW).reason,
                          "POWER_UNIT_UNVERIFIED")
         self.assertEqual(live_power(source, "sensor.stale", NOW).quality, "stale")
         price, currency = live_price(source, "sensor.price", NOW)

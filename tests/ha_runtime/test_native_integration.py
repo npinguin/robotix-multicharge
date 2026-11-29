@@ -633,7 +633,7 @@ async def test_native_recorder_remap_keeps_original_measured_quarters(hass: Home
 async def test_direct_native_ha_electricity_price_reference_without_robotix_bridge(
     hass: HomeAssistant,
 ):
-    """UC07/17/28: real HA State/Registry source shape, no Basic dependency."""
+    """UC07/17/28: real HA State/Registry source shape, no external application dependency."""
     from datetime import datetime, timedelta, timezone
     from zoneinfo import ZoneInfo
     from custom_components.robotix_multicharge.source_evidence import intervals
@@ -1410,11 +1410,11 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
             "max_parallel": 1, "max_power_kw": 3.6,
             "plan_label_mode": "both", "plan_color_by": "vehicle",
             "show_indicative_forecast": True,
-            "solar_power_entity": "sensor.energy_solar_power",
-            "home_power_entity": "sensor.energy_home_power",
-            "grid_power_entity": "sensor.energy_grid_power",
-            "solar_surplus_entity": "sensor.energy_surplus_power",
-            "current_price_entity": "sensor.energy_current_price",
+            "solar_power_entity": "sensor.fixture_solar_power",
+            "home_power_entity": "sensor.fixture_home_power",
+            "grid_power_entity": "sensor.fixture_grid_power",
+            "solar_surplus_entity": "sensor.fixture_surplus_power",
+            "current_price_entity": "sensor.fixture_current_price",
             "solar_source_kind": "direct_surplus",
             "grid_power_direction": "import_positive",
         },
@@ -1478,7 +1478,7 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
     actual = entry.options["configuration"]
     assert len(actual["assets"]) == len(actual["chargers"]) == 4
     assert actual["controller"]["solar_source_kind"] == "direct_surplus"
-    assert actual["controller"]["current_price_entity"] == "sensor.energy_current_price"
+    assert actual["controller"]["current_price_entity"] == "sensor.fixture_current_price"
     assert [c["kind"] for c in actual["chargers"]] == (
         ["variable_current"] * 3 + ["on_off"]
     )
@@ -1834,15 +1834,15 @@ async def test_optional_one_click_install_and_native_guided_configure(
         source_form["flow_id"], {
             "use_energy_dashboard": False, "solar_source_kind": "none",
             "grid_power_direction": "import_positive",
-            "current_price_entity": "sensor.energy_current_price",
-            "solar_power_entity": "sensor.energy_solar_power",
+            "current_price_entity": "sensor.fixture_current_price",
+            "solar_power_entity": "sensor.fixture_solar_power",
         },
     )
     assert energy["type"] == FlowResultType.CREATE_ENTRY, energy.get("errors")
     await hass.async_block_till_done()
     final = entry.options["configuration"]
-    assert final["controller"]["current_price_entity"] == "sensor.energy_current_price"
-    assert final["controller"]["solar_power_entity"] == "sensor.energy_solar_power"
+    assert final["controller"]["current_price_entity"] == "sensor.fixture_current_price"
+    assert final["controller"]["solar_power_entity"] == "sensor.fixture_solar_power"
     assert final["assets"][0]["id"] == "audi_q8"
     assert final["chargers"][0]["id"] == "garage_white"
 
@@ -2455,7 +2455,7 @@ async def test_minimal_native_setup_then_yaml_takes_over_same_entry(hass: HomeAs
         **entry.data["configuration"],
         "controller": {
             **entry.data["configuration"]["controller"],
-            "name": "Legacy Wessels source",
+            "name": "Legacy test source",
         },
         "chargers": [{
             "id": "garage_white", "name": "Garage White",

@@ -558,7 +558,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     // REAL Chromium/iPad-class regression: while a user types, HA sensor
     // updates and a late get_plan result must not unmount inputs, blur the
     // keyboard or silently discard unsaved values.
-    data.configuration.controller.solar_power_entity="sensor.energy_solar_power";
+    data.configuration.controller.solar_power_entity="sensor.fixture_solar_power";
     card._tab="Settings";
     card._settingsOpen="Sources & bindings";
     card.render();
@@ -578,7 +578,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     let releaseLate;
     const late=new Promise(resolve=>{releaseLate=resolve;});
     card.hass={user:{is_admin:true},language:"en",
-      states:{"sensor.energy_solar_power":{state:"2",last_changed:new Date().toISOString()}},
+      states:{"sensor.fixture_solar_power":{state:"2",last_changed:new Date().toISOString()}},
       callWS:async request=>{
         if(request.type==="robotix_multicharge/update_settings")
           throw Error("SETTINGS_REJECTED");

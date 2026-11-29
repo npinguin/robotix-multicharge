@@ -3,7 +3,7 @@
 const assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path");
 // UX-OWNER-01 schema-bound coverage. Every accepted persisted owner field
-// must be visible on precisely its owning logical object at D3/D4.
+// must be visible on precisely its owning logical object at Expert depth.
 const configurationSource=fs.readFileSync(path.join(__dirname,
   "../custom_components/robotix_multicharge/configuration.py"),"utf8");
 const uiSource=fs.readFileSync(path.join(__dirname,
@@ -349,7 +349,7 @@ async function main(){
                       "Allowed charging time windows","Opportunistic strategy"]){
     assert.ok(vehicleText.includes(label),"Vehicle object must expose "+label);
   }
-  // Object-first D0 keeps novice actions visible; D3/D4 grouped properties
+  // Object-first Basic keeps novice actions visible; Expert grouped properties
   // are native keyboard-accessible folds, not an intimidating long form.
   const vehicleFolds=[];
   visit(vehicle.shadowRoot,node=>{
@@ -1284,14 +1284,14 @@ async function main(){
   assert.ok(typed,"Controller has one direct owner form");
   const typedInput=find(ownerDraftField(typed,"controller:site:name"),"input");
   assert.ok(typedInput);
-  typedInput.value="Updated Wessels home";typedInput.events.change();
+  typedInput.value="Updated test home";typedInput.events.change();
   find(typed,"button","Save").click();
   await new Promise(resolve=>setImmediate(resolve));
   await new Promise(resolve=>setImmediate(resolve));
   assert.ok(dashboardCalls.some(x=>x.scope==="controller"&&
-    x.changes.name==="Updated Wessels home"&&x.structural===true),
+    x.changes.name==="Updated test home"&&x.structural===true),
     "Dashboard Save sends one typed field to the canonical Config Entry");
-  assert.equal(editorFixture.configuration.controller.name,"Updated Wessels home");
+  assert.equal(editorFixture.configuration.controller.name,"Updated test home");
   assert.equal(editorCard._editingField,"");
   editorCard._tab="Chargers";editorCard.render();
   const addChargerInDashboard=find(editorCard.shadowRoot,"button","Add charger");
@@ -1568,8 +1568,8 @@ async function main(){
   assert.ok(apexRegions.every(node=>node.attributes["role"]==="img"),
     "Every interactive chart includes a readable alternative");
 
-  // UX-ROW-03 aggregate power-price chart: one combined Basic-inspired
-  // timeline above every dynamic vehicle/EVSE row, no static Wessels IDs.
+  // UX-ROW-03 aggregate power-price chart: one combined
+  // timeline above every dynamic vehicle/EVSE row, no static site IDs.
   assert.ok(find(card.shadowRoot,"button","48h"),
     "Today, Tomorrow and 48h period choice must be visible");
   let combined=[];

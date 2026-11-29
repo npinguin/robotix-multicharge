@@ -926,18 +926,18 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_four_external_chargers_and_four_assets_monitor_only_parity(self):
         # Realistic full-site *shape*, deliberately with generic native source
-        # IDs: site-owned Wessels mappings must not enter this public product.
+        # IDs: provider bindings are selected explicitly, never hardcoded.
         cfg = {
             "controller": {
                 "id": "home", "name": "Test Home", "mode": "Automatic",
                 "max_parallel": 1, "max_power_kw": 3.6,
                 "plan_label_mode": "both", "plan_color_by": "vehicle",
                 "show_indicative_forecast": True,
-                "solar_power_entity": "sensor.energy_solar_power",
-                "home_power_entity": "sensor.energy_home_power",
-                "grid_power_entity": "sensor.energy_grid_power",
-                "solar_surplus_entity": "sensor.energy_solar_surplus",
-                "current_price_entity": "sensor.energy_current_price",
+                "solar_power_entity": "sensor.fixture_solar_power",
+                "home_power_entity": "sensor.fixture_home_power",
+                "grid_power_entity": "sensor.fixture_grid_power",
+                "solar_surplus_entity": "sensor.fixture_solar_surplus",
+                "current_price_entity": "sensor.fixture_current_price",
                 "solar_source_kind": "direct_surplus",
                 "grid_power_direction": "import_positive",
             },
@@ -1038,7 +1038,7 @@ class ConfigurationTests(unittest.TestCase):
     def test_conflicting_power_sources_fail_closed(self):
         cfg = default_configuration()
         cfg["controller"]["site_power_entity"] = "sensor.site_power"
-        cfg["controller"]["binding_entity"] = "sensor.energy_envelope"
+        cfg["controller"]["binding_entity"] = "sensor.fixture_envelope"
         with self.assertRaisesRegex(ValueError, "one authoritative"):
             validate_configuration(cfg)
 
