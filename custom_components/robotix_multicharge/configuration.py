@@ -1047,7 +1047,8 @@ def is_in_place_runtime_preference_change(before, after):
         for charger in result["chargers"]:
             for field in ("name", "plan_color", "asset",
                           "min_charging_power_kw", "max_charging_power_kw",
-                          "control_owner", "physical_commissioned", "dedicated_asset_id"):
+                          "control_owner", "physical_commissioned", "dedicated_asset_id",
+                          "energy_entity"):
                 charger.pop(field, None)
         return result
 

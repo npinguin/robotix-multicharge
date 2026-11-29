@@ -175,7 +175,7 @@ for(const [locale,terms] of Object.entries({"nl":{"Review charger setup":"Laadpa
 
 // One Asset-side chooser; all writes still target the Charger-owned Config Entry.
 for(const [locale,terms] of Object.entries({
-  nl:{"Assign charger":"Laadpaal toewijzen","Change charger":"Laadpaal wijzigen","Select charger":"Kies laadpaal","Assign selected charger":"Laadpaal toewijzen","Unassign charger":"Laadpaal loskoppelen","No free charger":"Geen vrije laadpaal","Close assignment":"Sluiten",mcTr("Changes are saved and applied when the affected session is safely reconciled."):"Alleen bij stilstand. Stop het laden apart vóór de overdracht."},
+  nl:{"Assign charger":"Laadpaal toewijzen","Change charger":"Laadpaal wijzigen","Select charger":"Kies laadpaal","Assign selected charger":"Laadpaal toewijzen","Unassign charger":"Laadpaal loskoppelen","No free charger":"Geen vrije laadpaal","Close assignment":"Sluiten","Idle-only reassignment. Stop charging separately before moving a vehicle.":"Alleen bij stilstand. Stop het laden apart vóór de overdracht."},
   fr:{"Assign charger":"Attribuer une borne","Change charger":"Changer de borne","Select charger":"Choisir une borne","Assign selected charger":"Attribuer cette borne","Unassign charger":"Désattribuer la borne","No free charger":"Aucune borne libre","Close assignment":"Fermer","Idle-only reassignment. Stop charging separately before moving a vehicle.":"Uniquement à l'arrêt. Arrêtez la recharge avant de déplacer un véhicule."},
   da:{"Assign charger":"Tildel lader","Change charger":"Skift lader","Select charger":"Vælg lader","Assign selected charger":"Tildel valgt lader","Unassign charger":"Fjern tilknytning","No free charger":"Ingen ledig lader","Close assignment":"Luk","Idle-only reassignment. Stop charging separately before moving a vehicle.":"Kun ved stilstand. Stop opladning før flytning af køretøjet."},
   nb:{"Assign charger":"Tildel lader","Change charger":"Bytt lader","Select charger":"Velg lader","Assign selected charger":"Tildel valgt lader","Unassign charger":"Fjern tilordning","No free charger":"Ingen ledig lader","Close assignment":"Lukk","Idle-only reassignment. Stop charging separately before moving a vehicle.":"Bare når laderne er stoppet. Stopp lading før flytting."},
@@ -3642,7 +3642,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const editor=mcEl("div","details assignment-editor");
       const revision=this.settingsRevision();
       editor.append(mcEl("p","muted small",
-        "Idle-only reassignment. Stop charging separately before moving a vehicle."));
+        mcTr("Saved · waiting for safe application")));
       if(candidates.length){
         const chooser=mcEl("select");
         chooser.setAttribute("aria-label",mcTr("Select charger"));
@@ -3981,7 +3981,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     try{
       const response=await this._hass.callWS({type:"robotix_multicharge/get_plan",history_date:day,include_history:true});
       if(view.generation!==generation)return;
-      if(response.configuration_revision!==this.settingsRevision())throw Error("Configuration changed; refresh and retry");
+      if(response.configuration_revision!==this._data?.configuration_revision)throw Error("Configuration changed; refresh and retry");
       view.history=response;
     }catch(error){
       if(view.generation===generation)view.error=String(error?.message||"History unavailable");

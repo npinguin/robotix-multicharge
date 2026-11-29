@@ -15,7 +15,7 @@ from homeassistant.helpers import selector
 from .configuration import (
     charger_is_active,
     default_configuration,
-    validate_configuration, configuration_revision, effective_configuration, saved_configuration,
+    validate_configuration, configuration_revision, saved_configuration,
     apply_new_asset_defaults, apply_new_charger_defaults, apply_new_import_defaults,
     energy_dashboard_suggestions,
     assert_expert_authority_change,

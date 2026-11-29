@@ -139,6 +139,23 @@ def _assert_safe_yaml_ui_commit(runtime, updated):
                       "capacity_kwh", "charge_efficiency")
     for uid, old in existing.items():
         new = revised.get(uid)
+        if new is not None and old.get("energy_entity") != new.get("energy_entity"):
+            # The session baseline belongs to its original meter. Unrelated
+            # writers need not be idle when a different meter is remapped.
+            executor = runtime.executor
+            if (uid in executor._sessions or uid in executor._start_pending
+                    or uid in executor._current_pending or uid in executor._stop_pending
+                    or uid in executor._interrupted_sessions or uid in executor._quarantine
+                    or f"charger:{uid}" in executor._inflight
+                    or (old.get("asset") is not None and old["asset"] in executor._inflight)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) meter belongs to an unresolved operation")
+            switch = executor._switch(runtime.hass, old.get("control_entity"))
+            power = number(runtime.hass, old.get("power_entity"), "power",
+                           datetime.now(timezone.utc))
+            if ((charger_is_active(old) and (switch is None or switch.state != "off"))
+                    or (switch is not None and switch.state != "off")
+                    or (power.quality == "ok" and power.value > stop_power_limit(old))):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) meter change waits for idle")
         if uid in runtime.executor._interrupted_sessions:
             # Presentation-only edits do not alter the source or intent
             # used for recovery and must not force a manual reconciliation.

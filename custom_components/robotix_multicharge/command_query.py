@@ -132,6 +132,15 @@ async def commit_ui_configuration_locked(hass, entry, runtime, updated, *,
                 runtime.notify()
         return expected
 
+    if updated == committed:
+        # Saving the applied configuration cancels any deferred edit.
+        if entry.options.get("pending_configuration") is not None:
+            options = dict(entry.options)
+            options.pop("pending_configuration", None)
+            hass.config_entries.async_update_entry(entry, options=options)
+            if runtime is not None:
+                runtime.notify()
+        return expected
     if runtime is None:
         if hass.data.get(DOMAIN, {}).get(entry.entry_id) is not None:
             raise ValueError("stale_settings")
@@ -153,12 +162,14 @@ async def commit_ui_configuration_locked(hass, entry, runtime, updated, *,
     receipt = runtime.record_settings_action(
         scope, target_id, action, changes, expected, publish=False,
     )
-    if not await runtime.persist_control_state(settings_action=receipt):
-        return defer()
-    # Native Config Entry updates can interleave with the Store await.
+    persisted = await runtime.persist_control_state(settings_action=receipt)
+    # Native Config Entry updates can interleave with the Store await,
+    # including a failed Store write. Never overwrite a newer saved edit.
     if (not runtime.active or effective_configuration(entry) != committed
             or saved_configuration(entry) != desired or runtime.configuration != committed):
         raise ValueError("stale_settings")
+    if not persisted:
+        return defer()
     try:
         _assert_safe_yaml_ui_commit(runtime, updated)
     except ValueError:
