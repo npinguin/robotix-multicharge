@@ -100,9 +100,17 @@ def _assert_safe_expert_import(runtime, updated, *, source_changed=False):
             power = number(
                 runtime.hass, charger.get("power_entity"), "power", now
             )
+            # Same already-OFF/no-owned-operation evidence as native unload.
+            # Stale optional power alone cannot turn a known OFF endpoint
+            # into an active session. A new owner or changed switch/power
+            # mapping must not inherit that existing endpoint's evidence.
+            same_endpoint = (old is not None and charger_is_active(old)
+                             and old.get("control_entity") == charger.get("control_entity")
+                             and old.get("power_entity") == charger.get("power_entity"))
             if (switch is None or switch.state != "off"
-                    or (charger.get("power_entity") and (power.quality != "ok"
-                        or power.value > stop_power_limit(charger)))):
+                    or (power.quality == "ok" and power.value > stop_power_limit(charger))
+                    or (charger.get("power_entity") and power.quality != "ok"
+                        and not same_endpoint)):
                 raise ValueError(f"EXPERT_IMPORT_REQUIRES_VERIFIED_IDLE_CHARGERS: {charger['name']} ({uid}) must be idle for structural reload")
 
 
