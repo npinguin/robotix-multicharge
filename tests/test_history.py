@@ -503,6 +503,63 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         cost = mod.session_costs([receipt], {}, [], {}, metrics)["asset"]["car"]["last"]
         self.assertIsNone(cost["cost"])
 
+    def test_missing_receipt_energy_recovers_meter_without_rewriting_cost_denominator(self):
+        first = NOW-timedelta(minutes=30)
+        mid = first+timedelta(minutes=15)
+        power = {"a": [{"start": None, "entity": "sensor.power"}]}
+        meter = {"a": [{"start": None, "entity": "sensor.meter"}]}
+        states = {"sensor.power": [recorded(first, 2000), recorded(mid, 2000)],
+                  "sensor.meter": [recorded(first, 10, "kWh"),
+                                   recorded(NOW, 11.1, "kWh")]}
+        receipt = {"charger_id": "a", "asset_id": "car",
+                   "started_at": first.isoformat(), "ended_at": NOW.isoformat(),
+                   "physical_stop_confirmed": True, "actual_energy_kwh": None}
+        quotes = [self._price(first, mid, 0.2), self._price(mid, NOW, 0.4)]
+        metrics = mod._receipt_view_metrics(states, power, ["a"], first, NOW, NOW,
+                                            [receipt], {}, quotes, None, meter)
+        row = next(iter(metrics.values()))
+        self.assertAlmostEqual(row["recovered_meter"]["meter_energy_kwh"], 1.1)
+        self.assertAlmostEqual(row["average_power_kw"], 2.2)
+        self.assertEqual(row["observed_energy_kwh"], 1.0)
+        self.assertAlmostEqual(row["estimated_cost"], 0.3)
+        self.assertIsNone(receipt["actual_energy_kwh"])
+        self.assertNotIn("actual_energy_kwh", row)
+        self.assertNotIn("cost", row)
+        cost = mod.session_costs([receipt], {}, [], {}, metrics)["asset"]["car"]["last"]
+        self.assertAlmostEqual(cost["energy_kwh"], 1.0)
+        self.assertAlmostEqual(cost["average_price_per_kwh"], 0.3)
+
+    def test_meter_recovery_requires_original_exclusive_idle_bounded_evidence(self):
+        first = NOW-timedelta(minutes=30)
+        begin = first+timedelta(minutes=2)
+        end = NOW-timedelta(minutes=2)
+        power = {"a": [{"start": None, "entity": "sensor.power"}]}
+        meter = {"a": [{"start": None, "entity": "sensor.meter"}]}
+        power_samples = [recorded(first, 0), recorded(begin, 2000), recorded(end, 0)]
+        meter_samples = [recorded(first, 10, "kWh"), recorded(NOW, 10.9, "kWh")]
+        receipt = {"charger_id": "a", "asset_id": "car",
+                   "started_at": begin.isoformat(), "ended_at": end.isoformat(),
+                   "physical_stop_confirmed": True, "actual_energy_kwh": None}
+        states = {"sensor.power": power_samples, "sensor.meter": meter_samples}
+
+        def recover(samples, bindings=power, meters=meter, receipts=None):
+            rows = mod._receipt_view_metrics(samples, bindings, ["a"], first, NOW, NOW,
+                                             receipts if receipts is not None else [receipt],
+                                             {}, [], None, meters)
+            return rows[("a", begin.isoformat(), end.isoformat())].get("recovered_meter")
+
+        self.assertAlmostEqual(recover(states)["meter_energy_kwh"], 0.9)
+        self.assertIsNone(recover({**states, "sensor.power": power_samples[1:]}))
+        self.assertIsNone(recover({**states, "sensor.meter": [
+            meter_samples[0], recorded(begin+timedelta(minutes=5), 1, "kWh"), meter_samples[1]]}))
+        self.assertIsNone(recover(states, meters={**meter, "b": meter["a"]}))
+        self.assertIsNone(recover(states, bindings={**power, "b": power["a"]}))
+        self.assertIsNone(recover(states, meters={"a": [
+            *meter["a"], {"start": end.isoformat(), "entity": "sensor.other"}]}))
+        self.assertIsNone(recover(states, receipts=[receipt, {**receipt,
+            "started_at": (begin+timedelta(minutes=1)).isoformat()}]))
+        self.assertIsNone(recover(states, receipts=[{**receipt, "physical_stop_confirmed": False}]))
+
     def test_civil_costs_do_not_combine_currencies_or_missing_tariff(self):
         start = NOW-timedelta(minutes=30)
         mid = start+timedelta(minutes=15)
