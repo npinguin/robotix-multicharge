@@ -2725,6 +2725,38 @@ def test_dashboard_structural_config_rejects_unsafe_field_updates():
 
 
 @pytest.mark.asyncio
+async def test_native_manual_presence_and_oem_report_freshness(hass: HomeAssistant, freezer):
+    """Native HA report and state-transition timestamps have distinct meanings."""
+    from datetime import datetime, timedelta, timezone
+    from custom_components.robotix_multicharge.source_evidence import connection, soc_with_health
+
+    first = datetime(2026, 11, 29, 8, tzinfo=timezone.utc)
+    freezer.move_to(first)
+    hass.states.async_set("sensor.manual_presence", "manual_confirmed")
+    hass.states.async_set("sensor.vehicle_soc", "77", {"unit_of_measurement": "%"})
+    hass.states.async_set("binary_sensor.vehicle_data_stale", "off")
+    assert connection(hass, "sensor.manual_presence", first).reason == "USER_CONFIRMED_CONNECTION"
+    later = first+timedelta(hours=3)
+    freezer.move_to(later)
+    hass.states.async_set("sensor.manual_presence", "manual_confirmed")
+    hass.states.async_set("binary_sensor.vehicle_data_stale", "off")
+    assert hass.states.get("sensor.manual_presence").last_changed == first
+    assert hass.states.get("sensor.manual_presence").last_reported == later
+    assert connection(hass, "sensor.manual_presence", later).quality == "stale"
+    assert soc_with_health(hass, "sensor.vehicle_soc",
+                           "binary_sensor.vehicle_data_stale", later).quality == "stale"
+    hass.states.async_set("sensor.vehicle_soc", "77", {"unit_of_measurement": "%"})
+    assert soc_with_health(hass, "sensor.vehicle_soc",
+                           "binary_sensor.vehicle_data_stale", later).value == 77
+    hass.states.async_set("binary_sensor.vehicle_data_stale", "on")
+    assert soc_with_health(hass, "sensor.vehicle_soc",
+                           "binary_sensor.vehicle_data_stale", later).reason == "SOC_OEM_DATA_STALE"
+    hass.states.async_set("sensor.manual_presence", "disconnected")
+    hass.states.async_set("sensor.manual_presence", "manual_confirmed")
+    assert connection(hass, "sensor.manual_presence", later).value is True
+
+
+@pytest.mark.asyncio
 async def test_native_state_events_invalidate_identity_on_fast_replug(hass: HomeAssistant):
     """UC21/23/29: every HA event is processed before planner refresh coalescing."""
     from datetime import datetime, timezone
