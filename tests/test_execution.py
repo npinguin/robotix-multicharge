@@ -1208,6 +1208,30 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sources["switch.evse_control"].state, "off")
         self.assertEqual([c[1] for c in services.calls], ["turn_on", "turn_off"])
 
+    async def test_expired_manual_presence_does_not_authorize_energy_goal(self):
+        rt, sources, services = rig()
+        charger = rt.configuration["chargers"][0]
+        charger["connected_entity"] = "sensor.manual_cable"
+        manual = state("manual_confirmed")
+        manual.last_changed = datetime.now(timezone.utc)-timedelta(minutes=31)
+        manual.last_reported = datetime.now(timezone.utc)
+        sources["sensor.manual_cable"] = manual
+        rt.refresh()
+        self.assertIsNone(rt.executor.connection_confirmation(charger, datetime.now(timezone.utc)))
+        self.assertEqual(rt.charger_states()["evse"]["connection_state"], "unknown")
+        rejected = await rt.executor.execute("evse", "start")
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertEqual(services.calls, [])
+        # The separately authorized finite on/off duration is still supported
+        # without pretending that the relay or declaration proves presence.
+        outcome = await rt.executor.execute("evse", "start", manual_request={"duration_minutes": 10})
+        self.assertEqual(outcome["status"], "confirmed")
+        self.assertEqual(rt.charger_states()["evse"]["connection_state"], "unknown")
+        rt.executor._sessions["evse"]["started_at"] -= timedelta(minutes=11)
+        await rt.executor.supervise()
+        self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+
     async def test_assigned_guest_duration_without_optional_connection_or_meter(self):
         rt, sources, services = rig()
         charger = rt.configuration["chargers"][0]
