@@ -190,13 +190,9 @@ def receipt_overlaps(receipt, start, end):
         return False
 
 
-def _session_asset_at_time(receipts, charger_id, start, end):
-    """Only an independently closed, whole-quarter session proves attribution.
-
-    Current charger.asset is explicitly NOT consulted; no retroactive relabeling
-    after swapping a vehicle or deleting its persistent profile.
-    """
-    matched = []
+def _confirmed_session_intervals(receipts, charger_id, start, end):
+    """Original closed receipt claims overlapping the requested interval."""
+    intervals = []
     for receipt in receipts:
         if (receipt.get("charger_id") != charger_id
                 or receipt.get("physical_stop_confirmed") is not True):
@@ -204,14 +200,61 @@ def _session_asset_at_time(receipts, charger_id, start, end):
         try:
             since = datetime.fromisoformat(receipt["started_at"])
             until = datetime.fromisoformat(receipt["ended_at"])
-        except (KeyError, ValueError, TypeError):
+            if (since.utcoffset() is None or until.utcoffset() is None
+                    or not since < until or since >= end or until <= start):
+                continue
+        except (KeyError, ValueError, TypeError, OverflowError):
             continue
-        if (since.tzinfo is None or until.tzinfo is None
-                or since.utcoffset() is None or until.utcoffset() is None):
+        intervals.append((since, until, receipt.get("asset_id")))
+    return intervals
+
+
+def _exclusive_session_asset(intervals, start, end):
+    """A partially overlapping competing receipt is also ambiguous."""
+    matches = [(a, b, asset) for a, b, asset in intervals
+               if a < end and b > start]
+    if len(matches) == 1 and matches[0][0] <= start and end <= matches[0][1]:
+        return matches[0][2]
+    return None
+
+
+def _session_asset_at_time(receipts, charger_id, start, end):
+    """Whole-interval attribution, never the current charger assignment."""
+    return _exclusive_session_asset(
+        _confirmed_session_intervals(receipts, charger_id, start, end), start, end,
+    )
+
+
+def _single_measured_power_asset(intervals, spans, edges, start, end):
+    """Identify one historical owner of all positive measured energy.
+
+    Use the same native power spans and exact receipt boundaries as daily
+    costs. Verified zero needs no owner; any unknown, competing or different
+    positive-energy owner leaves the physical quarter unattributed.
+    """
+    if not intervals:
+        return None
+    boundaries = sorted({t for a, b, _ in intervals for t in (a, b)
+                         if start < t < end})
+    owner = None
+    for index in range(max(0, bisect_right(edges, start)-1), len(spans)):
+        a, b, power = spans[index]
+        if a >= end:
+            break
+        a, b = max(a, start), min(b, end)
+        if a >= b:
             continue
-        if since <= start and until >= end:
-            matched.append(receipt.get("asset_id"))
-    return matched[0] if len(matched) == 1 else None
+        if power is None:
+            return None
+        if power <= 0:
+            continue
+        cuts = [a, *boundaries[bisect_right(boundaries, a):bisect_left(boundaries, b)], b]
+        for x, y in zip(cuts, cuts[1:]):
+            asset = _exclusive_session_asset(intervals, x, y)
+            if asset is None or (owner is not None and owner != asset):
+                return None
+            owner = asset
+    return owner
 
 
 def _estimated_session_variable_cost(states, receipt, price_slots, now):
@@ -1094,8 +1137,21 @@ def reconciled_quarter_history(historical, bindings, energy_bindings, selected,
                     row.update(actual_energy_kwh=round(energy, 6),
                                actual_power_kw=round(energy*4, 6),
                                quality="measured_energy_delta")
-            attributed = (_session_asset_at_time(receipts_by_charger.get(uid, ()), uid, since, until)
-                          if (source or meter) and not overlaps and not remap else None)
+            attributed = None
+            if (source or meter) and not overlaps and not remap:
+                intervals = _confirmed_session_intervals(
+                    receipts_by_charger.get(uid, ()), uid, since, until,
+                )
+                attributed = _exclusive_session_asset(intervals, since, until)
+                if (attributed is None and intervals and source
+                        and row["quality"] == "measured_power_integral"):
+                    if source not in power_cache:
+                        spans = _power_spans(historical.get(source, ()), first, last)
+                        power_cache[source] = (spans, [r[0] for r in spans])
+                    spans, edges = power_cache[source]
+                    attributed = _single_measured_power_asset(
+                        intervals, spans, edges, since, until,
+                    )
             row.update(charger_id=uid, asset_id=attributed,
                        asset_provenance=("confirmed_closed_session" if attributed is not None
                                          else "unattributed_charger_actual"))
