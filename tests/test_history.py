@@ -555,7 +555,8 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
 
     def test_quarter_attribution_recovers_only_exclusively_measured_vehicle_energy(self):
         first = NOW-timedelta(minutes=15)
-        at = lambda minute: first+timedelta(minutes=minute)
+        def at(minute):
+            return first+timedelta(minutes=minute)
         bindings = {"drive": [{"start": None, "entity": "sensor.power"}]}
         def receipt(asset, a, b):
             return {"charger_id": "drive", "asset_id": asset,
