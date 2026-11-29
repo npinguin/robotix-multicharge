@@ -2115,7 +2115,6 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     hass: HomeAssistant, freezer, monkeypatch, source_first,
 ):
     """Native time callback admits the next grant without repeated START/STOP."""
-    import asyncio
     from datetime import datetime, timezone
     from pytest_homeassistant.common import async_fire_time_changed
 
@@ -2221,8 +2220,18 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     hass.states.async_set("sensor.cont_meter", "5.3", {"unit_of_measurement": "kWh"})
     draw(float(hass.states.get("number.cont_limit").state))
     if source_first:
-        await asyncio.sleep(0)
+        # Reproduce a real scheduling delay, not only a shared ready queue:
+        # all ordinary source reconciliation completes before the quarter
+        # callback is delivered. No new START may be issued by a source event.
+        await hass.async_block_till_done()
+        assert hass.states.get("switch.cont_drive").state == "on", commands
+        assert runtime.executor.session_snapshot()["drive"]["started_at"] == session["started_at"]
+        assert [action for action, _ in commands if action != "current"] == ["start"]
+        assert runtime.executor._accepted["drive"]["end"] == initial.replace(minute=45)
+        accepted_before_timer = runtime.executor._accepted_history[("drive", second)].copy()
         quarter_callbacks[0](second)
+        await hass.async_block_till_done()
+        assert runtime.executor._accepted_history[("drive", second)] == accepted_before_timer
     else:
         async_fire_time_changed(hass, second)
     await hass.async_block_till_done()
