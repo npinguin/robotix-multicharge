@@ -715,6 +715,19 @@ def effective_configuration(entry):
     ))
 
 
+def saved_configuration(entry):
+    """The editor sees its latest durable Save, even before safe application.
+
+    Only an outstanding edit occupies pending_configuration in the same
+    native Config Entry. The applied configuration remains the sole physical
+    runtime authority until the existing lifecycle can safely replace it.
+    """
+    pending = entry.options.get("pending_configuration")
+    if pending is not None and entry.data.get("source") not in ("yaml", "json"):
+        return validate_configuration(deepcopy(pending))
+    return effective_configuration(entry)
+
+
 def charger_activation_reason(charger):
     """Only control_owner authorizes activation; reject inconsistent legacy input.
 

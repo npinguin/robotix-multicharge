@@ -13,7 +13,7 @@ from homeassistant.exceptions import ServiceValidationError
 
 from .const import DOMAIN, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
 from .history import receipt_overlaps, session_financial_evidence
-from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration
+from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration, saved_configuration, configuration_revision
 
 
 def charger_setup_projection(hass, registry, runtime, charger):
@@ -313,6 +313,10 @@ async def websocket_get_plan(
             connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
                                   "Configuration changed while reading plan; refresh")
             return
+        if admin and entry.options.get("pending_configuration") is not None:
+            desired = saved_configuration(entry)
+            result["saved_configuration"] = desired
+            result["saved_configuration_revision"] = configuration_revision(desired)
         # A Recorder-based *indicative* variable component belongs in the
         # read-only view only. Never mutate persisted session receipts or
         # convert a power integration into an authoritative billed cost.

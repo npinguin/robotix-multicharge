@@ -31,7 +31,7 @@ from .const import DOMAIN
 from .runtime import MultiChargeRuntime, display_only_power_sources
 from .source_evidence import async_native_nordpool_prices
 from .plan_query import register_plan_query
-from .command_query import register_command_query, register_settings_query
+from .command_query import register_command_query, register_settings_query, apply_pending_configuration
 from .frontend import (
     register_frontend, reconcile_frontend, register_sidebar_panel,
     unregister_sidebar_panel,
@@ -82,7 +82,16 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                         registry.async_update_device(device.id, name=row["name"])
             return
     if not await hass.config_entries.async_reload(entry.entry_id):
-        _LOGGER.error("MultiCharge options changed but safe integration reload failed")
+        _LOGGER.error("MultiCharge options saved but safe integration reload failed")
+        # If HA refused unload, the old runtime still owns its original
+        # output. Preserve the saved edit and retry from ordinary supervision.
+        if (existing is not None and existing.active
+                and hass.data.get(DOMAIN, {}).get(entry.entry_id) is existing
+                and effective_configuration(entry) == changed):
+            hass.config_entries.async_update_entry(entry, options={
+                **entry.options, "configuration": existing.configuration,
+                "pending_configuration": changed,
+            })
 
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): dict}, extra=vol.ALLOW_EXTRA)
 
@@ -204,6 +213,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             at = utc_datetime.now(timezone.utc)
             current_quarter = at.replace(minute=(at.minute // 15) * 15,
                                          second=0, microsecond=0)
+            # Apply an already saved revision before admitting a new quarter
+            # when the original operation is safely reconciled. No new timer.
+            if entry.options.get("pending_configuration") is not None:
+                if await apply_pending_configuration(hass, entry, runtime):
+                    return
             if quarter is not None and quarter == current_quarter:
                 # Only a native quarter event can admit new automatic STARTs.
                 runtime.refresh(quarter)
@@ -334,7 +348,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await runtime.executor.supervise()
     runtime._record_performance("setup_supervision", supervisor_started)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-    if price_source:
+    if price_source or entry.options.get("pending_configuration") is not None:
         on_source_change()
     refresh_finance()
     runtime._record_performance("setup_total", setup_started)
