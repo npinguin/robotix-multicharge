@@ -2249,6 +2249,10 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     freezer.move_to(third)
     hass.states.async_set("sensor.cont_soc", "90", {"unit_of_measurement": "%"})
     if source_first:
+        # No native callback yet: a reached target must still stop immediately.
+        await hass.async_block_till_done()
+        assert hass.states.get("switch.cont_drive").state == "off", commands
+        assert [action for action, _ in commands if action != "current"] == ["start", "stop"]
         quarter_callbacks[0](third)
     else:
         async_fire_time_changed(hass, third)
