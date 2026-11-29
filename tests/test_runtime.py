@@ -877,6 +877,54 @@ class RuntimeTests(unittest.TestCase):
                       "period_costs", "plan_palette", "observations"):
             self.assertNotIn(field, technical)
 
+    def test_legacy_accepted_receipt_never_reassigned_to_current_asset(self):
+        from unittest.mock import patch
+        data = {"sensor.soc": state("50", "%"),
+                "sensor.power": state("0", "W"),
+                "binary_sensor.cable": state("on")}
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), sample())
+        rt.refresh(NOW)
+        first = rt.assessment.plan.slots[0]
+        receipt = {"charger_id": "drive", "asset_id": "retired_car",
+                   "start": first.start, "end": first.end,
+                   "power_kw": 2.3, "current_a": None}
+        with patch.object(rt.executor, "accepted_slots", return_value={("drive", first.start): receipt}):
+            view = rt.read_plan(first.start, first.end, technical=True)
+            self.assertEqual(len(view["slots"]), 2)
+            old = next(row for row in view["slots"] if row["asset_id"] == "retired_car")
+            new = next(row for row in view["slots"] if row["asset_id"] == "car")
+            self.assertEqual(old["accepted_power_kw"], 2.3)
+            self.assertIsNone(old["proposed_power_kw"])
+            self.assertIsNone(new["accepted_power_kw"])
+            self.assertEqual(new["proposed_power_kw"], first.expected_power_kw)
+            filtered = rt.read_plan(first.start, first.end, asset_id="car", technical=True)
+            self.assertEqual(filtered["slots"], [new])
+            receipt["asset_id"] = "car"
+            merged = rt.read_plan(first.start, first.end, technical=True)
+            self.assertEqual(len(merged["slots"]), 1)
+            self.assertEqual(merged["slots"][0]["accepted_power_kw"], 2.3)
+
+    def test_executor_owned_manual_reservations_keep_original_ceiling_and_boundary(self):
+        from multicharge_runtime_test.domain import Charger
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        charger = Charger(uid="drive", name="Drive", controller_uid="home",
+                          control_kind="on_off", rated_power_kw=4)
+        rt.executor._sessions["drive"] = {
+            "asset_id": "car", "manual_mode": "Ready By",
+            "started_at": NOW, "hard_stop_at": NOW+timedelta(minutes=35),
+        }
+        copy = rt.executor.owned_session("drive")
+        copy["asset_id"] = "other"
+        self.assertEqual(rt.executor.owned_session("drive")["asset_id"], "car")
+        rows = rt.executor.manual_capacity_reservations({"drive": charger}, NOW+timedelta(minutes=1))
+        self.assertEqual([(row.start, row.end, row.power_kw, row.asset_uid) for row in rows], [
+            (NOW+timedelta(minutes=15), NOW+timedelta(minutes=30), 4, "car"),
+            (NOW+timedelta(minutes=30), NOW+timedelta(minutes=45), 4, "car"),
+        ])
+        rt.executor._accepted["drive"] = {"end": NOW}
+        self.assertTrue(rt.executor.has_adjacent_accepted_grant(NOW))
+        self.assertFalse(rt.executor.has_adjacent_accepted_grant(NOW+timedelta(minutes=15)))
+
     def test_plan_read_rejects_unknown_and_oversized_ranges(self):
         rt = MultiChargeRuntime(None, sample())
         with self.assertRaises(ValueError):
