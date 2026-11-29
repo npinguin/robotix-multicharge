@@ -209,8 +209,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 runtime.refresh(quarter)
                 await runtime.executor.advance_plan(quarter)
             elif full_refresh or quarter is not None:
-                if any(row["end"] == current_quarter
-                       for row in runtime.executor._accepted.values()):
+                if runtime.executor.has_adjacent_accepted_grant(current_quarter):
                     # A source or minute event may precede the native timer.
                     # Revalidate the adjacent quarter through the same planner
                     # and executor, but only for an already-owned session.
