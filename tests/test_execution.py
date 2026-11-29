@@ -4095,6 +4095,42 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stop["status"], "confirmed")
         self.assertEqual(services.calls[0][1], "turn_off")
 
+    async def test_binding_guard_covers_adjacent_slots_without_grace(self):
+        rt, sources, services = rig()
+        at = datetime.now(timezone.utc)
+        middle = at+timedelta(seconds=10)
+        end = at+timedelta(minutes=2)
+        source = state("ready")
+        source.attributes.update({
+            "kind": "binding_power_envelope", "authority": "binding",
+            "provider_id": "capacity", "revision": "1",
+            "issued_at": (at-timedelta(minutes=1)).isoformat(),
+            "valid_until": end.isoformat(),
+            "intervals": [
+                {"start": (at-timedelta(minutes=1)).isoformat(),
+                 "end": middle.isoformat(), "max_charging_kw": 3},
+                {"start": middle.isoformat(), "end": end.isoformat(), "max_charging_kw": 3},
+            ],
+        })
+        sources["sensor.capacity"] = source
+        rt.configuration["controller"]["binding_entity"] = "sensor.capacity"
+        charger = rt.executor.effective_charger(rt.configuration["chargers"][0])
+        def check():
+            return rt.executor._physical_budget(charger, at, 2, None)
+        self.assertIsNone(check())
+        source.attributes["intervals"][1]["max_charging_kw"] = 1
+        self.assertEqual(check(), "SITE_CAPACITY_EXCEEDED")
+        source.attributes["intervals"][1]["max_charging_kw"] = 3
+        source.attributes["intervals"][1]["start"] = (middle+timedelta(seconds=1)).isoformat()
+        self.assertEqual(check(), "BINDING_CAPACITY_SLOT_MISSING")
+        source.attributes["intervals"][1]["start"] = (middle-timedelta(seconds=1)).isoformat()
+        self.assertEqual(check(), "BINDING_CAPACITY_UNAVAILABLE")
+        source.attributes["intervals"][1]["start"] = middle.isoformat()
+        source.attributes["valid_until"] = (at+timedelta(seconds=20)).isoformat()
+        source.attributes["intervals"][1]["end"] = source.attributes["valid_until"]
+        self.assertEqual(check(), "BINDING_CAPACITY_SLOT_MISSING")
+        self.assertEqual(services.calls, [])
+
     async def test_source_stale_capacity_and_offline_never_start(self):
         rt, sources, services = rig(group_kw=1.0)
         self.assertEqual((await rt.executor.execute("evse", "start"))["reason"],
