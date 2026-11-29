@@ -66,7 +66,7 @@
           "rated_power_kw": "Rated power (kW) (optional)",
           "connected_entity": "Physical connection sensor (optional)",
           "power_entity": "Actual power sensor (optional)",
-          "energy_entity": "Energy meter (optional)",
+          "energy_entity": "Cumulative import-energy register (optional, not session energy)",
           "configure_electrical": "Configure electrical details (optional)",
           "connected_states": "Native values meaning connected (comma separated)",
           "disconnected_states": "Native values meaning disconnected (comma separated)"
@@ -186,7 +186,7 @@
           "control_entity": "Native switch for actual on/off control",
           "connected_entity": "Connected state",
           "power_entity": "Measured power",
-          "energy_entity": "Measured energy",
+          "energy_entity": "Cumulative import-energy register",
           "phase_count": "Number of phases",
           "min_current_a": "Minimum current (A)",
           "max_current_a": "Maximum current (A)",

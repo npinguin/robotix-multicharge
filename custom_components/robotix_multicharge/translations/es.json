@@ -66,7 +66,7 @@
           "rated_power_kw": "Potencia nominal (kW) (opcional)",
           "connected_entity": "Sensor de conexión (opcional)",
           "power_entity": "Sensor de potencia (opcional)",
-          "energy_entity": "Contador de energía (opcional)",
+          "energy_entity": "Contador acumulativo de energía importada (opcional, no de sesión)",
           "configure_electrical": "Configurar detalles eléctricos (opcional)",
           "connected_states": "Estados nativos de conexión (comas)",
           "disconnected_states": "Estados nativos de desconexión (comas)"
@@ -186,7 +186,7 @@
           "control_entity": "Entidad de control",
           "connected_entity": "Sensor de conexión",
           "power_entity": "Sensor de potencia",
-          "energy_entity": "Contador de energía",
+          "energy_entity": "Contador acumulativo de energía importada",
           "phase_count": "Número de fases",
           "min_current_a": "Corriente mínima (A)",
           "max_current_a": "Corriente máxima (A)",

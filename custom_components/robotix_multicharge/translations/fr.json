@@ -66,7 +66,7 @@
           "rated_power_kw": "Puissance (facultatif)",
           "connected_entity": "Connexion (facultatif)",
           "power_entity": "Puissance (facultatif)",
-          "energy_entity": "Compteur d’énergie (facultatif)",
+          "energy_entity": "Compteur cumulatif d’énergie importée (facultatif, pas de session)",
           "configure_electrical": "Configurer les détails électriques (facultatif)",
           "connected_states": "États natifs signifiant connecté (virgules)",
           "disconnected_states": "États natifs signifiant déconnecté (virgules)"
@@ -187,7 +187,7 @@
           "control_entity": "Courant",
           "connected_entity": "Connexion",
           "power_entity": "Puissance",
-          "energy_entity": "Compteur d’énergie",
+          "energy_entity": "Compteur cumulatif d’énergie importée",
           "phase_count": "Phases",
           "min_current_a": "Courant",
           "max_current_a": "Courant",

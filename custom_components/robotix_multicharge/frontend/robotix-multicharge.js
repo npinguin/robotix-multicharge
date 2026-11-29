@@ -138,6 +138,7 @@ for(const [locale,translations] of Object.entries({
   de:{"Configure in Home Assistant":"In Home Assistant konfigurieren","Selected":"Ausgewählt"},
   es:{"Configure in Home Assistant":"Configurar en Home Assistant","Selected":"Seleccionado"}
 }))Object.assign(MC_TEXT[locale],translations);
+for(const [locale,label] of Object.entries({nl:"Kies het cumulatieve importregister, niet een teller die per sessie of interval reset.",fr:"Choisissez le registre cumulatif d’import, pas un compteur réinitialisé à chaque session ou intervalle.",de:"Wählen Sie den kumulativen Bezugszähler, keinen Sitzungs- oder Intervallzähler.",es:"Elija el registro acumulativo de importación, no un contador que se reinicie por sesión o intervalo.",da:"Vælg den kumulative importmåler, ikke en måler der nulstilles pr. session eller interval.",nb:"Velg det kumulative importregisteret, ikke en måler som nullstilles per økt eller intervall.",sv:"Välj det kumulativa importregistret, inte en mätare som nollställs per session eller intervall."}))MC_TEXT[locale]["Select the cumulative import register, not a counter that resets per session or interval."]=label;
 for(const [locale,label] of Object.entries({"nl":"Gemeten sessievermogen als prognose","fr":"Prévision selon la puissance mesurée de la session","da":"Prognose fra målt sessionseffekt","nb":"Prognose fra målt økteffekt","sv":"Prognos från uppmätt sessionseffekt","de":"Prognose aus gemessener Sitzungsleistung","es":"Previsión según la potencia medida de la sesión"}))MC_TEXT[locale]["Forecast from measured session power"]=label;
 for(const [locale,label] of Object.entries({"nl":"Geplande laadkosten","fr":"Coût de recharge prévu","da":"Planlagte ladeomkostninger","nb":"Planlagt ladekostnad","sv":"Planerad laddkostnad","de":"Geplante Ladekosten","es":"Coste de carga previsto"}))MC_TEXT[locale]["Planned charging cost"]=label;
 for(const [locale,labels] of Object.entries({"nl":["Actuele sessiekosten","Laatste sessiekosten"],"fr":["Coût de la session active","Coût de la dernière session"],"da":["Aktuelle sessionsomkostninger","Seneste sessionsomkostninger"],"nb":["Kostnad for aktiv økt","Kostnad for siste økt"],"sv":["Pågående sessionskostnad","Senaste sessionskostnad"],"de":["Aktuelle Sitzungskosten","Letzte Sitzungskosten"],"es":["Coste de sesión activa","Coste de última sesión"]})){
@@ -4340,7 +4341,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const absent=required.filter(f=>!charger[f]);
     if(absent.length)card.append(mcEl("p","muted small","Unbound sources · "+
       absent.map(f=>mcTr(MC_OWNER_NAMES[f]||f)).join(", ")));
-    if(this._editingField===key&&!charger.energy_entity)card.append(mcEl("p","muted small","Optional cumulative meter: power-derived energy remains available when measured coverage is sufficient."));
+    if(this._editingField===key)card.append(mcEl("p","muted small",mcTr("Select the cumulative import register, not a counter that resets per session or interval.")));
     if(this._editingField===key&&charger.kind==="variable_current"&&!charger.current_readback_entity)
       card.append(mcEl("p","muted small","Independent current sensor optional when qualified power readback suffices."));
     if(this._editingField!==key){
