@@ -545,6 +545,34 @@ def _meter_delta(states, power_states, start, end, now, ongoing):
             "meter_observed_at": b.isoformat()}
 
 
+def _bound_session_meter(historical, bindings, energy_bindings, uid, start, end,
+                         now, ongoing, power_claims, meter_claims):
+    """One native meter recovery for owned receipts and external observations."""
+    meter_epochs = energy_bindings.get(uid, ())
+    power_epochs = bindings.get(uid, ())
+    meter = _binding_for_interval(meter_epochs, start, end)
+    if not meter:
+        return None
+    power = _binding_for_interval(power_epochs, start, end)
+    evidence = _meter_delta(historical.get(meter, ()), historical.get(power, ()),
+                            start, end, now, ongoing)
+    if evidence is None:
+        return None
+    a = datetime.fromisoformat(evidence["meter_baseline_at"])
+    b = max(end, datetime.fromisoformat(evidence["meter_observed_at"]))
+    if (_binding_for_interval(meter_epochs, a, b) != meter
+            or any(other != uid and left < b and right > a
+                   for other, left, right in meter_claims.get(meter, ()))):
+        return None
+    # Power is necessary only when an idle boundary bridges a meter sample.
+    if a < start or b > end:
+        if (not power or _binding_for_interval(power_epochs, a, b) != power
+                or any(other != uid and left < b and right > a
+                       for other, left, right in power_claims.get(power, ()))):
+            return None
+    return evidence
+
+
 def _unowned_run_parts(run, owned):
     """Retain external portions without counting any owned receipt twice."""
     original = run["segments"]
@@ -586,6 +614,9 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
     last = min(last, now)
     price_spans = _price_spans(price_slots, first, last)
     partition = (price_spans, [row[0] for row in price_spans])
+    energy_bindings = energy_bindings or {}
+    power_claims = _source_claims(bindings, first-MAX_OBSERVATION_AGE, now)
+    meter_claims = _source_claims(energy_bindings, first-MAX_OBSERVATION_AGE, now)
     for uid in selected:
         owned = []
         for receipt in [*receipts, *active_sessions.values()]:
@@ -615,19 +646,10 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
                 kwh = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
                 complete = run["start_known"] and (run["end_known"] or run["ongoing"])
                 estimate = _run_valuation(segments, price_slots, partition=partition)
-                meter = None
-                if complete and energy_bindings:
-                    meter_source = _binding_for_interval(energy_bindings.get(uid, ()), a, b)
-                    if meter_source:
-                        meter = _meter_delta(historical.get(meter_source, ()),
-                                             historical.get(entity, ()), a, b, now, run["ongoing"])
-                        if meter:
-                            baseline = datetime.fromisoformat(meter["meter_baseline_at"])
-                            observed = datetime.fromisoformat(meter["meter_observed_at"])
-                            if (_binding_for_interval(energy_bindings.get(uid, ()), baseline, observed)
-                                    != meter_source or
-                                    _binding_for_interval(epochs, baseline, max(b, observed)) != entity):
-                                meter = None
+                meter = (_bound_session_meter(
+                    historical, bindings, energy_bindings, uid, a, b,
+                    now, run["ongoing"], power_claims, meter_claims,
+                ) if complete and energy_bindings else None)
                 rows.append({
                     "charger_id": uid, "asset_id": None,
                     "started_at": a.isoformat(), "ended_at": b.isoformat(),
@@ -719,7 +741,20 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
     result = {}
     price_spans = _price_spans(quotes, first, last)
     partition = (price_spans, [row[0] for row in price_spans])
-    for receipt in [*receipts, *active_sessions.values()]:
+    energy_bindings = energy_bindings or {}
+    power_claims = _source_claims(bindings, first-MAX_OBSERVATION_AGE, now)
+    meter_claims = _source_claims(energy_bindings, first-MAX_OBSERVATION_AGE, now)
+    all_receipts = [*receipts, *active_sessions.values()]
+    intervals_by_charger = {}
+    for receipt in all_receipts:
+        try:
+            a = datetime.fromisoformat(receipt["started_at"])
+            b = datetime.fromisoformat(receipt["ended_at"]) if receipt.get("ended_at") else now
+            if a.utcoffset() is not None and b.utcoffset() is not None and a < b:
+                intervals_by_charger.setdefault(receipt["charger_id"], []).append((a, b, receipt))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    for receipt in all_receipts:
         uid = receipt.get("charger_id")
         if uid not in selected or (asset_id is not None and receipt.get("asset_id") != asset_id):
             continue
@@ -739,14 +774,36 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
             metrics["average_power_kw"] = round(energy*60/duration, 6)
         if a >= first and b <= last:
             source = _binding_for_interval(bindings.get(uid, ()), a, b)
-            segments = _covered_power_segments(historical.get(source, ()), a, b) if source else None
+            peers = intervals_by_charger.get(uid, ())
+            overlapping = any(other is not receipt and left < b and right > a
+                              for left, right, other in peers)
+            if overlapping:
+                result[(uid, receipt["started_at"], receipt.get("ended_at"))] = metrics
+                continue
+            if (energy is None and receipt.get("ended_at")
+                    and receipt.get("physical_stop_confirmed") is True):
+                recovered = _bound_session_meter(
+                    historical, bindings, energy_bindings, uid, a, b,
+                    now, False, power_claims, meter_claims,
+                )
+                if recovered:
+                    baseline = datetime.fromisoformat(recovered["meter_baseline_at"])
+                    observed = datetime.fromisoformat(recovered["meter_observed_at"])
+                    if not any(other is not receipt and left < observed and right > baseline
+                               for left, right, other in peers):
+                        metrics["recovered_meter"] = recovered
+                        metrics["average_power_kw"] = round(recovered["meter_energy_kwh"]*60/duration, 6)
+            source_shared = any(other != uid and left < b and right > a
+                                for other, left, right in power_claims.get(source, ()))
+            segments = (_covered_power_segments(historical.get(source, ()), a, b)
+                        if source and not source_shared else None)
             if segments:
                 metrics["peak_power_kw"] = round(max(power for _, _, power in segments), 6)
                 measured = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
                 # The cost estimator's denominator is the same observed power
                 # integral, not an independent meter delta with different coverage.
                 metrics["observed_energy_kwh"] = round(measured, 6)
-                if energy is None:
+                if energy is None and "recovered_meter" not in metrics:
                     metrics["average_power_kw"] = round(measured*60/duration, 6)
                 metrics.update(_run_valuation(segments, quotes, partition=partition) or {})
             elif energy_bindings and uid in energy_bindings:
@@ -765,7 +822,7 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                     complete = False
                 if complete:
                     metrics["observed_energy_kwh"] = round(measured, 6)
-                    if energy is None:
+                    if energy is None and "recovered_meter" not in metrics:
                         metrics["average_power_kw"] = round(measured*60/duration, 6)
                     metrics["energy_evidence"] = "reconciled_native_meter"
                 pairs = bucket["valuations"]
