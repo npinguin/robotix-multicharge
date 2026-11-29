@@ -1819,7 +1819,12 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(finite_duration=finite):
                 await self._exercise_seven_minute_regulation(finite)
 
-    async def _exercise_seven_minute_regulation(self, finite):
+    async def test_source_first_continuation_preserves_grant_history_and_native_start_authority(self):
+        for finite in (False, True):
+            with self.subTest(finite_duration=finite):
+                await self._exercise_seven_minute_regulation(finite, source_first=True)
+
+    async def _exercise_seven_minute_regulation(self, finite, *, source_first=False):
         from unittest.mock import patch
         from multicharge_physical_execution_test import execution, runtime
         real_datetime = datetime
@@ -1870,17 +1875,21 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             rt.executor._plug_confirmations.clear()
             states["binary_sensor.cable"].last_changed = Clock.fromtimestamp(quarter.timestamp(), timezone.utc)
 
-            async def tick(minute, *, admit=False):
+            async def tick(minute, *, admit=False, renew=False):
                 Clock.current = quarter+timedelta(minutes=minute, seconds=2)
                 for source in states.values():
                     source.last_updated = Clock.current
-                at = quarter+timedelta(minutes=minute) if admit else Clock.current
+                at = quarter+timedelta(minutes=minute) if admit or renew else Clock.current
                 rt.refresh(at)
-                if admit:
-                    await rt.executor.advance_plan(at)
+                if admit or renew:
+                    await rt.executor.advance_plan(at, continuation_only=renew)
                 await rt.executor.supervise()
                 await rt.executor.regulate_active_plan()
 
+            if source_first:
+                await tick(0, renew=True)
+                self.assertEqual(states["switch.evse_control"].state, "off")
+                self.assertEqual(services.calls, [])
             await tick(0, admit=True)
             self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 10)
             await tick(7)
@@ -1888,7 +1897,17 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             envelope.attributes["revision"] = "2"
             envelope.attributes["intervals"][0]["max_charging_kw"] = 3.6
             count = len(services.calls)
+            if source_first:
+                started_at = rt.executor.session_snapshot()["evse"]["started_at"]
+                await tick(15, renew=True)
+                self.assertEqual(states["switch.evse_control"].state, "on")
+                self.assertEqual(rt.executor.session_snapshot()["evse"]["started_at"], started_at)
+                self.assertEqual(rt.executor._accepted["evse"]["end"], quarter+timedelta(minutes=30))
+                history_key = ("evse", quarter+timedelta(minutes=15))
+                original = rt.executor._accepted_history[history_key].copy()
             await tick(15, admit=True)
+            if source_first:
+                self.assertEqual(rt.executor._accepted_history[history_key], original)
             self.assertEqual(len(services.calls), count)
             self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 10)
             await tick(20)
@@ -1897,8 +1916,12 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 15)
             self.assertEqual(len(services.calls), count+1)
             self.assertEqual(sum(call[1] == "turn_on" for call in services.calls), 1)
-            # Missed quarter event: expiration must not retain the old grant.
-            await tick(30)
+            # Expiration without qualified renewal must not retain the old grant.
+            if source_first:
+                envelope.state = "unavailable"
+                await tick(30, renew=True)
+            else:
+                await tick(30)
             self.assertEqual(states["switch.evse_control"].state, "off")
             self.assertEqual(services.calls[-1][1], "turn_off")
 
