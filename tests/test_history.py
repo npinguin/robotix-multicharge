@@ -882,13 +882,28 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
             currency=currency, basis=basis,
         )
 
+    def _variable_cost(self, samples, receipt, prices, now):
+        # Exercise the production projection and its compatibility view,
+        # rather than a second independent raw-power valuation implementation.
+        first = datetime.fromisoformat(receipt["started_at"])
+        end = datetime.fromisoformat(receipt["ended_at"])
+        uid = receipt["charger_id"]
+        metrics = mod._receipt_view_metrics(
+            {"sensor.power": samples}, {uid: [{"start": None, "entity": "sensor.power"}]},
+            [uid], first, end, now, [receipt], {}, prices, None,
+        )
+        return mod._estimated_session_variable_cost(
+            receipt, metrics.get((uid, receipt["started_at"], receipt["ended_at"]), {}),
+            prices, now,
+        )
+
     def test_two_effective_tariff_intervals_use_actual_metered_power_timeline(self):
         start = NOW - timedelta(minutes=30)
         middle = start + timedelta(minutes=15)
         prices = [self._price(start, middle, 0.20),
                   self._price(middle, NOW, 0.32)]
         samples = [recorded(start, 2000), recorded(middle, 4000)]
-        outcome = mod._estimated_session_variable_cost(
+        outcome = self._variable_cost(
             samples, self._receipt(start, NOW), prices, NOW
         )
         self.assertIsNotNone(outcome)
@@ -905,7 +920,7 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
     def test_partial_boundary_uses_actual_power_not_prorated_meter_total(self):
         start = NOW - timedelta(minutes=30)
         middle = start + timedelta(minutes=7, seconds=30)
-        outcome = mod._estimated_session_variable_cost(
+        outcome = self._variable_cost(
             [recorded(start, 2000)],
             self._receipt(start, NOW),
             [self._price(start, middle, 0.2),
@@ -957,13 +972,13 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         )
         for readings, session, rates, label in cases:
             with self.subTest(label=label):
-                self.assertIsNone(mod._estimated_session_variable_cost(
+                self.assertIsNone(self._variable_cost(
                     readings, session, rates, NOW
                 ), label)
 
     def test_negative_effective_tariff_is_preserved_not_rounded_to_zero(self):
         start = NOW - timedelta(minutes=15)
-        result = mod._estimated_session_variable_cost(
+        result = self._variable_cost(
             [recorded(start, 2000)],
             self._receipt(start, NOW),
             [self._price(start, NOW, -0.2)],
@@ -981,7 +996,7 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
             (start + timedelta(hours=i)).astimezone(zone),
             (start + timedelta(hours=i+1)).astimezone(zone), 0.1
         ) for i in range(25)]
-        outcome = mod._estimated_session_variable_cost(
+        outcome = self._variable_cost(
             steps, self._receipt(start, end), prices, end,
         )
         self.assertIsNotNone(outcome)
