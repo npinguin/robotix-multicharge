@@ -138,6 +138,7 @@ for(const [locale,translations] of Object.entries({
   de:{"Configure in Home Assistant":"In Home Assistant konfigurieren","Selected":"Ausgewählt"},
   es:{"Configure in Home Assistant":"Configurar en Home Assistant","Selected":"Seleccionado"}
 }))Object.assign(MC_TEXT[locale],translations);
+for(const [locale,label] of Object.entries({nl:"Wijzigingen worden toegepast zodra dit veilig kan",fr:"Les modifications sont appliquées dès que possible en toute sécurité",de:"Änderungen werden angewendet, sobald dies sicher möglich ist",es:"Los cambios se aplican cuando sea seguro",da:"Ændringer anvendes, når det er sikkert",nb:"Endringer tas i bruk når det er trygt",sv:"Ändringar tillämpas när det är säkert"}))MC_TEXT[locale]["Changes are applied when safe"]=label;
 for(const [locale,label] of Object.entries({nl:"Opgeslagen · wacht op veilige toepassing",fr:"Enregistré · en attente d’application sûre",de:"Gespeichert · sichere Anwendung ausstehend",es:"Guardado · pendiente de aplicación segura",da:"Gemt · afventer sikker anvendelse",nb:"Lagret · venter på sikker anvendelse",sv:"Sparat · väntar på säker tillämpning"}))MC_TEXT[locale]["Saved · waiting for safe application"]=label;
 for(const [locale,label] of Object.entries({nl:"Kies het cumulatieve importregister, niet een teller die per sessie of interval reset.",fr:"Choisissez le registre cumulatif d’import, pas un compteur réinitialisé à chaque session ou intervalle.",de:"Wählen Sie den kumulativen Bezugszähler, keinen Sitzungs- oder Intervallzähler.",es:"Elija el registro acumulativo de importación, no un contador que se reinicie por sesión o intervalo.",da:"Vælg den kumulative importmåler, ikke en måler der nulstilles pr. session eller interval.",nb:"Velg det kumulative importregisteret, ikke en måler som nullstilles per økt eller intervall.",sv:"Välj det kumulativa importregistret, inte en mätare som nollställs per session eller intervall."}))MC_TEXT[locale]["Select the cumulative import register, not a counter that resets per session or interval."]=label;
 for(const [locale,label] of Object.entries({"nl":"Gemeten sessievermogen als prognose","fr":"Prévision selon la puissance mesurée de la session","da":"Prognose fra målt sessionseffekt","nb":"Prognose fra målt økteffekt","sv":"Prognos från uppmätt sessionseffekt","de":"Prognose aus gemessener Sitzungsleistung","es":"Previsión según la potencia medida de la sesión"}))MC_TEXT[locale]["Forecast from measured session power"]=label;
@@ -3040,6 +3041,9 @@ class RobotixMultiChargeCard extends HTMLElement {
   ownerFacts(container,scope,record,primaryFields=[]){
     // Every accepted persisted field appears under the one owning Device.
     // Details are compact by default and fold independently by stable ID.
+    const desired=this.savedConfig();
+    record=(scope==="controller"?desired?.controller:
+      desired?.[scope==="asset"?"assets":"chargers"]?.find(row=>row.id===record.id))||record;
     const groups=MC_OWNER_GROUPS[scope]||[];
     const wrapper=mcEl("section","owner-inventory");
     const covered=new Set(),readers=new Map();
@@ -3642,7 +3646,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const editor=mcEl("div","details assignment-editor");
       const revision=this.settingsRevision();
       editor.append(mcEl("p","muted small",
-        mcTr("Saved · waiting for safe application")));
+        mcTr("Changes are applied when safe")));
       if(candidates.length){
         const chooser=mcEl("select");
         chooser.setAttribute("aria-label",mcTr("Select charger"));

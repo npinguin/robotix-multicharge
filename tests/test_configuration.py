@@ -664,6 +664,11 @@ class ConfigurationTests(unittest.TestCase):
             *before["chargers"][1:],
         ]})
         self.assertFalse(is_in_place_runtime_preference_change(before, structural))
+        meter_only = validate_configuration({**before, "chargers": [
+            {**before["chargers"][0], "energy_entity": "sensor.import_register"},
+            *before["chargers"][1:],
+        ]})
+        self.assertTrue(is_in_place_runtime_preference_change(before, meter_only))
 
     def test_plan_display_preferences_cannot_change_physical_runtime(self):
         from multicharge_configuration_tests.configuration import (

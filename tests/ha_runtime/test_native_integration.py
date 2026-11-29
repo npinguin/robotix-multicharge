@@ -1361,13 +1361,26 @@ async def test_native_options_menu_expert_prefill_save_and_reject_unsafe(
     blocked = await hass.config_entries.options.async_configure(
         screen["flow_id"], {"yaml_text": json.dumps(unsafe)},
     )
-    assert blocked["type"] == FlowResultType.FORM
-    assert blocked["errors"]["base"] != "invalid_config"
+    assert blocked["type"] == FlowResultType.CREATE_ENTRY
     assert entry.options["configuration"] == actual
+    assert entry.options["pending_configuration"] == validate_configuration(unsafe)
+    # Reopen native editor while physically busy: saved desired values
+    # must survive without taking control of the energized external output.
+    reopened = await hass.config_entries.options.async_init(entry.entry_id)
+    pending_form = await hass.config_entries.options.async_configure(
+        reopened["flow_id"], {"next_step_id": "yaml"},
+    )
+    marker = next(k for k in pending_form["data_schema"].schema if str(k) == "yaml_text")
+    assert validate_configuration(json.loads(marker.default())) == validate_configuration(unsafe)
+    assert hass.states.get("switch.wall").state == "on"
     hass.states.async_set("switch.wall", "off")
     await hass.async_block_till_done()
+    assert "pending_configuration" not in entry.options
+    assert entry.options["configuration"] == validate_configuration(unsafe)
 
     # Concurrent changes cannot be overwritten by an older open form.
+    screen = pending_form
+    actual = entry.options["configuration"]
     hass.config_entries.async_update_entry(entry, options={
         **entry.options,
         "configuration": validate_configuration({
@@ -2949,23 +2962,19 @@ async def test_ha_idle_rebind_is_atomic_and_keeps_logical_device_ids(hass: HomeA
     hass.states.async_set("sensor.c1_power", "2000",
                           {"unit_of_measurement": "W"})
     await hass.async_block_till_done()
-    with pytest.raises(ValueError, match="charger_busy"):
-        await apply_native_preference(
-            hass, entry, runtime, "charger", "c2", {"asset": "a"},
-            expected_revision=previous_revision,
-        )
-    assert entry.options.get("configuration") is None
-    assert runtime.configuration["chargers"][0]["asset"] == "a"
-
-    # Explicit fresh observed idle evidence enables a single atomic rebind.
-    hass.states.async_set("sensor.c1_power", "0",
-                          {"unit_of_measurement": "W"})
-    await hass.async_block_till_done()
     revision = await apply_native_preference(
         hass, entry, runtime, "charger", "c2", {"asset": "a"},
         expected_revision=previous_revision,
     )
+    assert entry.options.get("configuration") is None
+    assert configuration_revision(entry.options["pending_configuration"]) == revision
+    assert runtime.configuration["chargers"][0]["asset"] == "a"
+
+    # Explicit fresh observed idle evidence applies the already saved change.
+    hass.states.async_set("sensor.c1_power", "0",
+                          {"unit_of_measurement": "W"})
     await hass.async_block_till_done()
+    assert "pending_configuration" not in entry.options
     assert configuration_revision(runtime.configuration) == revision
     assert runtime is hass.data[DOMAIN][entry.entry_id], (
         "Idle-only assignment must not reload/STOP an unrelated HA device"
@@ -3156,14 +3165,18 @@ async def test_native_ha_service_injects_context_for_real_vehicle_quick_action(
             {"unit_of_measurement": "W"},
         )
         await hass.async_block_till_done()
-        with pytest.raises(ValueError, match="charger_busy"):
-            await hass.services.async_call(
-                "select", "select_option",
-                {"entity_id": vehicle, "option": "Car A"},
-                blocking=True, context=Context(user_id="admin"),
-            )
+        await hass.services.async_call(
+            "select", "select_option",
+            {"entity_id": vehicle, "option": "Car A"},
+            blocking=True, context=Context(user_id="admin"),
+        )
         assert entry.options["configuration"]["chargers"][0]["asset"] == "b"
+        assert entry.options["pending_configuration"]["chargers"][0]["asset"] == "a"
         assert hass.states.get("switch.real_quick").state == "off"
+        hass.states.async_set("sensor.real_quick_power", "0", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert "pending_configuration" not in entry.options
+        assert entry.options["configuration"]["chargers"][0]["asset"] == "a"
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert float(hass.states.get(interval).state) == 7
@@ -3318,8 +3331,11 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     proposed = configuration_revision(competing)
     with patch.object(runtime._control_store, "async_save", side_effect=OSError("Store unavailable")):
         failed = await yaml_ws(json.dumps(older), proposed)
-        assert failed["success"] is False
+        assert failed["success"] is True
     assert entry.options["configuration"] == competing
+    assert entry.options["pending_configuration"] == older
+    cancelled = await yaml_ws(json.dumps(competing), failed["result"]["expected_revision"])
+    assert cancelled["success"] and "pending_configuration" not in entry.options
     changed = competing
     text = json.dumps(changed, indent=2)
 
@@ -3331,14 +3347,25 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     unsafe = json.loads(text)
     unsafe["chargers"][0]["control_owner"] = "multicharge"
     unsafe["chargers"][0]["physical_commissioned"] = True
-    denied = await yaml_ws(json.dumps(unsafe), proposed)
-    assert denied["success"] is False
+    enabled = await yaml_ws(json.dumps(unsafe), proposed)
+    assert enabled["success"], enabled
     assert entry.options["configuration"]["chargers"][0]["control_owner"] == "external"
+    assert entry.options["pending_configuration"]["chargers"][0]["control_owner"] == "multicharge"
+    await client.send_json({"id": 900, "type": "robotix_multicharge/get_plan",
+                            "day": "today", "include_history": False})
+    pending_read = await client.receive_json()
+    assert pending_read["success"]
+    assert pending_read["result"]["saved_configuration_revision"] == enabled["result"]["expected_revision"]
+    assert pending_read["result"]["configuration_revision"] == proposed
+    # Reopening HA while the externally owned switch is energized preserves
+    # the applied owner and durable desired edit; no duplicate writer.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.options["pending_configuration"]["chargers"][0]["control_owner"] == "multicharge"
+    assert hass.data[DOMAIN][entry.entry_id].configuration["chargers"][0]["control_owner"] == "external"
     hass.states.async_set(control, "off")
     await hass.async_block_till_done()
-    enabled = await yaml_ws(json.dumps(unsafe), proposed)
-    assert enabled["success"] is True
-    await hass.async_block_till_done()
+    assert "pending_configuration" not in entry.options
     assert entry.options["configuration"]["chargers"][0]["control_owner"] == "multicharge"
 
     # Exact reported regression: energy-source correction on an existing
@@ -3355,6 +3382,7 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     assert corrected["success"], corrected
     await hass.async_block_till_done()
     after = hass.data[DOMAIN][entry.entry_id]
+    assert after is before, "An energy binding edit does not require integration reload"
     assert after.configuration == validate_configuration(meter_corrected)
     assert entry.options["configuration"] == after.configuration
     assert hass.states.get(control).state == "off"
@@ -3459,19 +3487,19 @@ async def test_native_discovery_activation_and_reload_through_websocket(
     hass.states.async_set(switch, "on")
     hass.states.async_set(power, "2000", power_attrs)
     await hass.async_block_till_done()
-    denied = await ws("update_settings", scope="charger", target_id="native",
-                      structural=True, changes={"control_owner": "multicharge"},
-                      expected_revision=readback["configuration_revision"])
-    assert not denied["success"] and "CHARGER_BUSY_STOP_FIRST" in denied["error"]["message"]
-    assert entry.options["configuration"]["chargers"][0]["control_owner"] == "external"
-    hass.states.async_set(switch, "off")
-    hass.states.async_set(power, "0", power_attrs)
-    await hass.async_block_till_done()
     enabled = await ws("update_settings", scope="charger", target_id="native",
                        structural=True, changes={"control_owner": "multicharge"},
                        expected_revision=readback["configuration_revision"])
     assert enabled["success"], enabled
+    assert entry.options["configuration"]["chargers"][0]["control_owner"] == "external"
+    assert entry.options["pending_configuration"]["chargers"][0]["control_owner"] == "multicharge"
+    waiting = await read()
+    assert waiting["saved_configuration_revision"] == enabled["result"]["expected_revision"]
+    assert waiting["charger_states"]["native"]["activation"] == "inactive"
+    hass.states.async_set(switch, "off")
+    hass.states.async_set(power, "0", power_attrs)
     await hass.async_block_till_done()
+    assert "pending_configuration" not in entry.options
     confirmed = await read()
     assert confirmed["configuration_revision"] == enabled["result"]["expected_revision"]
     assert confirmed["charger_states"]["native"]["activation"] == "active"
