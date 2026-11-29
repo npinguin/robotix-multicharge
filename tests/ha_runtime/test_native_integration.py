@@ -1441,9 +1441,9 @@ async def test_native_expert_save_four_external_adjustable_chargers_without_gues
             ("wall_a", "Wall A"), ("wall_b", "Wall B"),
             ("outside", "Outside"),
         ))] + [{
-            "id": "utility_plug", "name": "Utility Plug",
+            "id": "fixture_fixed_plug", "name": "Test fixed plug",
             "kind": "on_off", "rated_power_kw": 2,
-            "control_entity": "switch.utility_plug",
+            "control_entity": "switch.fixture_fixed_plug",
             "connected_entity": "sensor.utility_connected",
             "power_entity": "sensor.utility_power",
             "energy_entity": "sensor.utility_session_energy",
@@ -1780,7 +1780,7 @@ async def test_optional_one_click_install_and_native_guided_configure(
     hass.states.async_set("sensor.wallbox_test_power", "0", {"unit_of_measurement": "kW"})
     charger = await hass.config_entries.options.async_configure(
         new_charger["flow_id"], {
-            "action": "save", "id": "garage_white", "name": "Garage White",
+            "action": "save", "id": "fixture_ac_primary", "name": "Test AC charger",
             "kind": "on_off", "rated_power_kw": 3.6,
             "control_entity": "switch.wallbox_test",
             "power_entity": "sensor.wallbox_test_power",
@@ -1788,18 +1788,18 @@ async def test_optional_one_click_install_and_native_guided_configure(
     )
     assert charger["type"] == FlowResultType.CREATE_ENTRY, charger.get("errors")
     await hass.async_block_till_done()
-    assert entry.options["configuration"]["chargers"][0]["id"] == "garage_white"
+    assert entry.options["configuration"]["chargers"][0]["id"] == "fixture_ac_primary"
     assert entry.options["configuration"]["chargers"][0]["control_owner"] == "multicharge"
 
     choose_existing = await menu_step("charger_pick")
     assert choose_existing["data_schema"].schema
     edit_charger = await hass.config_entries.options.async_configure(
-        choose_existing["flow_id"], {"selected": "garage_white"},
+        choose_existing["flow_id"], {"selected": "fixture_ac_primary"},
     )
     assert edit_charger["step_id"] == "charger"
     name_marker = next(k for k in edit_charger["data_schema"].schema
                        if str(k) == "name")
-    assert name_marker.default() == "Garage White"
+    assert name_marker.default() == "Test AC charger"
     edited_charger = await hass.config_entries.options.async_configure(
         edit_charger["flow_id"], {"action": "save", "name": "White Wallbox",
                                  "kind": "on_off", "rated_power_kw": 3.6,
@@ -1808,7 +1808,7 @@ async def test_optional_one_click_install_and_native_guided_configure(
     assert edited_charger["type"] == FlowResultType.CREATE_ENTRY, edited_charger.get("errors")
     await hass.async_block_till_done()
     saved_charger = entry.options["configuration"]["chargers"][0]
-    assert saved_charger["id"] == "garage_white"
+    assert saved_charger["id"] == "fixture_ac_primary"
     assert saved_charger["name"] == "White Wallbox"
     assert saved_charger["control_entity"] == "switch.wallbox_test"
 
@@ -1818,14 +1818,14 @@ async def test_optional_one_click_install_and_native_guided_configure(
     )
     saved_asset = await hass.config_entries.options.async_configure(
         new_asset["flow_id"], {
-            "action": "save", "id": "audi_q8", "name": "Audi Q8",
+            "action": "save", "id": "fixture_vehicle_primary", "name": "Test vehicle",
             "kind": "car", "soc_entity": "sensor.audi_oem_soc",
             "target_soc": 80,
         },
     )
     assert saved_asset["type"] == FlowResultType.CREATE_ENTRY, saved_asset.get("errors")
     await hass.async_block_till_done()
-    assert entry.options["configuration"]["assets"][0]["id"] == "audi_q8"
+    assert entry.options["configuration"]["assets"][0]["id"] == "fixture_vehicle_primary"
     assert entry.options["configuration"]["assets"][0]["soc_entity"] == "sensor.audi_oem_soc"
 
     source_form = await menu_step("energy")
@@ -1843,19 +1843,19 @@ async def test_optional_one_click_install_and_native_guided_configure(
     final = entry.options["configuration"]
     assert final["controller"]["current_price_entity"] == "sensor.fixture_current_price"
     assert final["controller"]["solar_power_entity"] == "sensor.fixture_solar_power"
-    assert final["assets"][0]["id"] == "audi_q8"
-    assert final["chargers"][0]["id"] == "garage_white"
+    assert final["assets"][0]["id"] == "fixture_vehicle_primary"
+    assert final["chargers"][0]["id"] == "fixture_ac_primary"
 
     choose_current_asset = await menu_step("asset_pick")
     edit_asset = await hass.config_entries.options.async_configure(
-        choose_current_asset["flow_id"], {"selected": "audi_q8"},
+        choose_current_asset["flow_id"], {"selected": "fixture_vehicle_primary"},
     )
     soc_marker = next(k for k in edit_asset["data_schema"].schema
                       if str(k) == "soc_entity")
     assert soc_marker.default() == "sensor.audi_oem_soc"
     update_asset = await hass.config_entries.options.async_configure(
         edit_asset["flow_id"], {
-            "action": "save", "name": "Audi Q8", "kind": "car",
+            "action": "save", "name": "Test vehicle", "kind": "car",
             "target_soc": 85,
         },
     )
@@ -1868,7 +1868,7 @@ async def test_optional_one_click_install_and_native_guided_configure(
 
     choose_current_charger = await menu_step("charger_pick")
     delete_form = await hass.config_entries.options.async_configure(
-        choose_current_charger["flow_id"], {"selected": "garage_white"},
+        choose_current_charger["flow_id"], {"selected": "fixture_ac_primary"},
     )
     deleted = await hass.config_entries.options.async_configure(
         delete_form["flow_id"], {"action": "delete", "name": "White Wallbox",
@@ -1880,10 +1880,10 @@ async def test_optional_one_click_install_and_native_guided_configure(
 
     choose_current_asset = await menu_step("asset_pick")
     delete_asset = await hass.config_entries.options.async_configure(
-        choose_current_asset["flow_id"], {"selected": "audi_q8"},
+        choose_current_asset["flow_id"], {"selected": "fixture_vehicle_primary"},
     )
     deleted_asset = await hass.config_entries.options.async_configure(
-        delete_asset["flow_id"], {"action": "delete", "name": "Audi Q8",
+        delete_asset["flow_id"], {"action": "delete", "name": "Test vehicle",
                                   "kind": "car"},
     )
     assert deleted_asset["type"] == FlowResultType.CREATE_ENTRY, deleted_asset.get("errors")
@@ -2458,9 +2458,9 @@ async def test_minimal_native_setup_then_yaml_takes_over_same_entry(hass: HomeAs
             "name": "Legacy test source",
         },
         "chargers": [{
-            "id": "garage_white", "name": "Garage White",
+            "id": "fixture_ac_primary", "name": "Test AC charger",
             "kind": "on_off", "rated_power_kw": 3.6,
-            "control_entity": "switch.garage_white",
+            "control_entity": "switch.fixture_ac_primary",
             "control_owner": "external", "physical_commissioned": False,
         }],
     })
@@ -2504,7 +2504,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     expert = {
         "Controller": {"ID": "home", "Name": "Home charging"},
         "Charger": [{
-            "Name": "Garage White",
+            "Name": "Test AC charger",
             "Charging-Session-sensor": "sensor.white_session",
             "Charging-startstop-entity": "switch.white_control",
             "Charging-amp-entity": "number.white_amps",
@@ -2564,7 +2564,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     )
     devices = dr.async_get(hass)
     before = devices.async_get_device_by_identifier(
-        (DOMAIN, "charger/garage_white"), entry.entry_id
+        (DOMAIN, "charger/fixture_ac_primary"), entry.entry_id
     )
     assert before is not None
     before_id = before.id
@@ -2600,7 +2600,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     assert entry.data["configuration"]["chargers"][0]["physical_commissioned"] is False
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
     assert devices.async_get_device_by_identifier(
-        (DOMAIN, "charger/garage_white"), entry_id
+        (DOMAIN, "charger/fixture_ac_primary"), entry_id
     ).id == before_id
     assert entry.state.value == "loaded"
 

@@ -435,7 +435,7 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_expert_json_single_objects_and_optional_inputs(self):
         cfg = normalize_expert_json({
-            "Charger": {"Name": "Utility Plug",
+            "Charger": {"Name": "Test fixed plug",
                         "Charging-startstop-entity": "switch.utility"},
             "ChargingAsset": {"Name": "Second car", "Asset type": "Véhicule"},
         })
@@ -967,9 +967,9 @@ class ConfigurationTests(unittest.TestCase):
                     ("charger_outside", "Outside charger"),
                 ))
             ] + [{
-                "id": "utility_plug", "name": "Utility Plug", "kind": "on_off",
+                "id": "fixture_fixed_plug", "name": "Test fixed plug", "kind": "on_off",
                 "rated_power_kw": 2,
-                "control_entity": "switch.utility_plug",
+                "control_entity": "switch.fixture_fixed_plug",
                 "connected_entity": "sensor.utility_connection",
                 "power_entity": "sensor.utility_power",
                 "energy_entity": "sensor.utility_energy",
@@ -1417,13 +1417,13 @@ class YamlEditorConfigurationTests(unittest.TestCase):
         updated = prepare_expert_yaml_revision(old, {
             "controller": {"name": "Updated"},
             "assets": [{"id": "guest", "requested_kwh": 2.0}],
-            "chargers": [{"id": "white", "name": "Garage White"}],
+            "chargers": [{"id": "white", "name": "Test AC charger"}],
         }, "merge")
         self.assertEqual(updated["controller"]["name"], "Updated")
         self.assertEqual(len(updated["chargers"]), 2)
         self.assertEqual(len(updated["assets"]), 2)
         self.assertEqual(updated["chargers"][0]["asset"], "family")
-        self.assertEqual(updated["chargers"][0]["name"], "Garage White")
+        self.assertEqual(updated["chargers"][0]["name"], "Test AC charger")
         self.assertEqual(updated["assets"][1]["requested_kwh"], 2)
         self.assertEqual(old["chargers"][0]["name"], "White")
         with self.assertRaisesRegex(ValueError, "duplicate"):

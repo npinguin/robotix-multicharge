@@ -130,7 +130,7 @@ no other charging integration is required, inspected or managed.
 ## Community HACS TEST installation and closing-iteration evidence
 
 Robotix MultiCharge is a **single MIT-licensed community integration**. It installs
-from source; no precompiled runtime, paid Robotix services or separate mirror.
+from source; no precompiled runtime, paid external services or separate mirror.
 
 For the v0.1.32 HACS TEST candidate (v0.1.31 **with the matching pre-upgrade HA backup** is the rollback), only after the authorized GitHub prerelease is available, open HACS in Home Assistant and add
 `https://github.com/npinguin/robotix-multicharge` as a **custom Integration

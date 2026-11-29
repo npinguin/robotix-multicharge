@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
@@ -57,12 +58,15 @@ class PackageTest(unittest.TestCase):
                            else [node.module or ""] if isinstance(node, ast.ImportFrom)
                            and node.level == 0 else [])
                 for module in modules:
-                    if module.startswith("custom_components."):
-                        self.assertTrue(
-                            module == "custom_components.robotix_multicharge"
-                            or module.startswith("custom_components.robotix_multicharge."),
-                            f"{path.name}:{node.lineno}: foreign integration import",
-                        )
+                    root = module.split(".", 1)[0]
+                    # The only non-stdlib libraries are supplied by Home Assistant.
+                    native = {"homeassistant", "aiohttp", "voluptuous", "yaml"}
+                    own = (module == "custom_components.robotix_multicharge"
+                           or module.startswith("custom_components.robotix_multicharge."))
+                    self.assertTrue(
+                        own or root in sys.stdlib_module_names or root in native,
+                        f"{path.name}:{node.lineno}: unsupported runtime import {module}",
+                    )
         # This product's own repository and explicitly reviewed public upstream
         # projects are the only repository references in its public documents.
         public_repositories = {"npinguin/robotix-multicharge",

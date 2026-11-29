@@ -482,12 +482,12 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     // Source tests separately prove the actual planner's 192-quarter result.
     const a=assets[0],c=devices[0],start="2026-11-24T20:45:00+01:00";
     data.start="2026-11-24T00:00:00+01:00";data.end="2026-11-26T00:00:00+01:00";
-    Object.assign(a,{name:"Audi Q8",target_soc:95,capacity_kwh:20,charge_efficiency:0.9,
+    Object.assign(a,{name:"Test vehicle",target_soc:95,capacity_kwh:20,charge_efficiency:0.9,
       ready_by:"2026-11-25T06:00:00+01:00",ready_by_repeat:"daily",plan_color:"blue"});
     delete a.requested_kwh;
     observations.assets[a.id].soc.value=88;
     observations.assets[a.id].next_ready_by=a.ready_by;
-    c.name="Garage Black";
+    c.name="Test secondary charger";
     data.configuration.controller.mode="Automatic";
     data.goal_assessments={[c.id]:{asset_id:a.id,status:"achievable",conditional:true,
       assumption:"IF_ACTIVATED",reason:"PROPOSED",deadline:a.ready_by,
