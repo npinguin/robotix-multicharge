@@ -1113,10 +1113,7 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
                           for p in prices if p is not None}
             price = (prices[0] if prices and all(p is not None for p in prices)
                      and len(signatures) == 1 else None)
-            overlapping = [(left, right, asset) for left, right, asset in attribution
-                           if left < b and right > a]
-            asset = (overlapping[0][2] if len(overlapping) == 1
-                     and overlapping[0][0] <= a and overlapping[0][1] >= b else None)
+            asset = _exclusive_session_asset(attribution, a, b)
             blocks.append((a, b, delta, price, asset))
     # A repeated source epoch can reference the same samples. Retain each
     # physical increment once; overlapping source claims were rejected above.
@@ -1254,7 +1251,7 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
     sessions = {}
     for row in (*receipts, *(dict(row, charger_id=uid)
                               for uid, row in (active_sessions or {}).items())):
-        if not row.get("asset_id") or (row.get("ended_at") is not None
+        if (row.get("ended_at") is not None
                 and row.get("physical_stop_confirmed") is not True):
             continue
         try:
@@ -1264,7 +1261,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                 continue
             a, b = a.astimezone(timezone.utc), b.astimezone(timezone.utc)
             if a < b and a < last and b > first:
-                sessions.setdefault(row["charger_id"], []).append((a, b, row["asset_id"]))
+                # Anonymous confirmed sessions compete with assigned ones.
+                sessions.setdefault(row["charger_id"], []).append((a, b, row.get("asset_id")))
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
 
@@ -1678,7 +1676,11 @@ async def read_actual_history(hass, configuration, start, end, *,
             # Pure Recorder projections can be CPU-heavy with frequent power
             # samples; never occupy the HA event loop or its physical guards.
             valued = {}
-            if historical is not None and quotes:
+            metrics = _receipt_view_metrics(
+                historical, bindings, selected, history_first, history_end, now,
+                session_receipts, active_sessions, quotes, asset_id, energy_bindings,
+            )
+            if include_valuations and historical is not None and quotes:
                 for receipt in session_receipts:
                     charger = receipt.get("charger_id")
                     if (charger not in selected
@@ -1693,27 +1695,35 @@ async def read_actual_history(hass, configuration, start, end, *,
                             continue
                     except (KeyError, ValueError, TypeError, OverflowError):
                         continue
-                    source = _binding_for_interval(bindings.get(charger, ()), started, ended)
-                    if not source:
-                        continue
-                    evidence = _estimated_session_variable_cost(
-                        historical.get(source, []), receipt, tuple(
-                            row for row in quotes if row.start < ended and row.end > started
-                        ), now,
-                    )
-                    if evidence is not None:
-                        valued[(charger, receipt["started_at"],
-                                receipt["ended_at"])] = evidence
+                    key = (charger, receipt["started_at"], receipt["ended_at"])
+                    metric = metrics.get(key, {})
+                    # Keep the legacy, stricter effective-only receipt fields,
+                    # but consume the same exclusive-source/receipt valuation
+                    # rather than integrate the physical power a second time.
+                    if (receipt.get("physical_stop_confirmed") is True
+                            and receipt.get("energy_quality") == "measured"
+                            and type(receipt.get("actual_energy_kwh")) in (int, float)
+                            and isfinite(receipt["actual_energy_kwh"])
+                            and receipt["actual_energy_kwh"] >= 0
+                            and ended-started <= timedelta(hours=48)
+                            and metric.get("peak_power_kw") is not None
+                            and metric.get("estimated_cost_basis") == "effective"
+                            and metric.get("estimated_cost") is not None
+                            and all(q.basis == "effective" for q in quotes
+                                    if q.start < ended and q.end > started)):
+                        valued[key] = {
+                            "estimated_variable_cost": metric["estimated_cost"],
+                            "estimated_variable_cost_currency": metric["estimated_cost_currency"],
+                            "estimated_variable_cost_energy_kwh": metric["observed_energy_kwh"],
+                            "estimated_variable_cost_quality": "observed_power_integral_effective_tariff",
+                            "estimated_variable_cost_basis": "indicative_variable_energy_only",
+                        }
             if not include_observed_sessions:
                 return (rows, quality, valued)
             observed = (_observed_session_rows(
                 historical, bindings, selected, history_first, history_end, now,
                 session_receipts, active_sessions, quotes, energy_bindings,
             ) if asset_id is None else [])
-            metrics = _receipt_view_metrics(
-                historical, bindings, selected, history_first, history_end, now,
-                session_receipts, active_sessions, quotes, asset_id, energy_bindings,
-            )
             result = (rows, quality, valued, observed, metrics)
             if include_session_partition:
                 result += (session_day_partition(historical, bindings, configuration, first, history_end, quotes,
