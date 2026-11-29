@@ -421,6 +421,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
         end = datetime.fromisoformat(data["end"].replace("Z", "+00:00"))
         result = deepcopy(runtime.read_plan(
             start, end, charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
+            technical=True,
         ))
         snapshot_at = datetime.now(timezone.utc)
         if data.get("include_history", True):
