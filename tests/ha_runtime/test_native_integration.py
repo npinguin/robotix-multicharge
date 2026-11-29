@@ -2320,6 +2320,17 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     assert [action for action, _ in commands if action != "current"] == ["start"]
     assert runtime.executor.completed_sessions() == []
     assert runtime.executor._accepted["drive"]["end"] == initial.replace(minute=45)
+    # Changing the meter of the active session is also a valid Save, but its
+    # existing cumulative baseline must not be reinterpreted. Reconcile
+    # the saved edit automatically after the original session ends.
+    pending_revision = await apply_native_preference(
+        hass, entry, runtime, "charger", "drive",
+        {"energy_entity": "sensor.cont_replacement_meter"},
+        expected_revision=configuration_revision(runtime.configuration), structural=True,
+    )
+    assert configuration_revision(entry.options["pending_configuration"]) == pending_revision
+    assert runtime.configuration["chargers"][0]["energy_entity"] == "sensor.cont_meter"
+    assert hass.states.get("switch.cont_drive").state == "on"
 
     # HA's native timer may fire when the frozen clock advances, even without
     # an explicit test event. Make the next quarter genuinely ineligible.
@@ -2348,6 +2359,11 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     assert [action for action, _ in commands if action != "current"] == ["start", "stop"]
     assert not runtime.executor.session_snapshot()
     assert len(runtime.executor.completed_sessions()) == 1
+    assert runtime.executor.completed_sessions()[0]["meter_entity"] == "sensor.cont_meter"
+    assert "pending_configuration" not in entry.options
+    assert configuration_revision(runtime.configuration) == pending_revision
+    assert runtime.energy_bindings["drive"][-1]["entity"] == "sensor.cont_replacement_meter"
+    assert hass.data[DOMAIN][entry.entry_id] is runtime
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
