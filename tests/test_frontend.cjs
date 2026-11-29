@@ -174,6 +174,27 @@ function find(node,tag,label){
   });
   return found;
 }
+// The same card shows real partial measurements without calling the
+// covered financial energy a full session total.
+{
+  const card=new Card();card._data={timezone:"UTC"};
+  const root=document.createElement("div");
+  card.sessionMetrics(root,{elapsed_minutes:30,actual_energy_kwh:null,
+    observed_portion:{energy_kwh:0.333333,duration_minutes:15,average_power_kw:1.333333,
+      peak_power_kw:2,power_duration_minutes:15}},false,true);
+  const displayed=content(root);
+  for(const value of ["0.33 kWh","1.33 kW","2.00 kW","15.0 min","Partial coverage"])
+    assert.ok(displayed.includes(value),value);
+  const full=document.createElement("div");
+  card.sessionMetrics(full,{elapsed_minutes:30,actual_energy_kwh:0.8,average_power_kw:1.6,
+    observed_portion:{energy_kwh:0.33,duration_minutes:15,average_power_kw:1.33,
+      peak_power_kw:2,power_duration_minutes:15}},false,true);
+  assert.ok(content(full).includes("0.80 kWh")&&content(full).includes("1.60 kW"));
+  assert.ok(!content(full).includes("0.33 kWh"));
+  const missing=document.createElement("div");
+  card.sessionMetrics(missing,{elapsed_minutes:30,estimated_covered_energy_kwh:0.3},false,true);
+  assert.ok(content(missing).includes("Unknown")&&!content(missing).includes("0.30 kWh"));
+}
 function ownerDraft(root,key){
   let result;visit(root,node=>{if(node.attributes["data-owner-editor"]===key)result=node;});return result;
 }

@@ -772,9 +772,11 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                         metrics["average_power_kw"] = round(recovered["meter_energy_kwh"]*60/duration, 6)
             source_shared = any(other != uid and left < b and right > a
                                 for other, left, right in power_claims.get(source, ()))
-            segments = (_covered_power_segments(historical.get(source, ()), a, b)
-                        if source and not source_shared else None)
-            if segments:
+            spans = (_power_spans(historical.get(source, ()), a, b)
+                     if source and not source_shared else [])
+            segments = [span for span in spans if span[2] is not None]
+            complete_power = bool(spans) and len(segments) == len(spans)
+            if complete_power:
                 metrics["peak_power_kw"] = round(max(power for _, _, power in segments), 6)
                 measured = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
                 # The cost estimator's denominator is the same observed power
@@ -783,7 +785,7 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                 if energy is None and "recovered_meter" not in metrics:
                     metrics["average_power_kw"] = round(measured*60/duration, 6)
                 metrics.update(_run_valuation(segments, quotes, partition=partition) or {})
-            elif energy_bindings and uid in energy_bindings:
+            if not complete_power or "estimated_cost" not in metrics:
                 # Same source/ownership/price reconciliation as civil costs.
                 # No peak power from cumulative energy or guessed time split.
                 bucket = daily_costs(
@@ -797,11 +799,25 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                 # integral. Do not label conflicting energy as full coverage.
                 if type(energy) in (int, float) and isfinite(energy) and abs(measured-energy) > 0.0001:
                     complete = False
-                if complete:
+                if complete and not complete_power:
                     metrics["observed_energy_kwh"] = round(measured, 6)
                     if energy is None and "recovered_meter" not in metrics:
                         metrics["average_power_kw"] = round(measured*60/duration, 6)
                     metrics["energy_evidence"] = "reconciled_native_meter"
+                # Preserve the same physical bucket even when its total is
+                # incomplete. Keep it separate from full receipt/valuation
+                # fields; a priced subset is not total observed energy.
+                seconds = bucket["observed_seconds"]
+                portion = {"as_of": b.isoformat(), "duration_minutes": round(seconds/60, 3)}
+                if seconds > 0 and not complete and not complete_power:
+                    portion.update(energy_kwh=round(measured, 6),
+                                   average_power_kw=round(measured*3600/seconds, 6))
+                if segments and not complete_power:
+                    portion.update(peak_power_kw=round(max(power for _, _, power in segments), 6),
+                                   power_duration_minutes=round(sum(
+                                       (right-left).total_seconds() for left, right, _ in segments)/60, 3))
+                if "energy_kwh" in portion or "peak_power_kw" in portion:
+                    metrics["observed_portion"] = portion
                 pairs = bucket["valuations"]
                 if len(pairs) == 1:
                     (currency, basis), (cost, priced) = next(iter(pairs.items()))
@@ -864,6 +880,8 @@ def session_financial_evidence(row, phase, observed_only=False):
             round(cost/energy, 6) if cost is not None
             and type(energy) in (int, float) and isfinite(energy) and energy > 0 else None),
     }
+    if row.get("observed_portion") is not None:
+        projection["observed_portion"] = row["observed_portion"]
     return projection
 
 

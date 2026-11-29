@@ -1596,7 +1596,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const prior=new Map([...(source.completed_sessions||[]),...(source.recent_completed_sessions||[])].map(r=>[key(r),r]));
     const fields=["estimated_variable_cost","estimated_variable_cost_currency","estimated_variable_cost_quality",
       "estimated_cost","estimated_cost_currency","estimated_cost_basis","estimated_covered_cost","estimated_covered_energy_kwh","estimated_variable_cost_energy_kwh","observed_energy_kwh",
-      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter"];
+      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter","observed_portion"];
     for(const row of [...(target.completed_sessions||[]),...(target.recent_completed_sessions||[])]){
       const earlier=prior.get(key(row));
       if(earlier)for(const k of fields)if(earlier[k]!==undefined)row[k]=earlier[k];
@@ -3677,7 +3677,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!session||(assetId!==null&&session.asset_id!==assetId))return;
     const panel=mcEl("div");
     mcPair(panel,"Start",mcTime(session.started_at,this._data.timezone));
-    this.sessionMetrics(panel,session,false,true);
+    // Reuse the matching background financial snapshot while the bounded
+    // history request is pending; never use another session's priced kWh.
+    const financial=this._data.session_costs?.charger?.[charger.id]?.active;
+    const portion=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id?
+      financial.observed_portion:null;
+    const evidence=portion&&(!session.observed_portion||
+      String(portion.as_of)>String(session.observed_portion.as_of))?
+      {...session,observed_portion:portion}:session;
+    this.sessionMetrics(panel,evidence,false,true);
     if(!session.resident_override){
       const goal=session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:
         session.requested_kwh!=null?session.requested_kwh+" kWh":session.requested_duration_minutes!=null?
@@ -4252,13 +4260,18 @@ class RobotixMultiChargeCard extends HTMLElement {
     const derived=row.observed_energy_kwh;
     const duration=observed?row.observed_duration_minutes:(row.duration_minutes??row.elapsed_minutes);
     const avg=row.average_power_kw??(typeof meter==="number"&&duration>0?meter*60/duration:null);
+    const portion=row.observed_portion;
+    const partial=(label,value)=>mcTr(label)+(Number.isFinite(value)?" · "+mcTr("Partial coverage"):"");
     const grid=mcEl("div","session-metrics");
     const metrics=[
-      [recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
-        typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived,"kWh")],
+      [meter==null&&derived==null&&Number.isFinite(portion?.energy_kwh)?
+        partial("Measured energy",portion.energy_kwh):
+        recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
+        typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived??portion?.energy_kwh,"kWh")],
       ["Duration",typeof duration==="number"&&duration>0&&duration<1?
         num(Math.max(1,Math.round(duration*60)),"s",0):num(duration,"min",1)],
-      ["Average power",num(avg,"kW")],["Peak power",num(row.peak_power_kw,"kW")],
+      [avg==null?partial("Average power",portion?.average_power_kw):"Average power",num(avg??portion?.average_power_kw,"kW")],
+      [row.peak_power_kw==null?partial("Peak power",portion?.peak_power_kw):"Peak power",num(row.peak_power_kw??portion?.peak_power_kw,"kW")],
       [typeof row.cost==="number"?"Verified energy cost":typeof row.estimated_variable_cost==="number"?"Indicative variable energy cost":"Estimated energy cost",
         num(row.cost??row.estimated_cost??row.estimated_variable_cost,
         row.currency??row.estimated_cost_currency??row.estimated_variable_cost_currency??"")]];
@@ -4266,6 +4279,14 @@ class RobotixMultiChargeCard extends HTMLElement {
       const cell=mcEl("div","goal-metric");cell.append(mcEl("span","muted small",mcTr(label)),mcEl("strong","",value));grid.append(cell);
     }
     container.append(grid);
+    if(portion){
+      const coverage=[];
+      if(meter==null&&derived==null&&Number.isFinite(portion.energy_kwh))
+        coverage.push(mcTr("Measured energy")+": "+num(portion.duration_minutes,"min",1));
+      if(row.peak_power_kw==null&&Number.isFinite(portion.peak_power_kw))
+        coverage.push(mcTr("Peak power")+": "+num(portion.power_duration_minutes,"min",1));
+      if(coverage.length)container.append(mcEl("p","muted small",mcTr("Partial coverage")+" · "+coverage.join(" · ")));
+    }
     if(!omitCost&&typeof row.cost!=="number"&&(typeof row.estimated_cost==="number"||typeof row.estimated_variable_cost==="number"))
       container.append(mcEl("p","muted small",mcTr("Power-derived estimate, not a bill")+" · "+
         (row.estimated_cost_basis||"effective")));
