@@ -1222,10 +1222,12 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         rejected = await rt.executor.execute("evse", "start")
         self.assertEqual(rejected["status"], "rejected")
         self.assertEqual(services.calls, [])
-        # The separately authorized finite on/off duration is still supported
-        # without pretending that the relay or declaration proves presence.
-        outcome = await rt.executor.execute("evse", "start", manual_request={"duration_minutes": 10})
-        self.assertEqual(outcome["status"], "confirmed")
+        # The separately authorized resident finite on/off duration is still
+        # supported without pretending that the relay proves presence.
+        # The legacy one-off START is intentionally unassigned-only.
+        outcome = await rt.executor.execute("evse", "manual_start",
+                                           manual_request={"duration_minutes": 10})
+        self.assertEqual(outcome["status"], "confirmed", outcome)
         self.assertEqual(rt.charger_states()["evse"]["connection_state"], "unknown")
         rt.executor._sessions["evse"]["started_at"] -= timedelta(minutes=11)
         await rt.executor.supervise()
