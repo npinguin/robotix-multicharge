@@ -23,6 +23,7 @@ from .const import (DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, MIN_AC_CURRENT_A,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
                     DEFAULT_OPPORTUNISTIC_KIND)
 from .history import receipt_overlaps
+from .contracts import PlannedChargeSlot
 from .planner import (resolve_recurring_ready_by, charging_window_allows,
                       qualified_price_policy_cap)
 
@@ -767,6 +768,39 @@ class NativeSwitchExecutor:
 
     def snapshot(self):
         return {uid: dict(record) for uid, record in self._outcomes.items()}
+
+    def has_adjacent_accepted_grant(self, quarter_start):
+        """Whether the existing lifecycle needs to requalify a prior grant."""
+        return any(row["end"] == quarter_start for row in self._accepted.values())
+
+    def owned_session(self, charger_id):
+        """Read-only copy of the executor-owned session, preserving native times."""
+        session = self._sessions.get(charger_id)
+        return deepcopy(session) if session is not None else None
+
+    def manual_capacity_reservations(self, chargers, at):
+        """Reserve the authorized ceiling, never forecast measured draw."""
+        reservations = []
+        quarter = at.replace(minute=(at.minute // 15) * 15, second=0, microsecond=0)
+        if quarter < at:
+            quarter += timedelta(minutes=15)
+        for uid, session in self._sessions.items():
+            owner = chargers.get(uid)
+            if owner is None or session.get("manual_mode") is None:
+                continue
+            end = min(session["hard_stop_at"], at + timedelta(hours=48))
+            variable = owner.control_kind == "variable_current"
+            amps = session.get("target_current_a") if variable else owner.fixed_current_a
+            kw = (amps * owner.voltage_v * owner.phase_count / 1000
+                  if variable and amps is not None and owner.voltage_v and owner.phase_count
+                  else owner.rated_power_kw)
+            cursor = quarter
+            while cursor < end:
+                reservations.append(PlannedChargeSlot(
+                    uid, session.get("asset_id"), cursor, cursor + timedelta(minutes=15),
+                    kw, amps if variable else None))
+                cursor += timedelta(minutes=15)
+        return reservations
 
     def session_snapshot(self):
         """Only observed active sessions. ISO timestamps allow native HA consumers."""
