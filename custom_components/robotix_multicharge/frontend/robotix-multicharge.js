@@ -2573,7 +2573,6 @@ class RobotixMultiChargeCard extends HTMLElement {
   overview(container){
     const d=this._data,c=d.configuration||{},assets=c.assets||[],chargers=c.chargers||[];
     this.title(container,"Charging overview");
-    const observations=(d.observations||{}).chargers||{};
     const sources=(d.observations||{}).sources||{};
     const priced=sources.current_price||{};
     const priceLabel=priced.quality==="ok"&&typeof priced.value==="number"&&priced.currency
@@ -2582,17 +2581,20 @@ class RobotixMultiChargeCard extends HTMLElement {
     const priceKind=priced.basis==="variable_reference"?
       "Variable reference price":priced.basis==="spot"?
         "Spot price":"Current price";
-    const powers=chargers.map(x=>(observations[x.id]||{}).power_kw);
-    const complete=powers.length>0&&powers.every(x=>x&&x.quality==="ok"&&Number.isFinite(x.value));
-    const active=chargers.filter(x=>d.charger_states?.[x.id]?.charging_session==="charging").length;
-    const connected=chargers.filter(x=>d.charger_states?.[x.id]?.connection_state==="asset_connected").length;
-    const activated=chargers.filter(x=>d.charger_states?.[x.id]?.activation==="active").length;
+    // The Controller owns all aggregate counts and coverage. A missing
+    // native source must not become a browser-derived zero.
+    const aggregate=d.live||{};
+    const count=value=>Number.isFinite(value)?String(value):mcTr("Unknown");
+    const power=value=>Number.isFinite(value)?value.toFixed(2)+" kW":mcTr("Unknown");
+    const active=aggregate.charging_chargers;
+    const connected=aggregate.connected_chargers;
+    const activated=aggregate.active_chargers;
     const metrics=mcEl("div","grid");
     for(const [key,value,source] of [
-      ["Managed chargers",String(activated)],
-      ["Connected chargers",String(connected)],
-      ["Charging now",String(active)],
-      ["Actual power",complete?(powers.reduce((sum,x)=>sum+x.value,0).toFixed(2)+" kW"):"Unknown"],
+      ["Managed chargers",count(activated)],
+      ["Connected chargers",count(connected)],
+      ["Charging now",count(active)],
+      ["Actual power",power(aggregate.actual_power_kw)],
       [priceKind,priceLabel],
       ["Solar production",mcValue(sources.solar_power," kW"),sources.solar_power],
       ["Home consumption",mcValue(sources.home_power," kW"),sources.home_power],
@@ -2603,8 +2605,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(key==="Actual power"){
         const display=el.children[1];
         this.liveUpdate(()=>{
-          const current=(this._data.configuration?.chargers||[]).map(ch=>this._data.observations?.chargers?.[ch.id]?.power_kw);
-          display.textContent=current.length&&current.every(p=>p?.quality==="ok"&&Number.isFinite(p.value))?current.reduce((sum,p)=>sum+p.value,0).toFixed(2)+" kW":mcTr("Unknown");
+          display.textContent=power(this._data.live?.actual_power_kw);
         });
       }
       if(source&&source.quality!=="ok"){
@@ -2632,8 +2633,14 @@ class RobotixMultiChargeCard extends HTMLElement {
     site.append(mcEl("h3","",mcTr("Charging site")),primary);
     this.financialSummary(primary,"controller","site",folds);
     const counts=mcEl("div","row site-counts");
-    for(const [name,value] of [["Managed chargers",activated],["Connected chargers",connected],["Charging now",active]]){
-      counts.append(mcEl("span","muted small",mcTr(name)+" · "+value+(name==="Charging now"&&Number.isFinite(c.controller?.max_parallel)?" / "+c.controller.max_parallel:"")));
+    for(const [name,field] of [["Managed chargers","active_chargers"],["Connected chargers","connected_chargers"],["Charging now","charging_chargers"]]){
+      const label=mcEl("span","muted small");
+      const renderCount=()=>{
+        const current=this._data.live?.[field];
+        const limit=this._data.configuration?.controller?.max_parallel;
+        label.textContent=mcTr(name)+" · "+count(current)+(field==="charging_chargers"&&Number.isFinite(current)&&Number.isFinite(limit)?" / "+limit:"");
+      };
+      counts.append(label);this.liveUpdate(renderCount);
     }
     site.append(counts);
     site.append(chips);
@@ -3437,10 +3444,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       });
       schedule.disabled=this._settingsBusy;planning.append(schedule);
     }
-    if(planning.children.length){
-      if(!charger&&this._detailLevel==="Basic"&&this.compactOwner(charger,a))this.disclosure(block,"asset:"+a.id+":planning","Charging plan",planning);
-      else block.append(planning);
-    }
+    if(planning.children.length)block.append(planning);
     card.append(block);
     this.assetChargerAssignment(card,a,charger,chargers,assignment||block);
     if(showPlan){
