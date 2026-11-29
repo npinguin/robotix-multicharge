@@ -3341,6 +3341,26 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     await hass.async_block_till_done()
     assert entry.options["configuration"]["chargers"][0]["control_owner"] == "multicharge"
 
+    # Exact reported regression: energy-source correction on an existing
+    # managed OFF charger, optional power remains unavailable. Save and
+    # actual reload must preserve its identity and source binding epoch.
+    before = hass.data[DOMAIN][entry.entry_id]
+    old_id = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "charger/plug"), entry.entry_id).id
+    old_revision = configuration_revision(before.configuration)
+    meter_corrected = json.loads(json.dumps(before.configuration))
+    meter_corrected["chargers"][0]["energy_entity"] = "sensor.cumulative_import"
+    assert hass.states.get("sensor.unverified_plug_power") is None
+    corrected = await yaml_ws(json.dumps(meter_corrected), old_revision)
+    assert corrected["success"], corrected
+    await hass.async_block_till_done()
+    after = hass.data[DOMAIN][entry.entry_id]
+    assert after.configuration == validate_configuration(meter_corrected)
+    assert entry.options["configuration"] == after.configuration
+    assert hass.states.get(control).state == "off"
+    assert dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, "charger/plug"), entry.entry_id).id == old_id
+    assert after.energy_bindings["plug"][-1]["entity"] == "sensor.cumulative_import"
     await client.close()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
