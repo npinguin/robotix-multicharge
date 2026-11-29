@@ -99,6 +99,20 @@ def test_expert_reimport_rejects_live_writer_before_entry_mutation():
     states["switch.charger"].state = "off"
     states["sensor.charger_power"].state = "0"
     _assert_safe_expert_import(runtime, revised)
+    # Save must not ask the owner to manufacture fresh optional power for
+    # a known OFF endpoint with no unresolved operation.
+    states["sensor.charger_power"].state = "unavailable"
+    _assert_safe_expert_import(runtime, revised)
+    changed_power = validate_configuration({
+        **old, "chargers": [{**old["chargers"][0],
+                              "power_entity": "sensor.other_power"}],
+    })
+    with pytest.raises(ValueError, match="VERIFIED_IDLE"):
+        _assert_safe_expert_import(runtime, changed_power)
+    states["sensor.charger_power"].state = "300"
+    with pytest.raises(ValueError, match="VERIFIED_IDLE"):
+        _assert_safe_expert_import(runtime, revised)
+    states["sensor.charger_power"].state = "0"
     executor._sessions["charger"] = {"asset_id": None}
     with pytest.raises(ValueError, match="VERIFIED_IDLE"):
         _assert_safe_expert_import(runtime, revised)
