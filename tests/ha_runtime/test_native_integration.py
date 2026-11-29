@@ -3391,9 +3391,11 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     assert enabled["success"], enabled
     assert entry.options["configuration"]["chargers"][0]["control_owner"] == "external"
     assert entry.options["pending_configuration"]["chargers"][0]["control_owner"] == "multicharge"
-    await client.send_json({"id": 900, "type": "robotix_multicharge/get_plan",
+    request_id += 1
+    await client.send_json({"id": request_id, "type": "robotix_multicharge/get_plan",
                             "day": "today", "include_history": False})
     pending_read = await client.receive_json()
+    assert pending_read["id"] == request_id
     assert pending_read["success"]
     assert pending_read["result"]["saved_configuration_revision"] == enabled["result"]["expected_revision"]
     assert pending_read["result"]["configuration_revision"] == proposed
