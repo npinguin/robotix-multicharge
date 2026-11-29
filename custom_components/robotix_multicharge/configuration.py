@@ -980,7 +980,8 @@ def apply_dashboard_structure(configuration, scope, target_id, changes, action="
     return validate_configuration(cfg)
 
 
-def plan_authority_unchanged(before, after, *, allow_adjustment_cadence=False):
+def plan_authority_unchanged(before, after, *, allow_adjustment_cadence=False,
+                             continuing_charger_id=None):
     """Compare the existing grant authority without copying nested configuration.
 
     No mutation, no new authority: taxonomy and display preferences are
@@ -1001,7 +1002,11 @@ def plan_authority_unchanged(before, after, *, allow_adjustment_cadence=False):
                            if k not in controller_fields},
             "assets": [{k: v for k, v in row.items() if k not in asset_fields}
                        for row in cfg["assets"]],
-            "chargers": [{k: v for k, v in row.items() if k not in charger_fields}
+            "chargers": [{k: v for k, v in row.items()
+                          if k not in charger_fields
+                          and not (continuing_charger_id is not None
+                                   and row["id"] != continuing_charger_id
+                                   and k == "energy_entity")}
                          for row in cfg["chargers"]],
         }
     return without_visual(before) == without_visual(after)
@@ -1061,13 +1066,10 @@ def assert_expert_authority_change(before, after):
     This checks intent only. The serialized runtime writer separately protects
     outstanding commands/sessions and any required structural reload.
     """
-    previous = {row["id"]: row for row in before["chargers"]}
-    revised = {row["id"]: row for row in after["chargers"]}
-    for uid, old in previous.items():
-        if uid not in revised and old.get("control_owner") == "multicharge":
-            raise ValueError(
-                f"charger {old['name']} ({uid}): return to monitoring before removal"
-            )
+    if before["controller"]["id"] != after["controller"]["id"]:
+        raise ValueError("CONTROLLER_ID_IMMUTABLE")
+    # Removal is a normal saved structural edit. Actual application retains
+    # the old writer and receipt until the existing idle/unload guard passes.
 
 
 

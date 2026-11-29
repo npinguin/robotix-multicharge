@@ -2774,7 +2774,8 @@ class NativeSwitchExecutor:
             return False
         # A cadence edit is a runtime preference, not a new power grant.
         if not plan_authority_unchanged(original, self.runtime.configuration,
-                                        allow_adjustment_cadence=True):
+                                        allow_adjustment_cadence=True,
+                                        continuing_charger_id=uid):
             return False
         return self._slot_tariff_is_current(slot, at, accepted.get("_prices", ()))
 
@@ -2904,7 +2905,7 @@ class NativeSwitchExecutor:
                         prior.get("_configuration") is None
                         or not plan_authority_unchanged(
                             prior["_configuration"], self.runtime.configuration,
-                            allow_adjustment_cadence=True,
+                            allow_adjustment_cadence=True, continuing_charger_id=uid,
                         )):
                     continue
                 if charger["kind"] == "variable_current" and (slot.current_a is None
@@ -2941,7 +2942,7 @@ class NativeSwitchExecutor:
                             or prior.get("_configuration") is None
                             or not plan_authority_unchanged(
                                 prior["_configuration"], self.runtime.configuration,
-                                allow_adjustment_cadence=True,
+                                allow_adjustment_cadence=True, continuing_charger_id=uid,
                             )):
                         continue
                 if switch.state == "on":

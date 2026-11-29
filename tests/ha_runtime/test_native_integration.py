@@ -2168,8 +2168,14 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
                       "connected_entity": "binary_sensor.cont_cable",
                       "power_entity": "sensor.cont_power", "energy_entity": "sensor.cont_meter",
                       "current_control_entity": "number.cont_limit",
-                      "current_readback_entity": "sensor.cont_current"}],
+                      "current_readback_entity": "sensor.cont_current"},
+                     {"id": "utility", "name": "Utility", "kind": "on_off",
+                      "rated_power_kw": 2, "control_owner": "multicharge",
+                      "physical_commissioned": True, "control_entity": "switch.cont_utility",
+                      "power_entity": "sensor.cont_utility_power",
+                      "energy_entity": "sensor.cont_old_utility_meter"}],
     })
+    hass.states.async_set("switch.cont_utility", "off")
     number_attrs = {"unit_of_measurement": "A", "min": 6, "max": 16, "step": 1}
     hass.states.async_set("switch.cont_drive", "off")
     hass.states.async_set("binary_sensor.cont_cable", "on")
@@ -2260,6 +2266,24 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
         assert float(hass.states.get("sensor.cont_power").state) == 2070
     assert [action for action, _ in commands if action != "current"] == ["start"]
     assert runtime.executor.completed_sessions() == []
+    # Rebind a different managed idle charger with unavailable optional power.
+    # Its meter source must not reload or revoke the active drive session.
+    from custom_components.robotix_multicharge.command_query import apply_native_preference
+    from custom_components.robotix_multicharge.configuration import configuration_revision
+    # Move one second so the binding epoch advances past initial setup.
+    freezer.move_to(first.replace(second=1))
+    revision = await apply_native_preference(
+        hass, entry, runtime, "charger", "utility",
+        {"energy_entity": "sensor.cont_new_utility_meter"},
+        expected_revision=configuration_revision(runtime.configuration), structural=True,
+    )
+    await hass.async_block_till_done()
+    assert configuration_revision(runtime.configuration) == revision
+    assert hass.data[DOMAIN][entry.entry_id] is runtime
+    assert runtime.energy_bindings["utility"][-1]["entity"] == "sensor.cont_new_utility_meter"
+    assert hass.states.get("switch.cont_drive").state == "on"
+    assert runtime.executor.session_snapshot()["drive"]["started_at"] == session["started_at"]
+    assert [action for action, _ in commands if action != "current"] == ["start"]
 
     second = initial.replace(minute=30)
     freezer.move_to(second)
