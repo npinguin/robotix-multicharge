@@ -1599,7 +1599,8 @@ class MultiChargeRuntime:
         }
 
     def read_plan(self, start: datetime, end: datetime, *,
-                  charger_id: str | None = None, asset_id: str | None = None):
+                  charger_id: str | None = None, asset_id: str | None = None,
+                  technical=False):
         """Bounded, read-only, versioned plan for native HA consumers.
 
         No future observed power/energy, copied currency valuation or
@@ -1728,33 +1729,9 @@ class MultiChargeRuntime:
         history = self.executor.completed_sessions(
             start=first, end=last, charger_id=charger_id, asset_id=asset_id,
         )
-        capabilities = self.executor.capabilities()
-        at = datetime.now(timezone.utc)
-        def view_costs(assessment):
-            return planned_costs(
-                [slot for slot in assessment.plan.slots
-                 if (charger_id is None or slot.charger_uid == charger_id)
-                 and (asset_id is None or slot.asset_uid == asset_id)] if assessment else (),
-                self.price_slots, max(at, first), until=last,
-            )["controller"]["site"]
-        return {
+        result = {
             "schema_major": 1,
-            "plan_palette": dict(PLAN_COLORS),
-            "nominal_setup_defaults": {"phase_count": NOMINAL_PHASE_COUNT,
-                                       "voltage_v": NOMINAL_PHASE_VOLTAGE_V},
-            "asset_policy_defaults": {"priority": DEFAULT_ASSET_PRIORITY,
-                                      "continuous_charging": DEFAULT_CONTINUOUS_CHARGING,
-                                      "maintain_soc_until_ready_by": DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
-                                      "opportunistic_kind": DEFAULT_OPPORTUNISTIC_KIND},
-            "planned_costs": self.planned_costs,
-            "view_planned_cost": view_costs(assessment),
-            "view_indicative_cost": view_costs(self.forecast_assessment)
-                if self.configuration["controller"].get("show_indicative_forecast", True) else None,
-            "session_costs": self.session_costs,
-            "period_costs": self.period_costs,
-            "period_reconciliation": period_cost_reconciliation(self.period_costs),
             "history_revision": self.executor.session_history_revision,
-            "live": self.live_state(),
             "configuration_revision": configuration_revision(self.configuration),
             "controller_id": self.configuration["controller"]["id"],
             "revision": assessment.plan.revision if assessment else None,
@@ -1799,6 +1776,39 @@ class MultiChargeRuntime:
                 **(self.forecast_assessment.reasons
                    if self.forecast_assessment else {}),
             },
+            "active_sessions": self.executor.session_snapshot(),
+            "completed_sessions": history,
+            "configuration": self.configuration,
+        }
+        if technical:
+            # The native action consumes this same plan/receipt projection.
+            # Configuration is internal scope context, not exposed by the action.
+            return result
+        capabilities = self.executor.capabilities()
+        at = datetime.now(timezone.utc)
+        def view_costs(assessment):
+            return planned_costs(
+                [slot for slot in assessment.plan.slots
+                 if (charger_id is None or slot.charger_uid == charger_id)
+                 and (asset_id is None or slot.asset_uid == asset_id)] if assessment else (),
+                self.price_slots, max(at, first), until=last,
+            )["controller"]["site"]
+        result.update({
+            "plan_palette": dict(PLAN_COLORS),
+            "nominal_setup_defaults": {"phase_count": NOMINAL_PHASE_COUNT,
+                                       "voltage_v": NOMINAL_PHASE_VOLTAGE_V},
+            "asset_policy_defaults": {"priority": DEFAULT_ASSET_PRIORITY,
+                                      "continuous_charging": DEFAULT_CONTINUOUS_CHARGING,
+                                      "maintain_soc_until_ready_by": DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
+                                      "opportunistic_kind": DEFAULT_OPPORTUNISTIC_KIND},
+            "planned_costs": self.planned_costs,
+            "view_planned_cost": view_costs(assessment),
+            "view_indicative_cost": view_costs(self.forecast_assessment)
+                if self.configuration["controller"].get("show_indicative_forecast", True) else None,
+            "session_costs": self.session_costs,
+            "period_costs": self.period_costs,
+            "period_reconciliation": period_cost_reconciliation(self.period_costs),
+            "live": self.live_state(),
             "command_outcomes": self.executor.snapshot(),
             "command_capabilities": capabilities,
             "command_request_epoch": self.executor.request_epoch,
@@ -1807,8 +1817,6 @@ class MultiChargeRuntime:
                 c["id"]: self.executor.connection_confirmation(c, datetime.now(timezone.utc))
                 for c in self.configuration["chargers"]
             },
-            "active_sessions": self.executor.session_snapshot(),
-            "completed_sessions": history,
             "price_slots": [
                 {"start": row.start.isoformat(), "end": row.end.isoformat(),
                  "price_per_kwh": row.effective_price_per_kwh,
@@ -1816,7 +1824,6 @@ class MultiChargeRuntime:
                 for row in self.price_slots
                 if row.start < last and row.end > first
             ],
-            "configuration": self.configuration,
             "observations": {
                 "assets": {
                     uid: {
@@ -1843,4 +1850,5 @@ class MultiChargeRuntime:
                 x["start_allowed"] or x["stop_allowed"]
                 for x in self.projected_capabilities().values()
             ),
-        }
+        })
+        return result
