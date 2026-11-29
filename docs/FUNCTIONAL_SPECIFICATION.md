@@ -20,6 +20,8 @@ Use consistent heading/icon/status, live metric (value/unit), label/value/edit, 
 
 ### Current ownership and simplification contract (v0.1.30)
 
+**Cleanup acceptance (UC03/04/06/14):** The Overview consumes the existing authoritative Controller live aggregate, including unknown counts and power coverage; no independent browser calculation. The Asset goal and schedule actions remain directly visible even when the asset is unassigned. Retain compact finance/details, one owner editor, the same authorization and existing six views. Executor owns the reason that blocks an automatic demand (hold, manual session or unresolved previous intent); runtime consumes that reason without reading its private command registries. Test both positive and blocked paths.
+
 Owner direction: exact ownership and simplification of **both code and UX**, not a cosmetic layout batch. This is the current cross-cutting interpretation of existing UC/FLEX/FORECAST/UI-OWNER cases. Preserve every applicable capability and public identity; historical decisions remain in Git, not competing current rules. No new runtime framework, store, controller, planner, writer, repository or UX surface.
 
 | Existing functional concept | Single authority | Consumers / boundaries |
@@ -549,6 +551,8 @@ Proof: successful new minimal guest, measured kWh, integrated Ready By, adjustab
 **THEN — verwacht gedrag / PASS:** Previous grant cannot override expired binding; observable hold or protective reduction/STOP.  
 **Negatief / fail-closed:** Unchanged prior plan/green source CI never authorizes continuing unsafe load.  
 **Bewijs:** Expiry boundary tests, physical current/power and STOP.
+
+**Cleanup acceptance (UC24/25):** The existing 30-second physical capacity guard accepts consecutive qualified binding intervals only when their union covers the full guard window; apply the lowest limit across that window. A gap, expired validity or conflicting intervals remains a blocker. No extension of grant or relaxation of physical safety.
 
 ### UC26 — Restart, reload and rollback retain stable logical identities
 **Persona / eigenaar:** Engineer / MultiCharge  
