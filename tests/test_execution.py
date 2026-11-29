@@ -1850,7 +1850,10 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(finite_duration=finite):
                 await self._exercise_seven_minute_regulation(finite, source_first=True)
 
-    async def _exercise_seven_minute_regulation(self, finite, *, source_first=False):
+    async def test_source_first_adjacent_lower_grant_reduces_without_restart(self):
+        await self._exercise_seven_minute_regulation(False, source_first=True, lower_grant=True)
+
+    async def _exercise_seven_minute_regulation(self, finite, *, source_first=False, lower_grant=False):
         from unittest.mock import patch
         from multicharge_physical_execution_test import execution, runtime
         real_datetime = datetime
@@ -1942,10 +1945,25 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 15)
             self.assertEqual(len(services.calls), count+1)
             self.assertEqual(sum(call[1] == "turn_on" for call in services.calls), 1)
+            # A qualified lower adjacent grant should reduce the ceiling,
+            # not physically stop/restart the continuing owned session.
+            if lower_grant:
+                envelope.attributes["revision"] = "3"
+                envelope.attributes["intervals"][0]["max_charging_kw"] = 2.3
+                started = rt.executor.session_snapshot()["evse"]["started_at"]
+                await tick(30, renew=True)
+                self.assertEqual(states["switch.evse_control"].state, "on")
+                self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 10)
+                self.assertEqual(rt.executor.session_snapshot()["evse"]["started_at"], started)
+                self.assertEqual(sum(call[1] == "turn_on" for call in services.calls), 1)
+                self.assertFalse(any(call[1] == "turn_off" for call in services.calls))
+                receipt = rt.executor._accepted_history[("evse", quarter+timedelta(minutes=30))].copy()
+                await tick(30, admit=True)
+                self.assertEqual(rt.executor._accepted_history[("evse", quarter+timedelta(minutes=30))], receipt)
             # Expiration without qualified renewal must not retain the old grant.
             if source_first:
                 envelope.state = "unavailable"
-                await tick(30, renew=True)
+                await tick(45 if lower_grant else 30, renew=True)
             else:
                 await tick(30)
             self.assertEqual(states["switch.evse_control"].state, "off")
@@ -2010,6 +2028,32 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(services.calls, [])
         self.assertEqual(rt.executor.snapshot()["evse"]["reason"], "PLAN_SLOT_NOT_AUTHORIZED")
         self.assertFalse(rt.executor.accepted_slots())
+
+    async def test_quarter_admission_rechecks_grant_after_physical_start_checkpoint(self):
+        rt, states, services = rig(mode="Automatic")
+        at = datetime.now(timezone.utc)
+        quarter = at.replace(minute=at.minute//15*15, second=0, microsecond=0)
+        for source in states.values():
+            source.last_updated = quarter+timedelta(seconds=1)
+        rt.refresh(quarter)
+        original = rt.persist_control_state
+        changed = False
+
+        async def settings_after_readback():
+            nonlocal changed
+            if rt.executor._sessions and not changed:
+                changed = True
+                rt.configuration["assets"][0]["priority"] = 10
+            return await original()
+
+        rt.persist_control_state = settings_after_readback
+        await rt.executor.advance_plan(quarter)
+        self.assertTrue(changed)
+        self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(states["switch.evse_control"].state, "off")
+        self.assertFalse(rt.executor._accepted)
+        self.assertFalse(rt.executor.accepted_slots())
+        self.assertEqual(len(rt.executor.completed_sessions()), 1)
 
     async def test_economy_solar_without_sources_never_auto_start(self):
         for mode in ("Economy", "Solar"):
