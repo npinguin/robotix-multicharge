@@ -225,42 +225,34 @@ def _session_asset_at_time(receipts, charger_id, start, end):
     )
 
 
-def _single_measured_power_asset(intervals, spans, edges, start, end):
-    """Identify one historical owner of all positive measured energy.
-
-    Use the same native power spans and exact receipt boundaries as daily
-    costs. Verified zero needs no owner; any unknown, competing or different
-    positive-energy owner leaves the physical quarter unattributed.
-    """
+def _measured_asset_portions(intervals, spans, edges, start, end):
+    """Partition complete power evidence at original session boundaries."""
     if not intervals:
-        return None
-    # Even a zero-power overlap is conflicting original ownership evidence.
+        return []
     previous_end = start
     for a, b, _ in sorted(intervals, key=lambda row: row[0]):
         if max(start, a) < previous_end:
-            return None
+            return []  # conflicting original receipt claims
         previous_end = min(end, b)
-    boundaries = sorted({t for a, b, _ in intervals for t in (a, b)
-                         if start < t < end})
-    owner = None
-    for index in range(max(0, bisect_right(edges, start)-1), len(spans)):
-        a, b, power = spans[index]
-        if a >= end:
-            break
-        a, b = max(a, start), min(b, end)
-        if a >= b:
-            continue
-        if power is None:
-            return None
-        if power <= 0:
-            continue
-        cuts = [a, *boundaries[bisect_right(boundaries, a):bisect_left(boundaries, b)], b]
-        for x, y in zip(cuts, cuts[1:]):
-            asset = _exclusive_session_asset(intervals, x, y)
-            if asset is None or (owner is not None and owner != asset):
-                return None
-            owner = asset
-    return owner
+    cuts = sorted({start, end} | {t for a, b, _ in intervals for t in (a, b)
+                                  if start < t < end})
+    portions = []
+    for a, b in zip(cuts, cuts[1:]):
+        energy, observed = _interval_power_evidence(spans, edges, a, b)
+        seconds = (b-a).total_seconds()
+        if abs(observed-seconds) >= 0.001:
+            return []
+        asset = _exclusive_session_asset(intervals, a, b)
+        portions.append({
+            "start": a.isoformat(), "end": b.isoformat(),
+            "asset_id": asset,
+            "asset_provenance": ("confirmed_closed_session" if asset is not None
+                                 else "unattributed_charger_actual"),
+            "actual_energy_kwh": round(energy, 6),
+            "actual_power_kw": round(energy*3600/seconds, 6),
+            "quality": "measured_power_integral",
+        })
+    return portions
 
 
 def _estimated_session_variable_cost(states, receipt, price_slots, now):
@@ -1200,7 +1192,7 @@ def reconciled_quarter_history(historical, bindings, energy_bindings, selected,
                     row.update(actual_energy_kwh=round(energy, 6),
                                actual_power_kw=round(energy*4, 6),
                                quality="measured_energy_delta")
-            attributed = None
+            attributed, portions = None, []
             if (source or meter) and not overlaps and not remap:
                 intervals = _confirmed_session_intervals(
                     receipts_by_charger.get(uid, ()), uid, since, until,
@@ -1212,13 +1204,30 @@ def reconciled_quarter_history(historical, bindings, energy_bindings, selected,
                         spans = _power_spans(historical.get(source, ()), first, last)
                         power_cache[source] = (spans, [r[0] for r in spans])
                     spans, edges = power_cache[source]
-                    attributed = _single_measured_power_asset(
+                    portions = _measured_asset_portions(
                         intervals, spans, edges, since, until,
                     )
+                    owners = {part["asset_id"] for part in portions
+                              if part["actual_energy_kwh"] > 0}
+                    if len(owners) == 1 and None not in owners:
+                        attributed = next(iter(owners))
+                        portions = []
+                    elif not (owners - {None}):
+                        portions = []
             row.update(charger_id=uid, asset_id=attributed,
                        asset_provenance=("confirmed_closed_session" if attributed is not None
                                          else "unattributed_charger_actual"))
-            if asset_id is None or asset_id == attributed:
+            if portions:
+                if asset_id is not None:
+                    portions = [part for part in portions if part["asset_id"] == asset_id]
+                    if not portions:
+                        continue
+                    energy = round(sum(part["actual_energy_kwh"] for part in portions), 6)
+                    row.update(asset_id=asset_id, asset_provenance="confirmed_closed_session",
+                               actual_energy_kwh=energy, actual_power_kw=round(energy*4, 6))
+                row["asset_portions"] = portions
+                result.append(row)
+            elif asset_id is None or asset_id == attributed:
                 result.append(row)
     return result
 
@@ -1371,9 +1380,7 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                     if power == 0 and session_partition is None:
                         continue  # proven idle does not require a tariff
                     energy = power*(y-x).total_seconds()/3600
-                    matching = [asset for since, until, asset in attribution
-                                if since <= x and until >= y]
-                    asset = matching[0] if len(matching) == 1 else None
+                    asset = _exclusive_session_asset(attribution, x, y)
                     price_index = bisect_right(price_edges, x)-1
                     price = price_spans[price_index][2] if price_index >= 0 else None
                     record_energy(bucket, energy, price, asset, uid, x, y)
