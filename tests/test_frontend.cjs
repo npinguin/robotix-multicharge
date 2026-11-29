@@ -1625,6 +1625,7 @@ async function main(){
     "Price is explicitly marked as spot and never an invoice");
   assert.ok(content(plot).includes("Actual and planned charging"),
     "Resident chart explains actual and planned without exposing engineering series");
+  assert.ok(content(plot).includes("Planned shows expected draw or the confirmed charging limit, not measured power."));
   let residentPlot;
   visit(plot,node=>{if(node._mcSignature)residentPlot=node;});
   const residentOptions=JSON.parse(residentPlot._mcSignature);
