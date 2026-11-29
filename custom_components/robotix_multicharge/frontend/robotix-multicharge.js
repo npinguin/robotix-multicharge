@@ -199,6 +199,10 @@ for(const [locale,terms] of Object.entries({"nl":["Indicatieve variabele energie
   MC_TEXT[locale]["Indicative variable energy cost"]=terms[0];
   MC_TEXT[locale]["Power-derived estimate, not a bill"]=terms[1];
 }
+for(const [locale,labels] of Object.entries({nl:["Gemiddelde uit energiemeter","Gemeten gemiddelden · aanvaarde/voorgestelde setpoints · afzonderlijke prijsschaal"],fr:["Moyenne issue du compteur","Moyennes mesurées · consignes acceptées/proposées · échelle de prix distincte"],de:["Zählerbasierter Mittelwert","Gemessene Mittelwerte · akzeptierte/vorgeschlagene Sollwerte · separate Preisskala"],es:["Media del contador","Medias medidas · consignas aceptadas/propuestas · escala de precios independiente"],da:["Målerbaseret gennemsnit","Målte gennemsnit · accepterede/foreslåede setpunkter · særskilt prisskala"],nb:["Målerbasert gjennomsnitt","Målte gjennomsnitt · aksepterte/foreslåtte settpunkter · separat prisskala"],sv:["Mätarbaserat medelvärde","Uppmätta medelvärden · accepterade/föreslagna börvärden · separat prisskala"]})){
+  MC_TEXT[locale]["Meter-derived average"]=labels[0];
+  MC_TEXT[locale]["Measured averages · accepted/proposed setpoints · independently scaled price"]=labels[1];
+}
 for(const [locale,label] of Object.entries({nl:"Gerecupereerde meterenergie",fr:"Énergie récupérée du compteur",de:"Wiederhergestellte Zählerenergie",es:"Energía recuperada del contador",da:"Gendannet målerenergi",nb:"Gjenopprettet målerenergi",sv:"Återskapad mätarenergi"}))
   MC_TEXT[locale]["Recovered meter energy"]=label;
 for(const [locale,labels] of Object.entries({"nl":["Variabel referentietarief","Spotprijs"],"fr":["Prix de référence variable","Prix spot"],"de":["Variabler Referenzpreis","Spotpreis"],"es":["Precio variable de referencia","Precio spot"],"da":["Variabel referencepris","Spotpris"],"nb":["Variabel referansepris","Spotpris"],"sv":["Rörligt referenspris","Spotpris"]})){
@@ -694,6 +698,10 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
   const config=data.configuration||{};
   const labels=config.controller?.plan_label_mode||"both";
   const groups=new Map();
+  // Backend-owned disjoint portions replace their physical parent only for
+  // rendering; never plot or add the physical quarter twice.
+  actuals=actuals.flatMap(row=>row.asset_portions?.length?
+    row.asset_portions.map(part=>({...part,charger_id:row.charger_id})): [row]);
   for(const [source,key,status,index] of [
     [rows,"proposed_power_kw","Proposed",0],
     [rows,"accepted_power_kw","Accepted",1],
@@ -710,13 +718,14 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
       const color=!technical&&anonymous?"#757d87":mcPlanOwnerColor(data,assetId,row.charger_id);
       const knownAsset=(config.assets||[]).find(a=>a.id===assetId);
       const knownCharger=(config.chargers||[]).find(c=>c.id===row.charger_id);
-      const label=technical?mcPlanName({...row,asset_id:assetId},config,labels):
-        mcPlanName({...row,asset_id:knownAsset?.id||null},config,labels);
+      const label=mcPlanName({...row,asset_id:assetId},config,labels);
       const groupByCharger=config.controller?.plan_color_by==="charger";
       const ownerKey=anonymous?"unidentified:"+row.charger_id:groupByCharger?"charger:"+row.charger_id:assetId?"asset:"+assetId:"unidentified:"+row.charger_id;
       const ownerLabel=anonymous?mcTr("Vehicle unknown")+" · "+(knownCharger?.name||mcTr("Unknown")):groupByCharger?knownCharger?.name:knownAsset?.name;
-      const id=JSON.stringify([index,row.charger_id,assetId]);
-      if(!groups.has(id))groups.set(id,{name:mcTr(!technical&&index===0?"Planned":!technical&&index===2?"Actual":status)+" · "+label,color,index,chargerId:row.charger_id,ownerKey,ownerLabel:ownerLabel||label,intervals:new Map()});
+      const meterAverage=index===2&&row.quality==="measured_energy_delta";
+      const id=JSON.stringify([index,row.charger_id,assetId,meterAverage]);
+      const seriesLabel=meterAverage?"Meter-derived average":!technical&&index===0?"Planned":!technical&&index===2?"Actual":status;
+      if(!groups.has(id))groups.set(id,{name:mcTr(seriesLabel)+" · "+label,color,index,chargerId:row.charger_id,ownerKey,ownerLabel:ownerLabel||label,intervals:new Map()});
       const g=groups.get(id);
       const x=Math.max(a,from),y=Math.min(b,until);
       if(!g.intervals.has(x))g.intervals.set(x,{start:x,end:y,power:row[key]});
@@ -822,7 +831,7 @@ function mcCombinedChargingChart(data, visibleChargers, slots, actuals, forecast
   const wrapper=mcEl("section","card combined-plan");
   wrapper.append(mcEl("h3","",mcTr("All charging · Power & price")));
   wrapper.append(mcEl("p","muted small",
-    mcTr(technical?"Measured physical · accepted · proposed · independently scaled price":"Actual and planned charging · reference price")));
+    mcTr(technical?"Measured averages · accepted/proposed setpoints · independently scaled price":"Actual and planned charging · reference price")));
   const from=Date.parse(data.start),until=Date.parse(data.end);
   if(!Number.isFinite(from)||!Number.isFinite(until)||until<=from){
     wrapper.append(mcEl("p","muted",mcTr("No qualified timeline")));return wrapper;
