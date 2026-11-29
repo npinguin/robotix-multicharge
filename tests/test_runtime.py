@@ -854,6 +854,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result["observations"]["chargers"]["drive"]["connected"]["value"], True)
         self.assertEqual(result["observations"]["sources"]["binding_quality"], "NOT_CONFIGURED")
 
+    def test_technical_plan_reuses_canonical_slots_without_dashboard_work(self):
+        from unittest.mock import patch
+        data = {
+            "sensor.soc": state("50", "%"),
+            "sensor.power": state("2300", "W"),
+            "binary_sensor.cable": state("on"),
+        }
+        rt = MultiChargeRuntime(
+            SimpleNamespace(states=SimpleNamespace(get=data.get)), sample()
+        )
+        rt.refresh(NOW)
+        end = NOW+timedelta(hours=2)
+        dashboard = rt.read_plan(NOW, end, charger_id="drive")
+        with patch.object(rt.executor, "capabilities", side_effect=AssertionError("UI capability query")), \
+                patch.object(rt.executor, "connection_confirmation", side_effect=AssertionError("UI identity reconciliation")), \
+                patch.object(rt, "live_state", side_effect=AssertionError("UI aggregate query")):
+            technical = rt.read_plan(NOW, end, charger_id="drive", technical=True)
+        self.assertTrue(technical["slots"])
+        self.assertEqual(technical, {key: dashboard[key] for key in technical})
+        for field in ("command_capabilities", "connection_identity", "live",
+                      "period_costs", "plan_palette", "observations"):
+            self.assertNotIn(field, technical)
+
     def test_plan_read_rejects_unknown_and_oversized_ranges(self):
         rt = MultiChargeRuntime(None, sample())
         with self.assertRaises(ValueError):
