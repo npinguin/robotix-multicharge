@@ -139,6 +139,7 @@ const fixture={
     chargers:[{id:"drive",name:"Driveway",plan_color:"green",kind:"on_off",rated_power_kw:3.6,
                asset:"car",phase_count:1}]
   },
+  live:{active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:2.3},
   plan_palette:{pink:"#B05D81",green:"#32816E",blue:"#3779B9"},
   preference_entities:{
     controller:{name:"text.site_name",mode:"select.site_mode",
@@ -2198,14 +2199,22 @@ async function main(){
     if(node.attributes["data-disclosure"]==="asset:car:finance")financeFold=node;
     if(node.attributes["data-disclosure"]==="asset:car:planning")planningFold=node;
   });
-  assert.ok(financeFold&&!financeFold.open&&planningFold&&!planningFold.open);
-  assert.ok(find(planningFold,"button","Set charging goal")&&find(planningFold,"button","Schedule charging"));
+  assert.ok(financeFold&&!financeFold.open&&!planningFold);
+  assert.ok(find(compactCard,"button","Set charging goal")&&find(compactCard,"button","Schedule charging"));
   assert.ok(find(compactCard,"button","Assign charger"));
   assert.ok(find(financeFold,"button"));
   const beforeDepth=liveRequests.length;
   liveCard.setDetailLevel("Advanced");
   assert.equal(liveRequests.length,beforeDepth,"Presentation depth is not a configuration write");
 
+  liveCard._tab="Overview";liveCard._open="";liveData.live={active_chargers:1,connected_chargers:null,charging_chargers:null,actual_power_kw:null};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · Unknown"));
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"));
+  liveData.live={active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:1.75};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · 1"));
+  assert.ok(content(liveCard.shadowRoot).includes("1.75 kW"),"Overview renders the authoritative Controller aggregate, not a sum of charger observations");
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
