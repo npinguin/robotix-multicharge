@@ -754,6 +754,17 @@ class NativeSwitchExecutor:
                     covered.add(key)
         return self._inflight.keys() - covered
 
+    def automatic_demand_blocker(self, charger_id, asset_id=None):
+        """Explain executor-owned holds without exposing its command registries."""
+        if charger_id in self._paused:
+            return "USER_PAUSED"
+        if self._sessions.get(charger_id, {}).get("manual_mode") is not None:
+            return "MANUAL_CHARGING_ACTIVE"
+        if (asset_id in self._inflight and charger_id not in self._sessions
+                and charger_id not in self._start_pending and charger_id not in self._grants):
+            return "UNRESOLVED_PREVIOUS_CHARGE_INTENT"
+        return None
+
     def snapshot(self):
         return {uid: dict(record) for uid, record in self._outcomes.items()}
 
@@ -1684,10 +1695,20 @@ class NativeSwitchExecutor:
             if envelope is None or quality != "OK":
                 return "BINDING_CAPACITY_UNAVAILABLE"
             until = at + timedelta(seconds=30)
-            slots = [s for s in envelope.slots if s.start <= at and s.end >= until]
-            if len(slots) != 1 or envelope.valid_until < until:
+            # The validated envelope is ordered and non-overlapping. Cover
+            # the whole guard window, including adjacent quarter boundaries.
+            cursor = at
+            for slot in envelope.slots:
+                if slot.end <= cursor:
+                    continue
+                if slot.start > cursor:
+                    break
+                cap = slot.max_charging_kw if cap is None else min(cap, slot.max_charging_kw)
+                cursor = slot.end
+                if cursor >= until:
+                    break
+            if cursor < until or envelope.valid_until < until:
                 return "BINDING_CAPACITY_SLOT_MISSING"
-            cap = slots[0].max_charging_kw if cap is None else min(cap, slots[0].max_charging_kw)
         occupied, reserved = 0, kw
         phase_totals = {}
         circuits = {}
