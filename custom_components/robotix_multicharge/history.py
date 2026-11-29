@@ -234,6 +234,12 @@ def _single_measured_power_asset(intervals, spans, edges, start, end):
     """
     if not intervals:
         return None
+    # Even a zero-power overlap is conflicting original ownership evidence.
+    previous_end = start
+    for a, b, _ in sorted(intervals, key=lambda row: row[0]):
+        if max(start, a) < previous_end:
+            return None
+        previous_end = min(end, b)
     boundaries = sorted({t for a, b, _ in intervals for t in (a, b)
                          if start < t < end})
     owner = None
