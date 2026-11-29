@@ -1653,6 +1653,28 @@ async function main(){
   many._folds["plan:technical"]=false;many.render();
   assert.ok(content(many.shadowRoot).includes("vehicle may be unknown"),
     "Charger metering is shown without fabricating historical Vehicle identity");
+  const savedActual=multiPlan.actual_slots;
+  multiPlan.actual_slots=[{...savedActual[0],actual_power_kw:2.5,asset_portions:[
+    {start:"2026-11-22T12:00:00+01:00",end:"2026-11-22T12:05:00+01:00",
+      asset_id:"retired_car",asset_provenance:"confirmed_closed_session",
+      quality:"measured_power_integral",actual_power_kw:2},
+    {start:"2026-11-22T12:05:00+01:00",end:"2026-11-22T12:15:00+01:00",
+      asset_id:null,asset_provenance:"unattributed_charger_actual",
+      quality:"measured_power_integral",actual_power_kw:2.75}
+  ]},{charger_id:"drive",asset_id:"car",asset_provenance:"confirmed_closed_session",
+    start:"2026-11-22T12:15:00+01:00",end:"2026-11-22T12:30:00+01:00",
+    quality:"measured_energy_delta",actual_power_kw:1.1}];
+  many.render();
+  let portionPlot;
+  visit(many.shadowRoot,node=>{if(node._mcSignature&&node.attributes["aria-label"]==="MultiCharge combined power and price")portionPlot=node;});
+  const portionSeries=JSON.parse(portionPlot._mcSignature).series;
+  assert.ok(portionSeries.some(x=>x.name.includes("retired_car")&&x.data.some(p=>p.y===2)),
+    "Retired vehicle identity and exact portion survive resident projection");
+  assert.ok(portionSeries.some(x=>x.name.startsWith("Actual ·")&&x.data.some(p=>p.y===2.75)));
+  assert.ok(!portionSeries.some(x=>x.name.startsWith("Actual ·")&&x.data.some(p=>p.y===2.5)),
+    "Never plot both a physical parent and its disjoint portions");
+  assert.ok(portionSeries.some(x=>x.name.startsWith("Meter-derived average ·")&&x.data.some(p=>p.y===1.1)));
+  multiPlan.actual_slots=savedActual;
   multiPlan.observations.sources.tariff_tomorrow_quality="INTERVAL_COVERAGE_INCOMPLETE";
   many.render();
   assert.ok(content(many.shadowRoot).includes("Tomorrow · Future tariff intervals · Interval coverage incomplete"),
