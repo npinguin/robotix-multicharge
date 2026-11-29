@@ -2532,11 +2532,23 @@ class NativeSwitchExecutor:
         }
         # Live authority never survives restart. The separately retained
         # quarter receipt is historical evidence only, not a replay grant.
-        self._accepted[charger["id"]] = {
+        uid = charger["id"]
+        previous = self._accepted.get(uid)
+        same_quarter = (previous is not None and previous["start"] == slot.start
+                        and previous["end"] == slot.end
+                        and previous["asset_id"] == slot.asset_uid)
+        if same_quarter:
+            # A delayed native timer may revalidate a source-first admission.
+            # Its fresh grant is live authority, not a second historical receipt.
+            if (uid, slot.start) not in self._accepted_history:
+                return False
+            record["confirmed_from"] = previous["confirmed_from"]
+        self._accepted[uid] = {
             **record, "_slot": slot, "_configuration": self._grant_configuration,
             "_prices": self._grant_prices,
         }
-        self._accepted_history[(charger["id"], slot.start)] = record
+        if not same_quarter:
+            self._accepted_history[(uid, slot.start)] = record
         threshold = datetime.now(timezone.utc) - timedelta(hours=48)
         for key, old in list(self._accepted_history.items()):
             if old["end"] < threshold:
@@ -2724,12 +2736,13 @@ class NativeSwitchExecutor:
             return 2
         return sorted(chargers, key=order)
 
-    async def advance_plan(self, quarter_start):
+    async def advance_plan(self, quarter_start, *, continuation_only=False):
         """Apply one qualified quarter plan through the only existing executor.
 
-        Called only by the native HA quarter-hour callback. An arbitrary
-        source refresh does not cause a new START, and boot never replays an
-        accepted command without an independent current-session authority.
+        Native HA quarter callbacks can admit new STARTs. A source/minute
+        reconciliation can only renew a still-owned adjacent active grant
+        with fresh evidence, never start or adopt a session. Neither path
+        replays an accepted command after boot.
         """
         mode = self.runtime.configuration["controller"]["mode"]
         if (self._stopped or self._draining or not self._persistence_verified
@@ -2737,7 +2750,8 @@ class NativeSwitchExecutor:
             return
         if self._last_advance == quarter_start:
             return
-        self._last_advance = quarter_start
+        if not continuation_only:
+            self._last_advance = quarter_start
         assessment = self.runtime.assessment
         if assessment is None or assessment.plan.status != "proposed":
             return
@@ -2765,9 +2779,18 @@ class NativeSwitchExecutor:
                 if (not charger_is_active(charger) or uid in self._paused or uid in self._quarantine
                         or uid in (self._start_pending | self._current_pending | self._stop_pending)
                         or not session or session.get("manual_mode") is not None or not prior
-                        or prior["end"] != quarter_start or switch is None or switch.state != "on"
+                        or (prior["end"] != quarter_start and
+                            (continuation_only or prior["start"] != quarter_start))
+                        or switch is None or switch.state != "on"
                         or slot is None or slot.asset_uid != session["asset_id"]
                         or not self._grant_is_current(slot, now)):
+                    continue
+                if continuation_only and (
+                        prior.get("_configuration") is None
+                        or not plan_authority_unchanged(
+                            prior["_configuration"], self.runtime.configuration,
+                            allow_adjustment_cadence=True,
+                        )):
                     continue
                 if charger["kind"] == "variable_current" and (slot.current_a is None
                         or session.get("target_current_a") is None
@@ -2782,6 +2805,11 @@ class NativeSwitchExecutor:
                 self._persistence_verified = False
                 for uid in continued:
                     await self.execute(uid, "stop", stop_decision="QUARTER_CHECKPOINT_NOT_PERSISTED")
+                return
+            if continuation_only:
+                # No native writes for a new START or an unowned output.
+                # Ordinary supervision immediately handles rejected renewal,
+                # changed constraints and any other physical safety concern.
                 return
             for configured in self._quarter_order(self.runtime.configuration["chargers"], slots):
                 charger = self.effective_charger(configured)
@@ -2923,8 +2951,8 @@ class NativeSwitchExecutor:
             accepted = {"end": candidate_slot.end, "_slot": candidate_slot,
                         "_prices": self._grant_prices}
         is_auto = mode in ("Automatic", "Solar", "Economy", "Ready By")
-        # Reconciliation admits a new quarter before supervising it.
-        # A missing/late callback or invalid new plan grants no grace.
+        # Reconciliation must admit a qualified current quarter before
+        # supervising it. A missing/invalid grant still grants no grace.
         no_plan = is_auto and (
             accepted is None or accepted["end"] <= at
         )
