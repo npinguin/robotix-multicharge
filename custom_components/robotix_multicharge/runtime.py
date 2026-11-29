@@ -834,13 +834,9 @@ class MultiChargeRuntime:
             duration_without_connection = (raw["kind"] == "on_off"
                 and asset is not None and asset.get("requested_duration_minutes") is not None
                 and self.executor.duration_connection_allowed(cable))
-            if uid in self.executor._paused:
-                self.excluded[uid] = "USER_PAUSED"
-                self.forecast_excluded[uid] = "USER_PAUSED"
-                continue
-            if self.executor._sessions.get(uid, {}).get("manual_mode") is not None:
-                self.excluded[uid] = "MANUAL_CHARGING_ACTIVE"
-                self.forecast_excluded[uid] = "MANUAL_CHARGING_ACTIVE"
+            blocker = self.executor.automatic_demand_blocker(uid)
+            if blocker:
+                self.excluded[uid] = self.forecast_excluded[uid] = blocker
                 continue
             if not duration_without_connection and (
                     cable.value not in (True, False) or cable.quality != "ok"):
@@ -855,12 +851,9 @@ class MultiChargeRuntime:
                 )
                 self.forecast_excluded[uid] = "NO_ASSIGNED_ASSET"
                 continue
-            if (asset["id"] in self.executor._inflight
-                    and uid not in self.executor._sessions
-                    and uid not in self.executor._start_pending
-                    and uid not in self.executor._grants):
-                self.excluded[uid] = "UNRESOLVED_PREVIOUS_CHARGE_INTENT"
-                self.forecast_excluded[uid] = "UNRESOLVED_PREVIOUS_CHARGE_INTENT"
+            blocker = self.executor.automatic_demand_blocker(uid, asset["id"])
+            if blocker:
+                self.excluded[uid] = self.forecast_excluded[uid] = blocker
                 continue
             if (asset.get("temporary")
                     and datetime.fromisoformat(asset["expires_at"]) <= at):
