@@ -2109,10 +2109,10 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize("source_first", [False, True])
+@pytest.mark.parametrize(("source_first", "lower_grant"), [(False, False), (True, False), (True, True)])
 @pytest.mark.asyncio
 async def test_installed_adjustable_consecutive_quarters_keep_one_physical_session(
-    hass: HomeAssistant, freezer, monkeypatch, source_first,
+    hass: HomeAssistant, freezer, monkeypatch, source_first, lower_grant,
 ):
     """Native time callback admits the next grant without repeated START/STOP."""
     from datetime import datetime, timezone
@@ -2126,7 +2126,8 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
         shutil.copytree(source, installed)
     cfg = validate_configuration({
         "controller": {"id": "site", "name": "Quarter continuity", "mode": "Automatic",
-                       "max_parallel": 1, "max_power_kw": 3.6},
+                       "max_parallel": 1, "max_power_kw": 3.6,
+                       **({"binding_entity": "sensor.cont_capacity"} if lower_grant else {})},
         "assets": [{"id": "car", "name": "Car", "kind": "car",
                     "soc_entity": "sensor.cont_soc", "target_soc": 90,
                     "capacity_kwh": 30, "charge_efficiency": 0.9}],
@@ -2147,7 +2148,24 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     hass.states.async_set("sensor.cont_meter", "5", {"unit_of_measurement": "kWh"})
     hass.states.async_set("number.cont_limit", "6", number_attrs)
 
+    def capacity(kw, revision):
+        begin = initial.replace(minute=0)
+        until = begin.replace(hour=10)
+        hass.states.async_set("sensor.cont_capacity", "ready", {
+            "kind": "binding_power_envelope", "authority": "binding",
+            "provider_id": "capacity", "revision": revision,
+            "issued_at": begin.isoformat(), "valid_until": until.isoformat(),
+            "intervals": [{"start": begin.isoformat(), "end": until.isoformat(),
+                           "max_charging_kw": kw}],
+        })
+
+    if lower_grant:
+        capacity(3.6, "initial")
+
     def draw(amps):
+        # Independently observed draw may be lower than the native setpoint.
+        if lower_grant:
+            amps = min(amps, 9)
         hass.states.async_set("sensor.cont_power", str(amps*230), {"unit_of_measurement": "W"})
         hass.states.async_set("sensor.cont_current", str(amps), {"unit_of_measurement": "A"})
 
@@ -2208,11 +2226,16 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     await hass.async_block_till_done()
     assert hass.states.get("switch.cont_drive").state == "on", commands
     session = runtime.executor.session_snapshot()["drive"]
+    if lower_grant:
+        assert session["target_current_a"] == 15
+        assert float(hass.states.get("sensor.cont_power").state) == 2070
     assert [action for action, _ in commands if action != "current"] == ["start"]
     assert runtime.executor.completed_sessions() == []
 
     second = initial.replace(minute=30)
     freezer.move_to(second)
+    if lower_grant:
+        capacity(2.3, "lower")
     # Provider changes and both native timers may arrive in the same event-loop
     # turn; do not artificially advance the planner from a browser/source event.
     hass.states.async_set("binary_sensor.cont_cable", "on")
@@ -2228,6 +2251,10 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
         assert runtime.executor.session_snapshot()["drive"]["started_at"] == session["started_at"]
         assert [action for action, _ in commands if action != "current"] == ["start"]
         assert runtime.executor._accepted["drive"]["end"] == initial.replace(minute=45)
+        if lower_grant:
+            assert runtime.executor.session_snapshot()["drive"]["target_current_a"] == 10
+            assert float(hass.states.get("sensor.cont_power").state) == 2070
+            assert runtime.executor._accepted["drive"]["power_kw"] == pytest.approx(2.3)
         accepted_before_timer = runtime.executor._accepted_history[("drive", second)].copy()
         quarter_callbacks[0](second)
         await hass.async_block_till_done()
