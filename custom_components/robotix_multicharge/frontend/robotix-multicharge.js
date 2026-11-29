@@ -199,6 +199,8 @@ for(const [locale,terms] of Object.entries({"nl":["Indicatieve variabele energie
   MC_TEXT[locale]["Indicative variable energy cost"]=terms[0];
   MC_TEXT[locale]["Power-derived estimate, not a bill"]=terms[1];
 }
+for(const [locale,label] of Object.entries({nl:"Gerecupereerde meterenergie",fr:"Énergie récupérée du compteur",de:"Wiederhergestellte Zählerenergie",es:"Energía recuperada del contador",da:"Gendannet målerenergi",nb:"Gjenopprettet målerenergi",sv:"Återskapad mätarenergi"}))
+  MC_TEXT[locale]["Recovered meter energy"]=label;
 for(const [locale,labels] of Object.entries({"nl":["Variabel referentietarief","Spotprijs"],"fr":["Prix de référence variable","Prix spot"],"de":["Variabler Referenzpreis","Spotpreis"],"es":["Precio variable de referencia","Precio spot"],"da":["Variabel referencepris","Spotpris"],"nb":["Variabel referansepris","Spotpris"],"sv":["Rörligt referenspris","Spotpris"]})){
   MC_TEXT[locale]["Variable reference price"]=labels[0];
   MC_TEXT[locale]["Spot price"]=labels[1];
@@ -1572,7 +1574,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const prior=new Map([...(source.completed_sessions||[]),...(source.recent_completed_sessions||[])].map(r=>[key(r),r]));
     const fields=["estimated_variable_cost","estimated_variable_cost_currency","estimated_variable_cost_quality",
       "estimated_cost","estimated_cost_currency","estimated_cost_basis","estimated_covered_cost","estimated_covered_energy_kwh","estimated_variable_cost_energy_kwh","observed_energy_kwh",
-      "elapsed_minutes","average_power_kw","peak_power_kw"];
+      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter"];
     for(const row of [...(target.completed_sessions||[]),...(target.recent_completed_sessions||[])]){
       const earlier=prior.get(key(row));
       if(earlier)for(const k of fields)if(earlier[k]!==undefined)row[k]=earlier[k];
@@ -4219,13 +4221,15 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   sessionMetrics(container,row,observed,omitCost=false){
     const num=(v,unit,dec=2)=>typeof v==="number"&&Number.isFinite(v)?v.toFixed(dec)+" "+unit:mcTr("Unknown");
-    const meter=observed?row.meter_energy_kwh:row.actual_energy_kwh;
+    const recovered=observed?null:row.recovered_meter;
+    const meter=observed?row.meter_energy_kwh:(row.actual_energy_kwh??recovered?.meter_energy_kwh);
     const derived=row.observed_energy_kwh;
     const duration=observed?row.observed_duration_minutes:(row.duration_minutes??row.elapsed_minutes);
     const avg=row.average_power_kw??(typeof meter==="number"&&duration>0?meter*60/duration:null);
     const grid=mcEl("div","session-metrics");
     const metrics=[
-      [typeof meter!=="number"&&typeof derived==="number"?"Power-derived energy":"Measured energy",num(meter??derived,"kWh")],
+      [recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
+        typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived,"kWh")],
       ["Duration",typeof duration==="number"&&duration>0&&duration<1?
         num(Math.max(1,Math.round(duration*60)),"s",0):num(duration,"min",1)],
       ["Average power",num(avg,"kW")],["Peak power",num(row.peak_power_kw,"kW")],
@@ -4239,8 +4243,9 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!omitCost&&typeof row.cost!=="number"&&(typeof row.estimated_cost==="number"||typeof row.estimated_variable_cost==="number"))
       container.append(mcEl("p","muted small",mcTr("Power-derived estimate, not a bill")+" · "+
         (row.estimated_cost_basis||"effective")));
-    if(observed&&row.meter_observed_at)container.append(mcEl("p","muted small",
-      "Meter reading · "+mcTime(row.meter_observed_at,this._data.timezone)));
+    const meterTime=recovered?.meter_observed_at??(observed?row.meter_observed_at:null);
+    if(meterTime)container.append(mcEl("p","muted small",
+      "Meter reading · "+mcTime(meterTime,this._data.timezone)));
     if(observed&&!row.complete_observed_window)container.append(mcEl("p","plan-caution",
       "Incomplete start/end or source coverage · observed portion only"));
   }
