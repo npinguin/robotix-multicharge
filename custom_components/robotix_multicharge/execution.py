@@ -2513,15 +2513,32 @@ class NativeSwitchExecutor:
         """Accept only a physically confirmed current slot; keep bounded evidence."""
         # The native writer may have admitted a smaller setpoint than the
         # proposal. Never publish the proposed ceiling as physical acceptance.
+        uid = charger["id"]
+        confirmed = datetime.now(timezone.utc)
+        # A native command or checkpoint may have yielded since the caller's
+        # admission. Publish evidence only from the current physical authority.
+        raw = next((c for c in self.runtime.configuration["chargers"]
+                    if c["id"] == uid), None)
+        session = self._sessions.get(uid)
+        if (raw is None or not charger_is_active(raw) or not session
+                or session.get("asset_id") != slot.asset_uid
+                or session.get("manual_mode") is not None
+                or uid in (self._paused | self._quarantine | self._stop_pending | self._stop_requested)
+                or not self._grant_is_current(slot, confirmed)):
+            return False
+        charger = self.effective_charger(raw)
+        switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+        if switch is None or switch.state != "on":
+            return False
         current = slot.current_a
         power = slot.power_kw
         if charger["kind"] == "variable_current":
-            actual_target = self._sessions.get(charger["id"], {}).get("target_current_a")
-            if actual_target is not None:
-                current = actual_target
-                power = round(current * charger["voltage_v"] * charger["phase_count"] / 1000, 6)
-        confirmed = max(slot.start, datetime.now(timezone.utc))
-        if confirmed >= slot.end or self._grants.get(charger["id"]) != slot:
+            current = session.get("target_current_a")
+            if current is None or slot.current_a is None or current > slot.current_a+1e-6:
+                return False
+            power = round(current * charger["voltage_v"] * charger["phase_count"] / 1000, 6)
+        unsafe, limit, _ = self._active_safety(charger, confirmed, candidate_slot=slot)
+        if unsafe or limit is not None:
             return False
         record = {
             "charger_id": charger["id"], "asset_id": slot.asset_uid,
@@ -2532,7 +2549,6 @@ class NativeSwitchExecutor:
         }
         # Live authority never survives restart. The separately retained
         # quarter receipt is historical evidence only, not a replay grant.
-        uid = charger["id"]
         previous = self._accepted.get(uid)
         same_quarter = (previous is not None and previous["start"] == slot.start
                         and previous["end"] == slot.end
@@ -2796,9 +2812,6 @@ class NativeSwitchExecutor:
                         or session.get("target_current_a") is None
                         or session["target_current_a"] > slot.current_a+1e-6):
                     continue
-                unsafe, limit, _ = self._active_safety(charger, now, candidate_slot=slot)
-                if unsafe or limit is not None:
-                    continue
                 if self._accept_slot(charger, slot, assessment.plan.revision):
                     continued.add(uid)
             if continued and not await self.runtime.persist_control_state():
@@ -2806,11 +2819,9 @@ class NativeSwitchExecutor:
                 for uid in continued:
                     await self.execute(uid, "stop", stop_decision="QUARTER_CHECKPOINT_NOT_PERSISTED")
                 return
-            if continuation_only:
-                # No native writes for a new START or an unowned output.
-                # Ordinary supervision immediately handles rejected renewal,
-                # changed constraints and any other physical safety concern.
-                return
+            # The same native quarter path can reduce a continuing session
+            # to a newly qualified lower ceiling. Source-first reconciliation
+            # must never reach new START or adoption of an unowned output.
             for configured in self._quarter_order(self.runtime.configuration["chargers"], slots):
                 charger = self.effective_charger(configured)
                 uid = charger["id"]
@@ -2823,6 +2834,17 @@ class NativeSwitchExecutor:
                 switch = self._switch(self.runtime.hass, charger.get("control_entity"))
                 if switch is None:
                     continue
+                if continuation_only:
+                    prior = self._accepted.get(uid)
+                    if (switch.state != "on" or not prior or prior["end"] != quarter_start
+                            or uid not in self._sessions
+                            or uid in (self._start_pending | self._current_pending | self._stop_pending)
+                            or prior.get("_configuration") is None
+                            or not plan_authority_unchanged(
+                                prior["_configuration"], self.runtime.configuration,
+                                allow_adjustment_cadence=True,
+                            )):
+                        continue
                 if switch.state == "on":
                     if self._sessions.get(uid, {}).get("manual_mode") == mode:
                         continue  # finite manual timer owns this session, not a quarter plan
@@ -2832,7 +2854,10 @@ class NativeSwitchExecutor:
                         await self.execute(uid, "stop", stop_decision="QUARTER_SESSION_UNOWNED")
                         continue
                     now = datetime.now(timezone.utc)
-                    decision = ("QUARTER_NO_RESERVATION" if slot is None else
+                    prior = self._accepted[uid]
+                    decision = ("QUARTER_GRANT_NOT_ADJACENT" if
+                                prior["end"] != quarter_start and prior["start"] != quarter_start else
+                                "QUARTER_NO_RESERVATION" if slot is None else
                                 "QUARTER_ASSET_CHANGED" if slot.asset_uid != session["asset_id"] else
                                 "QUARTER_GRANT_INVALID" if not self._grant_is_current(slot, now) else
                                 self._session_stop_reason(charger, now))
@@ -2862,7 +2887,7 @@ class NativeSwitchExecutor:
                         self._persistence_verified = False
                         await self.execute(uid, "stop", stop_decision="QUARTER_CHECKPOINT_NOT_PERSISTED")
                     continue
-                if slot is None:
+                if continuation_only or slot is None:
                     continue
                 asset = next((a for a in self.runtime.configuration["assets"]
                               if a["id"] == slot.asset_uid), None)
