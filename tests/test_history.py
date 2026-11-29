@@ -537,6 +537,56 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         cost = mod.session_costs([receipt], {}, [], {}, metrics)["asset"]["car"]["last"]
         self.assertIsNone(cost["cost"])
 
+    def test_partial_owned_session_preserves_measured_portion_and_cost(self):
+        first = NOW-timedelta(minutes=30)
+        start = first+timedelta(minutes=10)
+        gap = start+timedelta(minutes=10)
+        power = {"a": [{"start": None, "entity": "sensor.power"}]}
+        states = {"sensor.power": [recorded(start, 2000), recorded(gap, "unavailable"),
+                                   recorded(NOW-timedelta(minutes=5), 0)]}
+        receipt = {"charger_id": "a", "asset_id": "car",
+                   "started_at": first.isoformat(), "actual_energy_kwh": None}
+        quotes = [self._price(start, gap, 0.3)]
+        for closed in (False, True):
+            row = ({**receipt, "ended_at": NOW.isoformat(), "physical_stop_confirmed": True}
+                   if closed else receipt)
+            metrics = mod._receipt_view_metrics(
+                states, power, ["a"], first, NOW, NOW,
+                [row] if closed else [], {} if closed else {"a": row}, quotes, None)
+            metric = next(iter(metrics.values()))
+            self.assertNotIn("observed_energy_kwh", metric)
+            self.assertNotIn("peak_power_kw", metric)
+            portion = metric["observed_portion"]
+            self.assertAlmostEqual(portion["energy_kwh"], 1/3, places=6)
+            self.assertEqual(portion["duration_minutes"], 15)
+            self.assertAlmostEqual(portion["average_power_kw"], 4/3, places=6)
+            self.assertEqual(portion["peak_power_kw"], 2)
+            self.assertEqual(portion["power_duration_minutes"], 15)
+            self.assertAlmostEqual(metric["estimated_covered_cost"], 0.1)
+            cost = mod.session_financial_evidence({**row, **metric}, "last" if closed else "active")
+            self.assertEqual(cost["quality"], "partial_observation")
+            self.assertEqual(cost["observed_portion"], portion)
+            self.assertIsNone(row["actual_energy_kwh"])
+        # No tariff must not hide measured evidence; competing source or
+        # receipt claims must not create a second observed energy amount.
+        for bindings, receipts, expected in (
+            (power, [], True),
+            ({**power, "b": power["a"]}, [], False),
+            (power, [{**receipt, "ended_at": gap.isoformat()}], False),
+        ):
+            metrics = mod._receipt_view_metrics(states, bindings, ["a"], first, NOW, NOW,
+                                                receipts, {"a": receipt}, [], None)
+            self.assertEqual(any("observed_portion" in m for m in metrics.values()), expected)
+        zero = mod._receipt_view_metrics(
+            {"sensor.power": [recorded(start, 0)]}, power, ["a"], first, NOW, NOW,
+            [], {"a": receipt}, [], None)
+        self.assertEqual(next(iter(zero.values()))["observed_portion"]["energy_kwh"], 0)
+        full = mod._receipt_view_metrics(
+            states, power, ["a"], first, NOW, NOW, [], {"a": {**receipt, "actual_energy_kwh": 0.8}},
+            quotes, None)
+        self.assertAlmostEqual(next(iter(full.values()))["average_power_kw"], 1.6)
+        self.assertEqual(next(iter(full.values()))["observed_portion"]["peak_power_kw"], 2)
+
     def test_missing_receipt_energy_recovers_meter_without_rewriting_cost_denominator(self):
         first = NOW-timedelta(minutes=30)
         mid = first+timedelta(minutes=15)

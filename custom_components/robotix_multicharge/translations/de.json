@@ -66,7 +66,7 @@
           "rated_power_kw": "Nennleistung (kW) (optional)",
           "connected_entity": "Verbindungssensor (optional)",
           "power_entity": "Leistungssensor (optional)",
-          "energy_entity": "Energiezähler (optional)",
+          "energy_entity": "Kumulativer Bezugsenergiezähler (optional, keine Sitzungsenergie)",
           "configure_electrical": "Elektrische Details konfigurieren (optional)",
           "connected_states": "Native Statuswerte für verbunden (Kommas)",
           "disconnected_states": "Native Statuswerte für getrennt (Kommas)"
@@ -186,7 +186,7 @@
           "control_entity": "Schaltentität",
           "connected_entity": "Verbindungssensor",
           "power_entity": "Leistungssensor",
-          "energy_entity": "Energiezähler",
+          "energy_entity": "Kumulativer Bezugsenergiezähler",
           "phase_count": "Phasenanzahl",
           "min_current_a": "Mindeststrom (A)",
           "max_current_a": "Maximalstrom (A)",

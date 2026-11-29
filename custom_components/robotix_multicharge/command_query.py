@@ -14,7 +14,7 @@ import voluptuous as vol
 from .configuration import (
     apply_settings_change, apply_dashboard_structure, configuration_revision,
     assert_expert_authority_change, validate_configuration, effective_configuration,
-    apply_new_import_defaults,
+    apply_new_import_defaults, saved_configuration,
 )
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
@@ -99,62 +99,108 @@ async def require_native_admin(hass, context):
 
 async def commit_ui_configuration_locked(hass, entry, runtime, updated, *,
                                          expected_revision, scope, target_id,
-                                         action, changes):
-    """One guarded revision, durable receipt and Config Entry write.
+                                         action, changes, retry=False):
+    """Save valid preferences once; physical guards constrain application.
 
-    Caller holds the existing executor lock. Native Options Flow, native
-    entities, typed UI and expert text use this same commit boundary.
+    One native Config Entry, one existing physical executor, no extra Store.
+    Pending preferences never change physical authority until the same guard
+    and durable control checkpoint permit applying the saved revision.
     """
     if (entry is None or entry.source == "import"
             or entry.data.get("source") in ("yaml", "json")):
         raise ValueError("readonly_import_configuration")
     committed = effective_configuration(entry)
-    if configuration_revision(committed) != expected_revision:
+    desired = saved_configuration(entry)
+    if configuration_revision(desired) != expected_revision:
         raise ValueError("stale_settings")
     updated = validate_configuration(updated)
+    if updated["controller"]["id"] != committed["controller"]["id"]:
+        raise ValueError("CONTROLLER_ID_IMMUTABLE")
     expected = configuration_revision(updated)
     from .configuration import charger_is_active
+
+    def defer():
+        # Keep the old applied identity and physical checkpoints intact.
+        # Native HA owns persistence of this valid desired configuration.
+        if not retry:
+            options = {**entry.options, "pending_configuration": updated}
+            if options != entry.options:
+                hass.config_entries.async_update_entry(entry, options=options)
+            if saved_configuration(entry) != updated:
+                raise ValueError("settings_not_saved")
+            if runtime is not None:
+                runtime.notify()
+        return expected
+
+    if updated == committed:
+        # Saving the applied configuration cancels any deferred edit.
+        if entry.options.get("pending_configuration") is not None:
+            options = dict(entry.options)
+            options.pop("pending_configuration", None)
+            hass.config_entries.async_update_entry(entry, options=options)
+            if runtime is not None:
+                runtime.notify()
+        return expected
     if runtime is None:
-        # The Options Flow may edit an entirely external configuration before
-        # its runtime loads. No runtime receipt or physical command is claimed.
-        if any(charger_is_active(row) for row in (*committed["chargers"], *updated["chargers"])):
-            raise ValueError("EXPERT_IMPORT_REQUIRES_RECONCILED_CONTROL_STATE")
         if hass.data.get(DOMAIN, {}).get(entry.entry_id) is not None:
             raise ValueError("stale_settings")
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "configuration": updated},
-        )
+        if any(charger_is_active(row) for row in (*committed["chargers"], *updated["chargers"])):
+            return defer()
+        options = {**entry.options, "configuration": updated}
+        options.pop("pending_configuration", None)
+        hass.config_entries.async_update_entry(entry, options=options)
         return expected
     if not runtime.active or committed != runtime.configuration:
         raise ValueError("stale_settings")
-    _assert_safe_yaml_ui_commit(runtime, updated)
+
+    # All remaining guard failures describe unresolved physical application,
+    # not invalid syntax or authorization. The valid edit can still be saved.
+    try:
+        _assert_safe_yaml_ui_commit(runtime, updated)
+    except ValueError:
+        return defer()
     receipt = runtime.record_settings_action(
         scope, target_id, action, changes, expected, publish=False,
     )
-    if not await runtime.persist_control_state(settings_action=receipt):
-        raise ValueError("settings_not_saved")
+    persisted = await runtime.persist_control_state(settings_action=receipt)
+    # Native Config Entry updates can interleave with the Store await,
+    # including a failed Store write. Never overwrite a newer saved edit.
+    if (not runtime.active or effective_configuration(entry) != committed
+            or saved_configuration(entry) != desired or runtime.configuration != committed):
+        raise ValueError("stale_settings")
+    if not persisted:
+        return defer()
     try:
-        # A native provider, an external Config Entry owner or a safety
-        # event can change while the Store write awaits. Recheck the SAME
-        # revision and live guard immediately before the synchronous commit.
-        if (not runtime.active or effective_configuration(entry) != committed
-                or runtime.configuration != committed):
-            raise ValueError("stale_settings")
         _assert_safe_yaml_ui_commit(runtime, updated)
-        hass.config_entries.async_update_entry(
-            entry, options={**entry.options, "configuration": updated},
-        )
-        if effective_configuration(entry) != updated:
-            raise ValueError("settings_not_saved")
-    except (ValueError, RuntimeError, TypeError, KeyError) as exc:
-        runtime._settings_action = {**receipt, "status": "rejected",
-                                    "reason": "SETTINGS_COMMIT_REJECTED"}
-        runtime.notify()
-        await runtime.persist_control_state()
-        raise ValueError(str(exc)) from exc
+    except ValueError:
+        return defer()
+    options = {**entry.options, "configuration": updated}
+    options.pop("pending_configuration", None)
+    hass.config_entries.async_update_entry(entry, options=options)
+    if effective_configuration(entry) != updated:
+        raise ValueError("settings_not_saved")
     runtime._settings_action = receipt
     runtime.notify()
     return expected
+
+
+async def apply_pending_configuration(hass, entry, runtime):
+    """Retry a saved edit from existing source/minute reconciliation."""
+    if entry.options.get("pending_configuration") is None:
+        return False
+    async with runtime.executor._lock:
+        if not runtime.active or effective_configuration(entry) != runtime.configuration:
+            return False
+        if entry.options.get("pending_configuration") is None:
+            return False
+        desired = saved_configuration(entry)
+        await commit_ui_configuration_locked(
+            hass, entry, runtime, desired,
+            expected_revision=configuration_revision(desired),
+            scope="controller", target_id=desired["controller"]["id"],
+            action="save", changes={"format": "pending"}, retry=True,
+        )
+        return entry.options.get("pending_configuration") is None
 
 
 async def apply_native_preference(hass, entry, runtime, scope, target_id, changes,
@@ -170,9 +216,10 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
         raise ValueError("readonly_import_configuration")
     async with runtime.executor._lock:
         committed = effective_configuration(entry)
+        desired = saved_configuration(entry)
         if (not runtime.active or committed != runtime.configuration
                 or (expected_revision is not None and
-                    expected_revision != configuration_revision(committed))):
+                    expected_revision != configuration_revision(desired))):
             raise ValueError("stale_settings")
         if "ready_by_local" in changes:
             # Transport-only wall clock; persist the existing aware anchor.
@@ -192,16 +239,16 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
             changes["ready_by"] = first.isoformat()
         updated = (
             apply_dashboard_structure(
-                runtime.configuration, scope, target_id, changes, action,
+                desired, scope, target_id, changes, action,
                 site_time_zone=hass.config.time_zone,
             ) if structural else apply_settings_change(
-                runtime.configuration, scope, target_id, changes, action,
+                desired, scope, target_id, changes, action,
                 site_time_zone=hass.config.time_zone,
             )
         )
         return await commit_ui_configuration_locked(
             hass, entry, runtime, updated,
-            expected_revision=configuration_revision(committed),
+            expected_revision=configuration_revision(desired),
             scope=scope, target_id=target_id, action=action, changes=changes,
         )
 
@@ -322,19 +369,19 @@ async def websocket_yaml_configuration(
         # Parsing and schema validation are side-effect free, and bounded.
         document = _parse_editor_yaml(msg["yaml_text"])
         proposed = apply_new_import_defaults(
-            runtime.configuration, validate_configuration(document),
+            saved_configuration(entry), validate_configuration(document),
             site_time_zone=hass.config.time_zone, raw_assets=document.get("assets", []),
         )
         if proposed["controller"]["id"] != runtime.configuration["controller"]["id"]:
             raise ValueError("CONTROLLER_ID_IMMUTABLE")
-        assert_expert_authority_change(runtime.configuration, proposed)
+        assert_expert_authority_change(saved_configuration(entry), proposed)
 
         # No review token or second UI step: validate once, then commit
         # under the original executor lock and authoritative revision.
         async with runtime.executor._lock:
             committed = effective_configuration(entry)
             if (not runtime.active or committed != runtime.configuration
-                    or configuration_revision(committed) != msg["expected_revision"]):
+                    or configuration_revision(saved_configuration(entry)) != msg["expected_revision"]):
                 raise ValueError("STALE_SETTINGS_REFRESH")
             desired_revision = await commit_ui_configuration_locked(
                 hass, entry, runtime, proposed,

@@ -66,7 +66,7 @@
           "rated_power_kw": "Effekt (valgfritt)",
           "connected_entity": "Tilkobling (valgfritt)",
           "power_entity": "Effekt (valgfritt)",
-          "energy_entity": "Energimåler (valgfritt)",
+          "energy_entity": "Kumulativ importenergimåler (valgfritt, ikke øktenergi)",
           "configure_electrical": "Konfigurer elektriske detaljer (valgfritt)",
           "connected_states": "Native statuser for tilkoblet (kommaer)",
           "disconnected_states": "Native statuser for frakoblet (kommaer)"
@@ -187,7 +187,7 @@
           "control_entity": "Strøm",
           "connected_entity": "Tilkobling",
           "power_entity": "Effekt",
-          "energy_entity": "Energimåler",
+          "energy_entity": "Kumulativ importenergimåler",
           "phase_count": "Faser",
           "min_current_a": "Strøm",
           "max_current_a": "Strøm",

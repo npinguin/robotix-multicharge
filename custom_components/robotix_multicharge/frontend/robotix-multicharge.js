@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.32";
+const MC_FRONTEND_VERSION="0.1.33";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -138,6 +138,9 @@ for(const [locale,translations] of Object.entries({
   de:{"Configure in Home Assistant":"In Home Assistant konfigurieren","Selected":"Ausgewählt"},
   es:{"Configure in Home Assistant":"Configurar en Home Assistant","Selected":"Seleccionado"}
 }))Object.assign(MC_TEXT[locale],translations);
+for(const [locale,label] of Object.entries({nl:"Wijzigingen worden toegepast zodra dit veilig kan",fr:"Les modifications sont appliquées dès que possible en toute sécurité",de:"Änderungen werden angewendet, sobald dies sicher möglich ist",es:"Los cambios se aplican cuando sea seguro",da:"Ændringer anvendes, når det er sikkert",nb:"Endringer tas i bruk når det er trygt",sv:"Ändringar tillämpas när det är säkert"}))MC_TEXT[locale]["Changes are applied when safe"]=label;
+for(const [locale,label] of Object.entries({nl:"Opgeslagen · wacht op veilige toepassing",fr:"Enregistré · en attente d’application sûre",de:"Gespeichert · sichere Anwendung ausstehend",es:"Guardado · pendiente de aplicación segura",da:"Gemt · afventer sikker anvendelse",nb:"Lagret · venter på sikker anvendelse",sv:"Sparat · väntar på säker tillämpning"}))MC_TEXT[locale]["Saved · waiting for safe application"]=label;
+for(const [locale,label] of Object.entries({nl:"Kies het cumulatieve importregister, niet een teller die per sessie of interval reset.",fr:"Choisissez le registre cumulatif d’import, pas un compteur réinitialisé à chaque session ou intervalle.",de:"Wählen Sie den kumulativen Bezugszähler, keinen Sitzungs- oder Intervallzähler.",es:"Elija el registro acumulativo de importación, no un contador que se reinicie por sesión o intervalo.",da:"Vælg den kumulative importmåler, ikke en måler der nulstilles pr. session eller interval.",nb:"Velg det kumulative importregisteret, ikke en måler som nullstilles per økt eller intervall.",sv:"Välj det kumulativa importregistret, inte en mätare som nollställs per session eller intervall."}))MC_TEXT[locale]["Select the cumulative import register, not a counter that resets per session or interval."]=label;
 for(const [locale,label] of Object.entries({"nl":"Gemeten sessievermogen als prognose","fr":"Prévision selon la puissance mesurée de la session","da":"Prognose fra målt sessionseffekt","nb":"Prognose fra målt økteffekt","sv":"Prognos från uppmätt sessionseffekt","de":"Prognose aus gemessener Sitzungsleistung","es":"Previsión según la potencia medida de la sesión"}))MC_TEXT[locale]["Forecast from measured session power"]=label;
 for(const [locale,label] of Object.entries({"nl":"Geplande laadkosten","fr":"Coût de recharge prévu","da":"Planlagte ladeomkostninger","nb":"Planlagt ladekostnad","sv":"Planerad laddkostnad","de":"Geplante Ladekosten","es":"Coste de carga previsto"}))MC_TEXT[locale]["Planned charging cost"]=label;
 for(const [locale,labels] of Object.entries({"nl":["Actuele sessiekosten","Laatste sessiekosten"],"fr":["Coût de la session active","Coût de la dernière session"],"da":["Aktuelle sessionsomkostninger","Seneste sessionsomkostninger"],"nb":["Kostnad for aktiv økt","Kostnad for siste økt"],"sv":["Pågående sessionskostnad","Senaste sessionskostnad"],"de":["Aktuelle Sitzungskosten","Letzte Sitzungskosten"],"es":["Coste de sesión activa","Coste de última sesión"]})){
@@ -1596,7 +1599,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const prior=new Map([...(source.completed_sessions||[]),...(source.recent_completed_sessions||[])].map(r=>[key(r),r]));
     const fields=["estimated_variable_cost","estimated_variable_cost_currency","estimated_variable_cost_quality",
       "estimated_cost","estimated_cost_currency","estimated_cost_basis","estimated_covered_cost","estimated_covered_energy_kwh","estimated_variable_cost_energy_kwh","observed_energy_kwh",
-      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter"];
+      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter","observed_portion"];
     for(const row of [...(target.completed_sessions||[]),...(target.recent_completed_sessions||[])]){
       const earlier=prior.get(key(row));
       if(earlier)for(const k of fields)if(earlier[k]!==undefined)row[k]=earlier[k];
@@ -1694,17 +1697,17 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._snapshotDay=requestedDay;
       if(wantsHistory&&(nextData.actual_history_quality==="HISTORY_LOADING"||this._historyKey!==historyKey||Date.now()-this._historyFetchedAt>=30000))this.requestHistory(cmd,historyKey,epoch);
       if(this._yamlCommittedRevision&&
-         this._data.configuration_revision===this._yamlCommittedRevision){
+         this.settingsRevision()===this._yamlCommittedRevision){
         this._yamlEditorOpen=false;
         this._yamlBaselineRevision=null;
         this._yamlCommittedRevision=null;
         this._unsavedInput=false;
-        this._settingsFeedback={status:"confirmed",message:"Saved"};
+        this._settingsFeedback={status:"confirmed",message:this._data.saved_configuration_revision?"Saved · waiting for safe application":"Saved"};
       }
       if(this._pendingSettings&&
-         this._data.configuration_revision===this._pendingSettings.expected_revision){
+         this.settingsRevision()===this._pendingSettings.expected_revision){
         const pending=this._pendingSettings;
-        this._settingsFeedback={status:"confirmed",message:"Saved",scope:pending.scope,targetId:pending.targetId};
+        this._settingsFeedback={status:"confirmed",message:this._data.saved_configuration_revision?"Saved · waiting for safe application":"Saved",scope:pending.scope,targetId:pending.targetId};
         this._pendingSettings=null;
         this._unsavedInput=false;
         if(pending.action==="create"&&pending.scope==="charger"){
@@ -1805,10 +1808,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       else this.passiveRender();
     }
   }
-  async saveSettings(scope,targetId,changes,action,structural=false,expectedRevision=this._data?.configuration_revision,errorTarget=null){
+  settingsRevision(){return this._data?.saved_configuration_revision||this._data?.configuration_revision;}
+  savedConfig(){return this._data?.saved_configuration||this._data?.configuration;}
+  async saveSettings(scope,targetId,changes,action,structural=false,expectedRevision=this.settingsRevision(),errorTarget=null){
     if(this._settingsBusy||this._pendingSettings||!this._hass||!this._data||!this.canEditSettings())return;
     const preserveDraft=this.editingInProgress();
-    if(expectedRevision!==this._data.configuration_revision){
+    if(expectedRevision!==this.settingsRevision()){
       this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
       this.showEditError(errorTarget);return false;
     }
@@ -2018,12 +2023,12 @@ class RobotixMultiChargeCard extends HTMLElement {
   dashboardEditField(container,scope,record,field,unit="",label=""){
     const body=mcEl("div","dashboard-field-edit");
     body.setAttribute("data-edit-field",scope+":"+record.id+":"+field);
-    const revision=this._data?.configuration_revision;
+    const revision=this.settingsRevision();
     if(unit)body.append(mcEl("p","muted small",mcTr(label||MC_OWNER_NAMES[field]||field)+" ("+unit+")"));
     let read=this.dashboardFieldControl(body,scope,record,field);
     const actions=mcEl("div","dashboard-edit-actions");
     const submit=mcButton(mcTr("Save"),async()=>{
-      if(!revision||revision!==this._data?.configuration_revision){
+      if(!revision||revision!==this.settingsRevision()){
         this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
         this.showEditError(body);return;
       }
@@ -2046,7 +2051,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const key=scope+":"+record.id;
     const box=mcEl("div","dashboard-danger");
     if(this._confirmDelete===key){
-      const revision=this._data?.configuration_revision;
+      const revision=this.settingsRevision();
       box.append(mcEl("span","muted small",
         mcTr("Confirm removal")+" · "+record.name+
         " · "+mcTr("Native history is retained")));
@@ -2239,7 +2244,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         asset.ready_by_repeat==="specific_days"?"specific_days":asset.ready_by?"once":"none",
       date:anchor?anchor.year+"-"+anchor.month+"-"+anchor.day:today.year+"-"+today.month+"-"+today.day,
       clock:anchor?anchor.hour+":"+anchor.minute:savedTimes[0]||"",
-      days:savedDays,overrides:new Set(savedTimes).size>1,revision:this._data?.configuration_revision
+      days:savedDays,overrides:new Set(savedTimes).size>1,revision:this.settingsRevision()
     };
     const remember=()=>{this._calendarDrafts[asset.id]=draft;this._unsavedInput=true;};
     container.append(mcEl("h4","specific-day-calendar",mcTr("Charging days")));
@@ -2375,12 +2380,12 @@ class RobotixMultiChargeCard extends HTMLElement {
   stageNativeEdit(container,inputs,save,enabled=true,onCancel=null){
     if(!enabled)return;
     // Native owner services remain canonical. A change is a draft, never a write.
-    const revision=this._data?.configuration_revision;
+    const revision=this.settingsRevision();
     const initial=inputs.map(input=>input.value);
     const actions=mcEl("div","dashboard-edit-actions");
     actions.setAttribute("data-native-edit-for",inputs.map(input=>input.getAttribute("id")).join(" "));
     const submit=mcButton(mcTr("Save"),async()=>{
-      if(revision!==this._data?.configuration_revision){
+      if(revision!==this.settingsRevision()){
         this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
         this.showEditError(container);return;
       }
@@ -2534,6 +2539,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.notice(shell,"Unavailable",true);
     }
     if(this._data){
+      if(this._data.saved_configuration_revision)this.notice(shell,mcTr("Saved · waiting for safe application"),false);
       if(this._tab==="Overview")this.overview(shell);
       if(this._tab==="Charging Plan")this.plan(shell);
       if(this._tab==="Chargeable Assets")this.assets(shell);
@@ -3035,10 +3041,13 @@ class RobotixMultiChargeCard extends HTMLElement {
   ownerFacts(container,scope,record,primaryFields=[]){
     // Every accepted persisted field appears under the one owning Device.
     // Details are compact by default and fold independently by stable ID.
+    const desired=this.savedConfig();
+    record=(scope==="controller"?desired?.controller:
+      desired?.[scope==="asset"?"assets":"chargers"]?.find(row=>row.id===record.id))||record;
     const groups=MC_OWNER_GROUPS[scope]||[];
     const wrapper=mcEl("section","owner-inventory");
     const covered=new Set(),readers=new Map();
-    const revision=this._data?.configuration_revision;
+    const revision=this.settingsRevision();
     const canDraft=this.canEditSettings();
     wrapper.setAttribute("data-owner-editor",scope+":"+record.id);
     const renderField=(parent,field)=>{
@@ -3079,7 +3088,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(canDraft){
       const actions=mcEl("div","dashboard-edit-actions owner-draft-actions");
       const submit=mcButton("Save",async()=>{
-        if(revision!==this._data?.configuration_revision){
+        if(revision!==this.settingsRevision()){
           this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
           this.showEditError(wrapper);return;
         }
@@ -3100,7 +3109,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._ownerDraftDirty={wrapper,notice,revision};
         submit.disabled=this._settingsBusy||Boolean(this._pendingSettings)||!this.canEditSettings();
       };
-      this.liveUpdate(()=>{if(this._ownerDraftDirty?.wrapper===wrapper&&revision!==this._data?.configuration_revision){notice.textContent=mcTr("Settings changed; refresh and retry");}});
+      this.liveUpdate(()=>{if(this._ownerDraftDirty?.wrapper===wrapper&&revision!==this.settingsRevision()){notice.textContent=mcTr("Settings changed; refresh and retry");}});
       // Listen to both text entry and native change on controls; no write
       // occurs before Save. Explicit Cancel rebuilds authoritative values.
       const bind=node=>{if(["INPUT","SELECT","TEXTAREA"].includes(node.tagName)){node.addEventListener("input",changed);node.addEventListener("change",changed);}for(const child of node.children||[])bind(child);};
@@ -3348,7 +3357,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   batteryEditor(container,asset){
     const draft=this._batteryDrafts[asset.id]||{
       capacity:asset.capacity_kwh??"",efficiency:asset.charge_efficiency==null?"":asset.charge_efficiency*100,
-      revision:this._data?.configuration_revision
+      revision:this.settingsRevision()
     };
     const form=mcEl("div","goal-controls");
     const capacity=this.field(form,mcTr("Usable battery capacity (kWh)"),draft.capacity,"number");
@@ -3382,7 +3391,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       kind==="duration"?asset.requested_duration_minutes:
       kind==="energy"?asset.requested_kwh:asset.target_soc;
     const stored=this._goalDrafts[asset.id];
-    const draft=stored||{mode:kind,value:original===undefined?"":String(original),revision:this._data?.configuration_revision};
+    const draft=stored||{mode:kind,value:original===undefined?"":String(original),revision:this.settingsRevision()};
     if(!this.canEditSettings())return;
     const form=mcEl("section","quick-goal");
     form.append(mcEl("h4","",mcTr("Set charging goal")));
@@ -3635,9 +3644,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       // field. Do not silently replace a different assigned Vehicle.
       const candidates=chargers.filter(c=>!c.asset||c.asset===a.id);
       const editor=mcEl("div","details assignment-editor");
-      const revision=this._data?.configuration_revision;
+      const revision=this.settingsRevision();
       editor.append(mcEl("p","muted small",
-        "Idle-only reassignment. Stop charging separately before moving a vehicle."));
+        mcTr("Changes are applied when safe")));
       if(candidates.length){
         const chooser=mcEl("select");
         chooser.setAttribute("aria-label",mcTr("Select charger"));
@@ -3677,7 +3686,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!session||(assetId!==null&&session.asset_id!==assetId))return;
     const panel=mcEl("div");
     mcPair(panel,"Start",mcTime(session.started_at,this._data.timezone));
-    this.sessionMetrics(panel,session,false,true);
+    // Reuse the matching background financial snapshot while the bounded
+    // history request is pending; never use another session's priced kWh.
+    const financial=this._data.session_costs?.charger?.[charger.id]?.active;
+    const portion=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id?
+      financial.observed_portion:null;
+    const evidence=portion&&(!session.observed_portion||
+      String(portion.as_of)>String(session.observed_portion.as_of))?
+      {...session,observed_portion:portion}:session;
+    this.sessionMetrics(panel,evidence,false,true);
     if(!session.resident_override){
       const goal=session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:
         session.requested_kwh!=null?session.requested_kwh+" kWh":session.requested_duration_minutes!=null?
@@ -3762,7 +3779,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const d=this._data;
     if(this.canEditSettings()&&this._assetEditor==="new"){
       const form=mcEl("form","card dashboard-create");form.append(mcEl("h3","","Add a chargeable asset"));
-      const revision=d.configuration_revision;
+      const revision=this.settingsRevision();
       const name=this.field(form,"Asset name","","text");
       const kind=this.field(form,"Asset type","car",null,[
         ["car",mcTr("Car")],["bicycle",mcTr("Bicycle")],
@@ -3827,7 +3844,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   dashboardChargerCreate(container){
     if(!this.canEditSettings())return;
     const box=mcEl("section","card dashboard-create");
-    const revision=this._data.configuration_revision;
+    const revision=this.settingsRevision();
     box.append(mcEl("h3","",mcTr("Add charger")+" · "+
       mcTr("configured entirely in MultiCharge")));
     box.append(mcEl("p","muted small",
@@ -4252,13 +4269,18 @@ class RobotixMultiChargeCard extends HTMLElement {
     const derived=row.observed_energy_kwh;
     const duration=observed?row.observed_duration_minutes:(row.duration_minutes??row.elapsed_minutes);
     const avg=row.average_power_kw??(typeof meter==="number"&&duration>0?meter*60/duration:null);
+    const portion=row.observed_portion;
+    const partial=(label,value)=>mcTr(label)+(Number.isFinite(value)?" · "+mcTr("Partial coverage"):"");
     const grid=mcEl("div","session-metrics");
     const metrics=[
-      [recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
-        typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived,"kWh")],
+      [meter==null&&derived==null&&Number.isFinite(portion?.energy_kwh)?
+        partial("Measured energy",portion.energy_kwh):
+        recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
+        typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived??portion?.energy_kwh,"kWh")],
       ["Duration",typeof duration==="number"&&duration>0&&duration<1?
         num(Math.max(1,Math.round(duration*60)),"s",0):num(duration,"min",1)],
-      ["Average power",num(avg,"kW")],["Peak power",num(row.peak_power_kw,"kW")],
+      [avg==null?partial("Average power",portion?.average_power_kw):"Average power",num(avg??portion?.average_power_kw,"kW")],
+      [row.peak_power_kw==null?partial("Peak power",portion?.peak_power_kw):"Peak power",num(row.peak_power_kw??portion?.peak_power_kw,"kW")],
       [typeof row.cost==="number"?"Verified energy cost":typeof row.estimated_variable_cost==="number"?"Indicative variable energy cost":"Estimated energy cost",
         num(row.cost??row.estimated_cost??row.estimated_variable_cost,
         row.currency??row.estimated_cost_currency??row.estimated_variable_cost_currency??"")]];
@@ -4266,6 +4288,14 @@ class RobotixMultiChargeCard extends HTMLElement {
       const cell=mcEl("div","goal-metric");cell.append(mcEl("span","muted small",mcTr(label)),mcEl("strong","",value));grid.append(cell);
     }
     container.append(grid);
+    if(portion){
+      const coverage=[];
+      if(meter==null&&derived==null&&Number.isFinite(portion.energy_kwh))
+        coverage.push(mcTr("Measured energy")+": "+num(portion.duration_minutes,"min",1));
+      if(row.peak_power_kw==null&&Number.isFinite(portion.peak_power_kw))
+        coverage.push(mcTr("Peak power")+": "+num(portion.power_duration_minutes,"min",1));
+      if(coverage.length)container.append(mcEl("p","muted small",mcTr("Partial coverage")+" · "+coverage.join(" · ")));
+    }
     if(!omitCost&&typeof row.cost!=="number"&&(typeof row.estimated_cost==="number"||typeof row.estimated_variable_cost==="number"))
       container.append(mcEl("p","muted small",mcTr("Power-derived estimate, not a bill")+" · "+
         (row.estimated_cost_basis||"effective")));
@@ -4319,7 +4349,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const absent=required.filter(f=>!charger[f]);
     if(absent.length)card.append(mcEl("p","muted small","Unbound sources · "+
       absent.map(f=>mcTr(MC_OWNER_NAMES[f]||f)).join(", ")));
-    if(this._editingField===key&&!charger.energy_entity)card.append(mcEl("p","muted small","Optional cumulative meter: power-derived energy remains available when measured coverage is sufficient."));
+    if(this._editingField===key)card.append(mcEl("p","muted small",mcTr("Select the cumulative import register, not a counter that resets per session or interval.")));
     if(this._editingField===key&&charger.kind==="variable_current"&&!charger.current_readback_entity)
       card.append(mcEl("p","muted small","Independent current sensor optional when qualified power readback suffices."));
     if(this._editingField!==key){
@@ -4330,7 +4360,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       return;
     }
     const panel=mcEl("div","dashboard-field-edit");
-    const revision=this._data.configuration_revision;
+    const revision=this.settingsRevision();
     panel.append(mcEl("h4","","Charger setup"));
     panel.append(mcEl("p","muted small",setup.device_matched?
       "Native device matched. Review proposed sources and limits before Save.":
@@ -4499,7 +4529,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   openYamlEditor(){
     if(!this._data)return;
     this._yamlEditorOpen=true;
-    this._yamlBaselineRevision=this._data.configuration_revision;
+    this._yamlBaselineRevision=this.settingsRevision();
     this._yamlCommittedRevision=null;
     this.render();
   }
@@ -4513,7 +4543,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     editor.setAttribute("aria-label","YAML or JSON configuration");
     editor.setAttribute("spellcheck","false");
     editor.setAttribute("rows","22");
-    editor.value=JSON.stringify(this._data.configuration,(key,value)=>key==="physical_commissioned"?undefined:value,2);
+    editor.value=JSON.stringify(this.savedConfig(),(key,value)=>key==="physical_commissioned"?undefined:value,2);
     const notice=mcEl("p","message");
     notice.setAttribute("role","status");
     const buttons=mcEl("div","yaml-actions");

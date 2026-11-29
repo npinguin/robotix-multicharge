@@ -31,7 +31,9 @@ from .const import DOMAIN
 from .runtime import MultiChargeRuntime, display_only_power_sources
 from .source_evidence import async_native_nordpool_prices
 from .plan_query import register_plan_query
-from .command_query import register_command_query, register_settings_query
+from .command_query import register_command_query, register_settings_query, apply_pending_configuration
+from .history import reconcile_power_bindings
+from .execution import _assert_safe_yaml_ui_commit
 from .frontend import (
     register_frontend, reconcile_frontend, register_sidebar_panel,
     unregister_sidebar_panel,
@@ -61,8 +63,44 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
             # must not reload and STOP unrelated active charging hardware.
             # Structural wiring/registration changes retain guarded reload.
             original = existing.configuration
-            existing.configuration = changed
-            existing.refresh()
+            async with existing.executor._lock:
+                if effective_configuration(entry) != changed or not existing.active:
+                    return
+                if entry.data.get("source") not in ("yaml", "json"):
+                    try:
+                        _assert_safe_yaml_ui_commit(existing, changed)
+                    except ValueError:
+                        hass.config_entries.async_update_entry(entry, options={
+                            **entry.options, "configuration": original,
+                            "pending_configuration": changed,
+                        })
+                        return
+                # New source epochs are applied at their real boundary. The
+                # old active sessions and historical meter IDs stay intact.
+                prior = existing.energy_bindings
+                bindings = reconcile_power_bindings(
+                    prior, changed, utc_datetime.now(timezone.utc),
+                    field="energy_entity",
+                )
+                if bindings != prior:
+                    existing.energy_bindings = bindings
+                    if not await existing.persist_control_state():
+                        existing.energy_bindings = prior
+                        hass.config_entries.async_update_entry(entry, options={
+                            **entry.options, "configuration": original,
+                            "pending_configuration": changed,
+                        })
+                        return
+                    if effective_configuration(entry) != changed:
+                        # A competing native entry update superseded this
+                        # application. Do not publish a wrong binding epoch.
+                        existing.energy_bindings = prior
+                        await existing.persist_control_state()
+                        return
+                existing.configuration = changed
+                if bindings != prior:
+                    existing.resubscribe_sources()
+                existing.refresh()
             await existing.executor.supervise()
             from homeassistant.helpers import device_registry as dr
             registry = dr.async_get(hass)
@@ -82,7 +120,16 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                         registry.async_update_device(device.id, name=row["name"])
             return
     if not await hass.config_entries.async_reload(entry.entry_id):
-        _LOGGER.error("MultiCharge options changed but safe integration reload failed")
+        _LOGGER.error("MultiCharge options saved but safe integration reload failed")
+        # If HA refused unload, the old runtime still owns its original
+        # output. Preserve the saved edit and retry from ordinary supervision.
+        if (existing is not None and existing.active
+                and hass.data.get(DOMAIN, {}).get(entry.entry_id) is existing
+                and effective_configuration(entry) == changed):
+            hass.config_entries.async_update_entry(entry, options={
+                **entry.options, "configuration": existing.configuration,
+                "pending_configuration": changed,
+            })
 
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): dict}, extra=vol.ALLOW_EXTRA)
 
@@ -204,6 +251,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             at = utc_datetime.now(timezone.utc)
             current_quarter = at.replace(minute=(at.minute // 15) * 15,
                                          second=0, microsecond=0)
+            # Apply an already saved revision before admitting a new quarter
+            # when the original operation is safely reconciled. No new timer.
+            if entry.options.get("pending_configuration") is not None:
+                if await apply_pending_configuration(hass, entry, runtime):
+                    return
             if quarter is not None and quarter == current_quarter:
                 # Only a native quarter event can admit new automatic STARTs.
                 runtime.refresh(quarter)
@@ -304,17 +356,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime.set_unsubscribe(async_track_time_change(
         hass, on_quarter, minute=[0, 15, 30, 45], second=0
     ))
-    monitored = {
-        value for row in (
-            cfg["controller"], *cfg["chargers"], *cfg["assets"]
-        )
-        for key, value in row.items()
-        if key.endswith("_entity") and isinstance(value, str)
-    }
-    if monitored:
-        runtime.set_unsubscribe(
-            async_track_state_change_event(hass, list(monitored), on_source_change)
-        )
+    source_unsubscribe = None
+
+    def resubscribe_sources():
+        nonlocal source_unsubscribe, display_only
+        if source_unsubscribe is not None:
+            source_unsubscribe()
+            source_unsubscribe = None
+        current = runtime.configuration
+        display_only = display_only_power_sources(current)
+        monitored = {
+            value for row in (current["controller"], *current["chargers"], *current["assets"])
+            for key, value in row.items()
+            if key.endswith("_entity") and isinstance(value, str)
+        }
+        if monitored:
+            source_unsubscribe = async_track_state_change_event(
+                hass, list(monitored), on_source_change)
+
+    runtime.resubscribe_sources = resubscribe_sources
+    resubscribe_sources()
+    runtime.set_unsubscribe(lambda: source_unsubscribe() if source_unsubscribe else None)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = runtime
     platform_started = perf_counter()
     runtime._platform_forward_started = platform_started
@@ -334,7 +396,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await runtime.executor.supervise()
     runtime._record_performance("setup_supervision", supervisor_started)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
-    if price_source:
+    if price_source or entry.options.get("pending_configuration") is not None:
         on_source_change()
     refresh_finance()
     runtime._record_performance("setup_total", setup_started)

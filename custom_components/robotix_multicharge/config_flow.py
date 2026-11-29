@@ -15,7 +15,7 @@ from homeassistant.helpers import selector
 from .configuration import (
     charger_is_active,
     default_configuration,
-    validate_configuration, configuration_revision, effective_configuration,
+    validate_configuration, configuration_revision, saved_configuration,
     apply_new_asset_defaults, apply_new_charger_defaults, apply_new_import_defaults,
     energy_dashboard_suggestions,
     assert_expert_authority_change,
@@ -644,7 +644,7 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             next_data = {"source": expert_format, "configuration": cfg}
             next_options = {
                 key: value for key, value in entry.options.items()
-                if key != "configuration"
+                if key not in ("configuration", "pending_configuration")
             }
             if (entry.data != next_data or entry.options != next_options):
                 self.hass.config_entries.async_update_entry(
@@ -667,7 +667,7 @@ class RobotixMultiChargeOptionsFlow(config_entries.OptionsFlow):
     """UI-owned settings; YAML entries remain read-only until explicit migration."""
 
     def _current(self):
-        return effective_configuration(self.config_entry)
+        return saved_configuration(self.config_entry)
 
     async def _safe_structural_save(self, configuration):
         """Never change a commissioned physical writer without real idle proof.

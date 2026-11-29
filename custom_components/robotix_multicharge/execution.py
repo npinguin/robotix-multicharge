@@ -100,9 +100,17 @@ def _assert_safe_expert_import(runtime, updated, *, source_changed=False):
             power = number(
                 runtime.hass, charger.get("power_entity"), "power", now
             )
+            # Same already-OFF/no-owned-operation evidence as native unload.
+            # Stale optional power alone cannot turn a known OFF endpoint
+            # into an active session. A new owner or changed switch/power
+            # mapping must not inherit that existing endpoint's evidence.
+            same_endpoint = (old is not None and charger_is_active(old)
+                             and old.get("control_entity") == charger.get("control_entity")
+                             and old.get("power_entity") == charger.get("power_entity"))
             if (switch is None or switch.state != "off"
-                    or (charger.get("power_entity") and (power.quality != "ok"
-                        or power.value > stop_power_limit(charger)))):
+                    or (power.quality == "ok" and power.value > stop_power_limit(charger))
+                    or (charger.get("power_entity") and power.quality != "ok"
+                        and not same_endpoint)):
                 raise ValueError(f"EXPERT_IMPORT_REQUIRES_VERIFIED_IDLE_CHARGERS: {charger['name']} ({uid}) must be idle for structural reload")
 
 
@@ -131,6 +139,23 @@ def _assert_safe_yaml_ui_commit(runtime, updated):
                       "capacity_kwh", "charge_efficiency")
     for uid, old in existing.items():
         new = revised.get(uid)
+        if new is not None and old.get("energy_entity") != new.get("energy_entity"):
+            # The session baseline belongs to its original meter. Unrelated
+            # writers need not be idle when a different meter is remapped.
+            executor = runtime.executor
+            if (uid in executor._sessions or uid in executor._start_pending
+                    or uid in executor._current_pending or uid in executor._stop_pending
+                    or uid in executor._interrupted_sessions or uid in executor._quarantine
+                    or f"charger:{uid}" in executor._inflight
+                    or (old.get("asset") is not None and old["asset"] in executor._inflight)):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) meter belongs to an unresolved operation")
+            switch = executor._switch(runtime.hass, old.get("control_entity"))
+            power = number(runtime.hass, old.get("power_entity"), "power",
+                           datetime.now(timezone.utc))
+            if ((charger_is_active(old) and (switch is None or switch.state != "off"))
+                    or (switch is not None and switch.state != "off")
+                    or (power.quality == "ok" and power.value > stop_power_limit(old))):
+                raise ValueError(f"charger_busy: {old['name']} ({uid}) meter change waits for idle")
         if uid in runtime.executor._interrupted_sessions:
             # Presentation-only edits do not alter the source or intent
             # used for recovery and must not force a manual reconciliation.
@@ -849,6 +874,7 @@ class NativeSwitchExecutor:
                 "qualified_effective_meter_increments", "conservative_effective_upper_bound"):
             self._update_budget_progress(charger, session, end)
         delivered, meter_at, sample = None, None, None
+        meter_reason = session.get("energy_evidence_reason", "BASELINE_UNAVAILABLE")
         if session["starting_energy_kwh"] is not None and source:
             sample = number(self.runtime.hass, source, "energy", datetime.now(timezone.utc))
             if (sample.quality == "ok" and sample.observed_at is not None
@@ -857,6 +883,12 @@ class NativeSwitchExecutor:
                 if delta >= -0.00001:
                     delivered = round(max(delta, 0), 6)
                     meter_at = sample.observed_at.isoformat()
+                    meter_reason = "OK"
+                else:
+                    meter_reason = "SESSION_ENERGY_METER_RESET"
+            else:
+                meter_reason = (sample.reason if sample.quality != "ok"
+                                else "METER_SAMPLE_BEFORE_SESSION")
         if session.get("budget_cost") is not None:
             last_meter = session.get("budget_last_meter_value")
             # Never persist a "qualified" zero-cost receipt if independently
@@ -881,6 +913,7 @@ class NativeSwitchExecutor:
                                  else round((end - begun).total_seconds() / 60, 3)),
             "actual_energy_kwh": delivered,
             "energy_quality": "measured" if delivered is not None else "unknown",
+            "energy_evidence_reason": meter_reason,
             "meter_entity": source, "meter_observed_at": meter_at,
             "cost": cost, "currency": currency,
             "cost_quality": "qualified_effective_tariff" if cost is not None else "unknown",
@@ -2071,6 +2104,8 @@ class NativeSwitchExecutor:
             delivered = (obs.value - session["starting_energy_kwh"]
                          if obs.quality == "ok" else None)
             if delivered is None or delivered < -0.00001:
+                session["energy_evidence_reason"] = (obs.reason if delivered is None
+                                                     else "SESSION_ENERGY_METER_RESET")
                 if required:
                     return ("SESSION_ENERGY_METER_UNAVAILABLE" if delivered is None
                             else "SESSION_ENERGY_METER_RESET")
@@ -2316,12 +2351,19 @@ class NativeSwitchExecutor:
             else None
         )
         starting_energy = None
+        meter_reason = "SOURCE_NOT_SELECTED"
         if charger.get("energy_entity"):
             sample = number(self.runtime.hass, charger["energy_entity"], "energy", now)
             if (baseline.quality == "ok" and sample.quality == "ok"
                     and sample.value >= baseline.value - 0.00001):
                 starting_energy = baseline.value
-            elif explicit_energy is not None or budget is not None:
+                meter_reason = "OK"
+            else:
+                meter_reason = ("SESSION_ENERGY_METER_RESET_AT_START"
+                                if baseline.quality == sample.quality == "ok"
+                                else baseline.reason if baseline.quality != "ok"
+                                else sample.reason)
+            if starting_energy is None and (explicit_energy is not None or budget is not None):
                 return ("SESSION_ENERGY_METER_RESET_AT_START"
                         if baseline.quality == sample.quality == "ok"
                         else "SESSION_ENERGY_METER_UNAVAILABLE")
@@ -2386,6 +2428,7 @@ class NativeSwitchExecutor:
             "budget_last_meter_at": command_at if track_budget else None,
             "soc_target": soc_target,
             "starting_energy_kwh": starting_energy,
+            "energy_evidence_reason": meter_reason,
             "actual_energy_kwh": (round(max(0, sample.value-starting_energy), 6)
                                   if starting_energy is not None else None),
             "last_physical_readback": observed.observed_at,
@@ -2731,7 +2774,8 @@ class NativeSwitchExecutor:
             return False
         # A cadence edit is a runtime preference, not a new power grant.
         if not plan_authority_unchanged(original, self.runtime.configuration,
-                                        allow_adjustment_cadence=True):
+                                        allow_adjustment_cadence=True,
+                                        continuing_charger_id=uid):
             return False
         return self._slot_tariff_is_current(slot, at, accepted.get("_prices", ()))
 
@@ -2861,7 +2905,7 @@ class NativeSwitchExecutor:
                         prior.get("_configuration") is None
                         or not plan_authority_unchanged(
                             prior["_configuration"], self.runtime.configuration,
-                            allow_adjustment_cadence=True,
+                            allow_adjustment_cadence=True, continuing_charger_id=uid,
                         )):
                     continue
                 if charger["kind"] == "variable_current" and (slot.current_a is None
@@ -2898,7 +2942,7 @@ class NativeSwitchExecutor:
                             or prior.get("_configuration") is None
                             or not plan_authority_unchanged(
                                 prior["_configuration"], self.runtime.configuration,
-                                allow_adjustment_cadence=True,
+                                allow_adjustment_cadence=True, continuing_charger_id=uid,
                             )):
                         continue
                 if switch.state == "on":

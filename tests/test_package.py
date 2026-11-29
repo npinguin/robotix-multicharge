@@ -169,7 +169,7 @@ class PackageTest(unittest.TestCase):
         self.assertIn('user_input.get("control_entity")', wizard)
         self.assertIn('selector.NumberSelectorMode.BOX', wizard)
         self.assertIn('data=next_data, options=next_options', wizard)
-        self.assertIn('if key != "configuration"', wizard)
+        self.assertIn('if key not in ("configuration", "pending_configuration")', wizard)
         self.assertIn('entry.entry_id not in self.hass.data.get(DOMAIN, {})', wizard)
         cards = (COMPONENT / "frontend" / "robotix-multicharge.js").read_text(
             encoding="utf8"
