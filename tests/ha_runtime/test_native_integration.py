@@ -2504,7 +2504,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     expert = {
         "Controller": {"ID": "home", "Name": "Home charging"},
         "Charger": [{
-            "Name": "Test AC charger",
+            "Name": "Fixture AC Primary",
             "Charging-Session-sensor": "sensor.white_session",
             "Charging-startstop-entity": "switch.white_control",
             "Charging-amp-entity": "number.white_amps",
