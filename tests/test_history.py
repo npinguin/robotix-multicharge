@@ -633,11 +633,30 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(row["actual_energy_kwh"], 0.3)
         self.assertEqual(query(same, "old_car"), [row])
         self.assertEqual(query(same, "new_car"), [])
-        # Different owners, an unowned positive interval or overlapping
-        # competing claims may not acquire one vehicle's identity.
+        # Preserve one physical quarter plus disjoint, exactly integrated
+        # contributions. Vehicle-specific queries must not include other energy.
+        for claims, second_owner in (
+            ([same[0], receipt("new_car", 9, 13)], "new_car"),
+            ([same[0]], None),
+        ):
+            row = query(claims)[0]
+            self.assertIsNone(row["asset_id"])
+            self.assertAlmostEqual(row["actual_energy_kwh"], 0.3)
+            parts = row["asset_portions"]
+            self.assertAlmostEqual(sum(p["actual_energy_kwh"] for p in parts), 0.3, places=5)
+            self.assertAlmostEqual(sum(p["actual_energy_kwh"] for p in parts
+                                       if p["asset_id"] == "old_car"), 1/6, places=5)
+            self.assertAlmostEqual(sum(p["actual_energy_kwh"] for p in parts
+                                       if p["asset_id"] == second_owner), 2/15, places=5)
+            scoped = query(claims, "old_car")[0]
+            self.assertEqual(scoped["asset_id"], "old_car")
+            self.assertAlmostEqual(scoped["actual_energy_kwh"], 1/6, places=5)
+            self.assertTrue(all(p["asset_id"] == "old_car" for p in scoped["asset_portions"]))
+            self.assertEqual(scoped["asset_portions"][0]["start"], at(2).isoformat())
+            self.assertEqual(scoped["asset_portions"][0]["end"], at(7).isoformat())
+            self.assertEqual(scoped["asset_portions"][0]["actual_power_kw"], 2)
+        # Overlapping competing claims remain entirely unattributed.
         for claims in (
-            [same[0], receipt("new_car", 9, 13)],
-            [same[0]],
             [receipt("old_car", 0, 15), receipt("new_car", 4, 6)],
             [receipt("old_car", 0, 15), receipt("old_car", 4, 6)],
         ):
