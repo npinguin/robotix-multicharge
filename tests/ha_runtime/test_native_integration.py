@@ -3813,6 +3813,25 @@ async def test_observed_external_session_from_actual_ha_recorder(
     assert run["estimated_cost"] > 0
     assert 0.19 <= run["estimated_cost"]/run["observed_energy_kwh"] <= 0.33
 
+    # An owned session started before the first Recorder sample. The
+    # available power still supports qualified partial energy and cost.
+    partial = {"charger_id": "outside", "asset_id": "car",
+               "started_at": first.isoformat(), "actual_energy_kwh": None}
+    _, _, _, external, partial_metrics = await read_actual_history(
+        hass, configuration, first, end, active_sessions={"outside": partial},
+        include_valuations=True, include_observed_sessions=True,
+        tariff_entity="sensor.reference", as_of=end,
+    )
+    assert not external
+    partial_row = partial_metrics[("outside", partial["started_at"], None)]
+    portion = partial_row["observed_portion"]
+    assert portion["energy_kwh"] == pytest.approx(run["observed_energy_kwh"], abs=1e-6)
+    assert portion["peak_power_kw"] == 4
+    assert 0 < portion["duration_minutes"] < (end-first).total_seconds()/60
+    assert "observed_energy_kwh" not in partial_row
+    assert partial_row["estimated_covered_cost"] == pytest.approx(run["estimated_cost"], abs=1e-6)
+    assert partial["actual_energy_kwh"] is None
+
     # Same real Recorder samples, now with an owned receipt whose meter
     # was unavailable at STOP. Read-only recovery must not rewrite it.
     missing = {"charger_id": "outside", "asset_id": "retired_vehicle",
