@@ -61,6 +61,40 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(ambiguous["session_reconciliation"]["charger"]["drive"]["energy_kwh"], 1.0)
         self.assertAlmostEqual(ambiguous["session_reconciliation"]["charger"]["drive"]["covered_cost"], -0.2)
 
+    def test_anonymous_confirmed_receipt_blocks_conflicting_vehicle_finance(self):
+        first = NOW-timedelta(minutes=15)
+        cfg = {"chargers": [{"id": "drive"}], "assets": [{"id": "car"}]}
+        bindings = {"drive": [{"start": None, "entity": "sensor.drive"}]}
+        states = {"sensor.drive": [recorded(first, 4000)]}
+        assigned = {"charger_id": "drive", "asset_id": "car",
+                    "started_at": first.isoformat(), "ended_at": NOW.isoformat(),
+                    "physical_stop_confirmed": True, "actual_energy_kwh": 1,
+                    "energy_quality": "measured"}
+        anonymous = {**assigned, "asset_id": None}
+        quotes = [self._price(first, NOW, 0.3)]
+        receipts = [assigned, anonymous]
+        result = mod.daily_costs(states, bindings, cfg, first, NOW, quotes, receipts)
+        self.assertAlmostEqual(result["controller"]["site"]["observed_energy_kwh"], 1)
+        self.assertAlmostEqual(result["controller"]["site"]["unattributed_energy_kwh"], 1)
+        self.assertEqual(result["asset"]["car"]["observed_energy_kwh"], 0)
+        rows = mod.reconciled_quarter_history(states, bindings, {}, ["drive"],
+                                              receipts, None, first, NOW, NOW)
+        self.assertIsNone(rows[0]["asset_id"])
+        self.assertEqual(rows[0]["actual_energy_kwh"], 1)
+        metrics = mod._receipt_view_metrics(states, bindings, ["drive"], first, NOW, NOW,
+                                            receipts, {}, quotes, None)
+        self.assertTrue(all("estimated_cost" not in row for row in metrics.values()))
+        # The same physical source assigned to two logical chargers cannot
+        # establish a separate session valuation for either charger.
+        shared = {**bindings, "other": bindings["drive"]}
+        metrics = mod._receipt_view_metrics(states, shared, ["drive"], first, NOW, NOW,
+                                            [assigned], {}, quotes, None)
+        self.assertNotIn("estimated_cost", next(iter(metrics.values())))
+        # An exclusive receipt remains eligible for reference valuation.
+        metrics = mod._receipt_view_metrics(states, bindings, ["drive"], first, NOW, NOW,
+                                            [assigned], {}, quotes, None)
+        self.assertAlmostEqual(next(iter(metrics.values()))["estimated_cost"], 0.3)
+
     def test_session_drilldown_reuses_qualified_priced_denominator(self):
         receipt = {"charger_id": "retired_drive", "asset_id": "retired_car",
                    "started_at": (NOW-timedelta(hours=1)).isoformat(),
