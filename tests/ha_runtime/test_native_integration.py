@@ -2109,10 +2109,12 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize(("source_first", "lower_grant"), [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(("source_first", "lower_grant", "binding_loss"), [
+    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+])
 @pytest.mark.asyncio
 async def test_installed_adjustable_consecutive_quarters_keep_one_physical_session(
-    hass: HomeAssistant, freezer, monkeypatch, source_first, lower_grant,
+    hass: HomeAssistant, freezer, monkeypatch, source_first, lower_grant, binding_loss,
 ):
     """Native time callback admits the next grant without repeated START/STOP."""
     from datetime import datetime, timezone
@@ -2274,9 +2276,14 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
     # test_seven_minute_regulation_keeps_cadence_across_quarter_and_expiry.
     third = initial.replace(minute=45)
     freezer.move_to(third)
-    hass.states.async_set("sensor.cont_soc", "90", {"unit_of_measurement": "%"})
+    if binding_loss:
+        # The still-unmet goal must never keep a previous grant alive after
+        # its selected binding source is lost at the next quarter boundary.
+        hass.states.async_set("sensor.cont_capacity", "unavailable")
+    else:
+        hass.states.async_set("sensor.cont_soc", "90", {"unit_of_measurement": "%"})
     if source_first:
-        # No native callback yet: a reached target must still stop immediately.
+        # No native callback yet: invalid capacity or reached target must STOP.
         await hass.async_block_till_done()
         assert hass.states.get("switch.cont_drive").state == "off", commands
         assert [action for action, _ in commands if action != "current"] == ["start", "stop"]
