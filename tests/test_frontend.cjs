@@ -85,6 +85,8 @@ assert.ok(!uiSource.includes("packObjectGrid")&&!uiSource.includes("_gridObserve
   "CSS grid owns row layout, not a ResizeObserver masonry placement");
 assert.ok(uiSource.includes(".object-grid>.topic-card{align-self:stretch"),
   "Peer cards stretch in the same row");
+assert.ok(!uiSource.includes(".topic-card:has(>details[open]){grid-column:1/-1"),
+  "Only explicit editor expansion spans the grid, not ordinary read-only folds");
 assert.ok(!uiSource.includes('this.disclosure(container,"plan:series-key"')&&
   !uiSource.includes('this.disclosure(container,"plan:forecast-summary"'),
   "Redundant plan disclosures are consolidated");

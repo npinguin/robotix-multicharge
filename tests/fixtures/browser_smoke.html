@@ -757,6 +757,17 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   const firstFoldClosed=initialOwnerFolds.length?initialOwnerFolds.every(f=>!f.open):null;
   if(view==="asset"||view==="charger"){
     const before=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].map(el=>({id:el.getAttribute("data-mc-object"),width:el.getBoundingClientRect().width,left:el.getBoundingClientRect().left}));
+    // Opening an ordinary read-only disclosure must not expand the owner
+    // across columns; only the deliberate owning editor may span the grid.
+    let ordinaryWidth=true;
+    const ordinary=[...card.shadowRoot.querySelectorAll(".topic-card > details")].find(f=>!f.open&&f.getAttribute("data-disclosure")?.endsWith(":states"));
+    if(ordinary){
+      const owner=ordinary.closest(".topic-card");
+      const width=owner.getBoundingClientRect().width;
+      ordinary.querySelector("summary").click();
+      ordinaryWidth=ordinary.open&&Math.abs(owner.getBoundingClientRect().width-width)<2;
+      ordinary.querySelector("summary").click();
+    }
     const details=[...card.shadowRoot.querySelectorAll("details > summary")].find(
       b=>b.textContent===(view==="asset"?"Asset settings":"Charger settings"));
     if(details)details.click();
@@ -773,7 +784,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       !!opened.parentElement.querySelector("[data-owner-editor] [data-owner-group]"));
     if(opened?.parentElement?.open)opened.click();
     const restored=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")];
-    stableFoldWidth=(!details||expandedFits)&&before.every(b=>{const el=restored.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
+    stableFoldWidth=ordinaryWidth&&(!details||expandedFits)&&before.every(b=>{const el=restored.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
   }
   let defaultChartHosts=0,foldedChartHosts=0,chartLifecycle=true;
   if(view==="plan"){
