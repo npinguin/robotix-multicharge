@@ -20,6 +20,10 @@ The integration's `domain.py`, `contracts.py` and `interfaces.py` currently defi
 | Hardware execution | `ChargeActuator` | Authorized MultiCharge commands; applicable limits and capability-appropriate readback |
 | Read-only visualization | `PlanConsumer` | Plan status/intervals for the native charging dashboard |
 
+## Additive stabilization evidence (v0.1.34 candidate)
+
+Existing period-cost fields retain site-wide conservative semantics. `coverage_reasons` identifies missing history/archive, measurement or tariff evidence, unresolved asset attribution, mixed price basis or absence of a monitored interval. Asset rows additionally expose `confirmed_session_coverage` (expected/observed seconds, scope completeness and quality); this does not certify all possible asset activity. Session evidence distinguishes `elapsed_minutes`, `observed_draw_minutes`, `draw_duration_quality` and `power_coverage`. Missing measurements remain unknown. Diagnostic exports add actual finance projections, saved/applied revision, standard meter metadata, aliased binding epochs, observation ages, Recorder workload and last STOP context. No new public write API; old fields and IDs remain compatible. Legacy archive scope stays unknown.
+
 ## Charging Plan read view
 
 The planned 15-minute Today/Tomorrow chart needs one bounded, read-only query on the Controller's plan. It must identify the controller and optional charger/asset filter, timezone-aware interval and plan revision. Its response will distinguish proposed/accepted power, actual measured power/energy, data quality, source coverage, relevant deadline and optional price or solar context.

@@ -410,6 +410,10 @@ class RuntimeTests(unittest.TestCase):
                          result["integration"]["configuration_revision"])
         self.assertIn("energy_meter_metadata", next(iter(result["observations"]["chargers"].values())))
         self.assertEqual(result["finance_coverage"]["periods"], {})
+        charger = next(iter(result["observations"]["chargers"].values()))
+        self.assertEqual(charger["connected"]["age_seconds"], 0.0)
+        self.assertTrue(result["historical_source_epochs"]["power"])
+        self.assertIn("recorder_workload", result["performance_context"])
         self.assertEqual(result["schema_major"], 1)
         self.assertEqual(result["observations"]["chargers"][
             next(iter(result["observations"]["chargers"]))
