@@ -1169,6 +1169,72 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
                          ([], "RECORDER_NOT_LOADED"))
         rt.hass.async_add_executor_job.assert_not_awaited()
 
+    async def test_cancelled_history_worker_does_not_publish_partial_timings(self):
+        import asyncio
+        import threading
+        from unittest.mock import AsyncMock, patch
+        from multicharge_runtime_test import runtime as module, history
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels",
+                                  components={"recorder"}),
+                                  async_create_task=asyncio.create_task,
+                                  async_add_executor_job=asyncio.to_thread)
+        now = datetime.now(timezone.utc)
+        first = now-timedelta(minutes=15)
+        entered = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        loop = asyncio.get_running_loop()
+        original = history.reconciled_quarter_history
+
+        def slow(*args):
+            loop.call_soon_threadsafe(entered.set)
+            try:
+                if not release.wait(timeout=2):
+                    raise RuntimeError("test worker was not released")
+                return original(*args)
+            finally:
+                finished.set()
+
+        try:
+            with patch.object(module, "read_recorder_samples",
+                              new=AsyncMock(return_value={})), \
+                    patch.object(history, "reconciled_quarter_history", side_effect=slow):
+                task = asyncio.create_task(rt.read_history(rt.configuration, first, now, as_of=now))
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                metrics = rt.performance_snapshot()
+                self.assertEqual(metrics["history_executor"]["count"], 1)
+                self.assertNotIn("history_executor_worker", metrics)
+                self.assertNotIn("history_executor_resume", metrics)
+                self.assertNotIn("history_quarter_projection_worker", metrics)
+        finally:
+            release.set()
+            await asyncio.to_thread(finished.wait, 2)
+
+    async def test_history_projection_error_preserves_exception_and_records_completed_work(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from multicharge_runtime_test import runtime as module, history
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels",
+                                  components={"recorder"}),
+                                  async_create_task=asyncio.create_task,
+                                  async_add_executor_job=asyncio.to_thread)
+        now = datetime.now(timezone.utc)
+        with patch.object(module, "read_recorder_samples", new=AsyncMock(return_value={})), \
+                patch.object(history, "reconciled_quarter_history", side_effect=ValueError("projection failure")):
+            with self.assertRaisesRegex(ValueError, "projection failure"):
+                await rt.read_history(rt.configuration, now-timedelta(minutes=15), now, as_of=now)
+        metrics = rt.performance_snapshot()
+        for key in ("history_executor", "history_executor_worker", "history_executor_resume",
+                    "history_quarter_projection_worker"):
+            self.assertEqual(metrics[key]["count"], 1)
+
     async def test_civil_timezone_change_invalidates_cached_days_not_pending_utc_writes(self):
         from unittest.mock import AsyncMock, patch
         from multicharge_runtime_test import runtime as module

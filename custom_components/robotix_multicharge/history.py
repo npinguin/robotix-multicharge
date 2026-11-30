@@ -1791,6 +1791,9 @@ async def read_actual_history(hass, configuration, start, end, *,
         and receipt_overlaps(row, history_first, history_end)
     ]
 
+    # Capture HA-owned metadata on its loop before dispatching pure work.
+    tariff_context = SimpleNamespace(config=SimpleNamespace(
+        time_zone=getattr(hass.config, "time_zone", None)))
     stage_timings = []
 
     def measure(operation, function, *args):
@@ -1820,7 +1823,7 @@ async def read_actual_history(hass, configuration, start, end, *,
                 record_duration("history_executor", resumed - submitted)
                 # A cancelled await may precede worker completion. Do not
                 # publish a partial stage breakdown or invent a resume delay.
-                if finished:
+                if finished and finished[0][1] <= resumed:
                     entered, ended, stages = finished[0]
                     record_duration("history_executor_queue", entered - submitted)
                     record_duration("history_executor_worker", ended - entered)
@@ -1838,15 +1841,13 @@ async def read_actual_history(hass, configuration, start, end, *,
         # price update. Keep it off the HA event loop just like meter history.
         # The parser only needs the site's timezone, not live HA state.
         if historical is not None and (tariff_bindings is not None or tariff_entity):
-            context = SimpleNamespace(config=SimpleNamespace(
-                time_zone=getattr(hass.config, "time_zone", None)))
             if tariff_bindings is not None:
                 quotes = measure("history_tariff_projection", _quotes_at_binding,
-                    context, historical, tariff_bindings.get("site", ()), tariff_entity,
+                    tariff_context, historical, tariff_bindings.get("site", ()), tariff_entity,
                     price_slots, history_first, history_end)
             else:
                 quotes = measure("history_tariff_projection", _historical_reference_quotes,
-                    context, historical, tariff_entity, price_slots, history_first, history_end)
+                    tariff_context, historical, tariff_entity, price_slots, history_first, history_end)
         day_projection = None
         if financial_days is not None:
             # Computation is independent of physical control and off the HA
