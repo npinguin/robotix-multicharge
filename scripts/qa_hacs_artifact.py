@@ -326,6 +326,7 @@ for name, rates, locked in (
             "energy":dict(plan.proposed_kwh), "elapsed_ms":round(elapsed,3)}
 # Qualified solar opportunity uses the same actual tariff values in the
 # independent evaluator even when the predecessor cannot consume export data.
+ctl = ChargeController(uid="site", name="Site", max_parallel=1, max_group_power_kw=3.6)
 charger = Charger(uid="c0", name="C", controller_uid="site", control_kind="on_off", rated_power_kw=3)
 prices = (PriceSlot(now, now+q, .20, "EUR"), PriceSlot(now+q, now+2*q, .04, "EUR"))
 export = (PriceSlot(now, now+2*q, .08, "EUR"),)
