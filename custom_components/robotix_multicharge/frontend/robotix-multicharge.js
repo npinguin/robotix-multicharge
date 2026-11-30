@@ -215,6 +215,19 @@ for(const [locale,label] of Object.entries({
   nb:"Ulikt energigrunnlag; prisberegningen erstatter ikke måleravlesningen.",
   sv:"Olika energiunderlag; prisberäkningen ersätter inte mätarvärdet."
 }))MC_TEXT[locale]["Different energy bases; valuation does not replace meter evidence."]=label;
+for(const [locale,terms] of Object.entries({
+  nl:["Verbruik","Laadkosten","Uurdekking wijkt af van het periodetotaal; alleen gekwalificeerde uurgegevens worden getoond."],
+  fr:["Consommation","Coût de recharge","La couverture horaire diffère du total de la période ; seules les données horaires qualifiées sont affichées."],
+  de:["Verbrauch","Ladekosten","Die Stundenabdeckung weicht von der Periodensumme ab; nur qualifizierte Stundendaten werden angezeigt."],
+  es:["Consumo","Coste de carga","La cobertura horaria difiere del total del período; solo se muestran datos horarios cualificados."],
+  da:["Forbrug","Ladeomkostninger","Timedækningen afviger fra periodetotalen; kun kvalificerede timedata vises."],
+  nb:["Forbruk","Ladekostnad","Timedekningen avviker fra periodetotalen; bare kvalifiserte timedata vises."],
+  sv:["Förbrukning","Laddkostnad","Timtäckningen avviker från periodtotalen; endast kvalificerade timdata visas."]
+})){
+  MC_TEXT[locale]["Consumption"]=terms[0];
+  MC_TEXT[locale]["Charging cost"]=terms[1];
+  MC_TEXT[locale]["Hourly coverage differs from the period total; only qualified hourly evidence is shown."]=terms[2];
+}
 for(const [locale,labels] of Object.entries({nl:["Gemiddelde uit energiemeter","Gemeten gemiddelden · aanvaarde/voorgestelde setpoints · afzonderlijke prijsschaal"],fr:["Moyenne issue du compteur","Moyennes mesurées · consignes acceptées/proposées · échelle de prix distincte"],de:["Zählerbasierter Mittelwert","Gemessene Mittelwerte · akzeptierte/vorgeschlagene Sollwerte · separate Preisskala"],es:["Media del contador","Medias medidas · consignas aceptadas/propuestas · escala de precios independiente"],da:["Målerbaseret gennemsnit","Målte gennemsnit · accepterede/foreslåede setpunkter · særskilt prisskala"],nb:["Målerbasert gjennomsnitt","Målte gjennomsnitt · aksepterte/foreslåtte settpunkter · separat prisskala"],sv:["Mätarbaserat medelvärde","Uppmätta medelvärden · accepterade/föreslagna börvärden · separat prisskala"]})){
   MC_TEXT[locale]["Meter-derived average"]=labels[0];
   MC_TEXT[locale]["Measured averages · accepted/proposed setpoints · independently scaled price"]=labels[1];
@@ -390,7 +403,7 @@ const MC_STYLE = [
   ".quick-assignment{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 0}.quick-assignment label{font-weight:600;font-size:13px}.quick-vehicle-select{flex:1;min-width:155px;max-width:360px;min-height:38px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#1f2937);border:1px solid var(--divider-color,#d6dce4);border-radius:8px;padding:6px 12px;cursor:pointer}.quick-vehicle-select:disabled{opacity:.65;cursor:default}",
   ".quick-owner-panel{margin:12px 0}.quick-owner-line{display:grid;grid-template-columns:minmax(140px,1fr) minmax(210px,2fr) minmax(110px,1fr);align-items:center;gap:16px;padding:7px 0;border-bottom:1px solid var(--divider-color,#e7e9ed)}.quick-owner-line:last-child{border-bottom:0}.quick-owner-line .quick-assignment{margin:0;padding:3px 0}.quick-owner-line .quick-assignment label{display:none}.mc-apex{position:relative;isolation:isolate;min-height:165px;max-width:100%;overflow:hidden}.mc-apex svg{min-width:0!important}.mc-apex .apexcharts-legend{position:absolute;max-width:100%;overflow:hidden}.combined-plan .mc-apex{min-height:290px}",
   "@media(max-width:650px){.quick-owner-line{grid-template-columns:1fr;gap:3px}.quick-owner-line .quick-vehicle-select{max-width:none}.quick-assignment{align-items:flex-start}.quick-assignment label{flex:0 0 100%}}",
-  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:auto}.topic-card>.topic-actions{margin-top:0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.topic-card:has(>details[open]){grid-column:1/-1;align-self:start}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
+  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:auto}.topic-card>.topic-actions{margin-top:0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){grid-column:1/-1;align-self:start}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
 ].join("");
 
 function mcEl(tag, css, text) {
@@ -4150,6 +4163,113 @@ class RobotixMultiChargeCard extends HTMLElement {
     view.range=null;view.rangeError="";
     this.refreshFinancePeriod();
   }
+  financeChart(container,range,view){
+    // Use the exact backend-owned period or hourly evidence. Rendering
+    // must not integrate power, multiply tariffs, prorate or invent zero.
+    const source=range.finance_hourly||range;
+    const slices=source.finance_slices||[];
+    const totals=source.period_costs||{};
+    const bins=slices.map(slice=>{
+      const site=totals.controller?.site?.[slice.key];
+      const first=Date.parse(site?.start),last=Date.parse(site?.end);
+      return {...slice,first,last,x:first+(last-first)/2};
+    }).filter(row=>Number.isFinite(row.first)&&row.last>row.first);
+    if(!bins.length)return;
+    const d=this._data,c=d.configuration||{};
+    const group=view.group;
+    const dimension=group==="total"?"controller":group;
+    const owners=totals[dimension]||{};
+    const configured=c[group==="asset"?"assets":"chargers"]||[];
+    const resolveOwner=uid=>{
+      const color=dimension==="controller"?"#478ab8":mcOwnerColor(dimension,uid,c,d.plan_palette);
+      return {id:uid,label:dimension==="controller"?mcTr("Site total"):
+        configured.find(row=>row.id===uid)?.name||uid,
+        color:color.startsWith("var(")?"#757d87":color,
+        rows:bins.map(bin=>owners[uid]?.[bin.key])};
+    };
+    let displayed=view.unattributed?[]:
+      (dimension==="controller"?["site"]:view.owner?[view.owner]:Object.keys(owners)).map(resolveOwner);
+    if(dimension!=="controller"&&(!view.owner||view.unattributed)){
+      const rows=bins.map(bin=>source.period_reconciliation?.[bin.key]?.[dimension]);
+      if(view.unattributed||rows.some(row=>Number.isFinite(row?.energy_kwh)&&row.energy_kwh!==0||
+          Number.isFinite(row?.covered_cost)&&row.covered_cost!==0)){
+        displayed.push({id:"unreconciled",label:mcTr(dimension==="asset"?"Vehicle unknown / unreconciled":"Unreconciled"),
+          color:"#757d87",residual:true,rows});
+      }
+    }
+    const energy=(owner,row)=>owner.residual?(Number.isFinite(row?.energy_kwh)?row.energy_kwh:null):
+      Number.isFinite(row?.observed_energy_kwh)&&row.observed_seconds>0?row.observed_energy_kwh:null;
+    const amount=row=>Number.isFinite(row?.cost??row?.covered_cost)&&/^[A-Z]{3}$/.test(row?.currency||"")&&row.basis?
+      row.cost??row.covered_cost:null;
+    const basisName=basis=>mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[basis]||basis);
+    const partial=(owner,row)=>owner.residual||row?.quality==="partial_coverage"||
+      row?.quality==="history_pending"||row?.quality==="mixed_price_basis_or_currency";
+    const points=(owner,pick)=>bins.map((bin,i)=>{
+      const row=owner.rows[i],y=pick(row);
+      return {x:bin.x,y:Number.isFinite(y)?y:null,
+        qualification:partial(owner,row)?mcTr("Partial coverage"):"",
+        start:bin.first,end:bin.last};
+    });
+    const panel=mcEl("section","finance-chart-panel");
+    panel.append(mcEl("h4","",mcTr("Consumption and cost over time")));
+    if(range.finance_hourly&&!source.matches_period)
+      panel.append(mcEl("p","plan-caution",mcTr("Hourly coverage differs from the period total; only qualified hourly evidence is shown.")));
+    const from=bins[0].first,until=bins[bins.length-1].last;
+    const fmt=new Intl.DateTimeFormat(undefined,{timeZone:d.timezone||"UTC",
+      ...(range.finance_hourly?{hour:"2-digit",minute:"2-digit",hourCycle:"h23",timeZoneName:"shortOffset"}:
+        until-from>45*86400000?{month:"short",year:"2-digit"}:{day:"numeric",month:"short"})});
+    const renderChart=(title,unit,series)=>{
+      series=series.filter(item=>item.data.some(point=>Number.isFinite(point.y)));
+      if(!series.length)return false;
+      const chart=mcEl("div","finance-chart");
+      chart.append(mcEl("h4","",title));
+      const plot=mcEl("div","chart");
+      const options=mcApexCommon(from,until,215,"MultiCharge "+title);
+      options.chart.type="bar";
+      options.chart.zoom={enabled:false};
+      options.chart.toolbar={show:false};
+      options.colors=series.map(item=>item.color);
+      options.series=series.map(({name,data})=>({name,data}));
+      options.stroke={width:0};
+      options.fill={type:"solid",opacity:.78};
+      options.plotOptions={bar:{columnWidth:"68%",borderRadius:2}};
+      options.xaxis={type:"numeric",min:from,max:until,tickAmount:4,
+        labels:{formatter:value=>fmt.format(new Date(Number(value)))}};
+      // Do not clamp negative costs or negative reconciliation evidence.
+      options.yaxis=[{decimalsInFloat:2,labels:{formatter:value=>Number(value).toFixed(2)}}];
+      options.tooltip.shared=false;options.tooltip.intersect=false;
+      options.tooltip.x={formatter:value=>fmt.format(new Date(Number(value)))};
+      options.tooltip.y={formatter:(value,{seriesIndex,dataPointIndex,w})=>{
+        if(!Number.isFinite(value))return mcTr("Unknown");
+        const point=w?.config?.series?.[seriesIndex]?.data?.[dataPointIndex];
+        return Number(value).toFixed(3)+" "+unit+(point?.qualification?" · "+point.qualification:"");
+      }};
+      options.noData={text:mcTr("No data")};
+      mcMountApex(plot,options);chart.append(plot,plot._mcLegend);panel.append(chart);
+      return true;
+    };
+    // Costs of distinct currencies get distinct axes. Different valuation
+    // bases remain separate labelled series, never summed in the browser.
+    const signatures=new Map();
+    for(const owner of displayed)for(const row of owner.rows){
+      if(amount(row)===null)continue;
+      if(!signatures.has(row.currency))signatures.set(row.currency,new Set());
+      signatures.get(row.currency).add(row.basis);
+    }
+    let anyCost=false;
+    for(const [currency,bases] of signatures){
+      const series=displayed.flatMap(owner=>[...bases].map(basis=>({
+        name:owner.label+" · "+basisName(basis),color:owner.color,
+        data:points(owner,row=>row?.currency===currency&&row?.basis===basis?amount(row):null)
+      })));
+      anyCost=renderChart(mcTr("Charging cost")+" · "+currency,currency,series)||anyCost;
+    }
+    if(!anyCost)panel.append(mcEl("p","muted small",mcTr("Cost valuation unavailable")));
+    if(!renderChart(mcTr("Consumption")+" · kWh","kWh",displayed.map(owner=>({
+        name:owner.label,color:owner.color,data:points(owner,row=>energy(owner,row))
+      }))))panel.append(mcEl("p","muted small",mcTr("No data")));
+    container.append(panel);
+  }
   financeDrilldown(container,kind,id,periods){
     const view=this._financeView;
     const rangeButtons=mcEl("div","chips");
@@ -4213,8 +4333,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
     }
     if(range?.finance_slices?.length){
+      this.financeChart(container,range,view);
       const timeline=mcEl("section","finance-time-breakdown");
-      timeline.append(mcEl("h4","",mcTr("Consumption and cost over time")));
       const dimension=view.owner?view.group:"controller",uid=view.owner||"site";
       for(const slice of range.finance_slices){
         const drill=()=>{
@@ -4228,7 +4348,7 @@ class RobotixMultiChargeCard extends HTMLElement {
           timeline.append(line);
         }else this.financePeriodRow(timeline,slice.key,range.period_costs?.[dimension]?.[uid]?.[slice.key],drill);
       }
-      container.append(timeline);
+      this.disclosure(container,"finance:time-breakdown","Details",timeline);
     }
     this.financeSessions(container,view,kind,id,period,source);
   }

@@ -109,6 +109,28 @@ costDisplay.financePeriodRow(lifecycleBox,"Site total",{days_expected:3,days_ava
   monitoring_lifecycle:{missing_days_before_entry_creation:1,missing_days_since_entry_creation:1}});
 assert.ok(lifecycleBox.children[0].children.some(x=>x.textContent.includes("Missing days before entry creation 1")
   &&x.textContent.includes("Missing days since entry creation 1")));
+// The same selected backend bins feed cost and energy, without converting
+// unknown/partial/mixed or negative values to a fabricated complete bill.
+const financeGraph=new Element("div");
+costDisplay._data={timezone:"Europe/Brussels",configuration:{assets:[{id:"a",name:"Car",plan_color:"blue"}]},plan_palette:{blue:"#0077bb"}};
+const chartRow=(hour,energy,cost,currency="EUR",basis="variable_reference",partial=false)=>({
+  start:"2026-11-30T"+hour+":00:00+01:00",
+  end:"2026-11-30T"+String(Number(hour)+1).padStart(2,"0")+":00:00+01:00",
+  observed_seconds:energy===null?0:3600,observed_energy_kwh:energy??0,
+  cost:partial?null:cost,covered_cost:cost,currency,basis,quality:partial?"partial_coverage":"qualified_reference_estimate"
+});
+const chartRows={"01":chartRow("01",1,-0.25),"02":chartRow("02",null,null),"03":chartRow("03",2,0.5,"USD","spot",true)};
+const chartRange={finance_slices:[{key:"today"}],finance_hourly:{matches_period:false,
+  finance_slices:Object.keys(chartRows).map(key=>({key})),
+  period_costs:{controller:{site:chartRows},asset:{a:chartRows}},period_reconciliation:{}}};
+costDisplay.financeChart(financeGraph,chartRange,{group:"asset",owner:"a"});
+const financePlots=[];visit(financeGraph,n=>{if(n._mcSignature)financePlots.push(JSON.parse(n._mcSignature));});
+assert.equal(financePlots.length,3,"Separate currency axes and consumption chart");
+assert.deepEqual(financePlots[0].series[0].data.map(x=>x.y),[-0.25,null,null]);
+assert.deepEqual(financePlots[1].series[0].data.map(x=>x.y),[null,null,0.5]);
+assert.equal(financePlots[1].series[0].data[2].qualification,"Partial coverage");
+assert.deepEqual(financePlots[2].series[0].data.map(x=>x.y),[1,null,2]);
+assert.ok(content(financeGraph).includes("Hourly coverage differs"));
 const Panel=customElements.get("robotix-multicharge-panel");
 assert.ok(Panel,"native HA sidebar panel element registered");
 const version=JSON.parse(fs.readFileSync(path.join(__dirname,"../custom_components/robotix_multicharge/manifest.json"),"utf8")).version;
