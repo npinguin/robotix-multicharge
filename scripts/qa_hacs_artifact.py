@@ -235,6 +235,9 @@ cases = {
     "cross_deadline": ([2, 3], [1, 1], [2, 3], [.10, .30, .40]),
     "negative": ([2, 3], [1, 1], [2, 3], [-.10, .30, .40]),
     "three_assets": ([2, 3, 4], [1, 1, 1], [3, 3, 4], [.04, .12, .20, .50]),
+    # Deadline/size/scarcity heuristics alone choose .405 EUR.
+    # Only the feasible c2,c0,c1 processing order attains .375 EUR.
+    "three_asset_order_trap": ([2, 3, 4], [1, 1, 1], [2, 3, 3], [.08, .14, .30, .50, .40]),
     "two_quarters": ([2, 3], [2, 1], [3, 4], [.05, .20, .40, .50]),
 }
 for name, (power, needs, deadlines, rates) in cases.items():

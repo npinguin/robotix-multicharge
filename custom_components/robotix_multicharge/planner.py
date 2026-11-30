@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from hashlib import sha256
+from itertools import permutations
 from math import ceil, floor, isfinite
 from typing import Mapping, Sequence
 
@@ -1041,7 +1042,9 @@ def compile_plan(
                 and all(alternative.proposed_kwh.get(uid, 0) + 1e-6 >= value
                         for uid, value in current.proposed_kwh.items())):
             return alternative
-        if (economic_compare and current.coverage == alternative.coverage
+        if (ordinary_economics
+                and all(value in ("COMPLETE", "NOT_REQUIRED") for value in current.coverage.values())
+                and current.coverage == alternative.coverage
                 and current.proposed_kwh.keys() == alternative.proposed_kwh.keys()
                 and equivalent_energy(current, alternative)):
             original, proposed_cost = comparable_cost(current), comparable_cost(alternative)
@@ -1078,7 +1081,7 @@ def compile_plan(
             orders.append(sorted(ranked, key=lambda demand: (
                 -demand.priority, flexibility(demand),
                 *priority_deadline(demand)[1:], demand.charger_uid, demand.asset_uid)))
-        if economic_compare:
+        if ordinary_economics:
             def economic_order(demand):
                 charger = chargers[demand.charger_uid]
                 power = minimum_planning_power(charger)
@@ -1091,6 +1094,18 @@ def compile_plan(
                         demand.charger_uid, demand.asset_uid)
 
             orders.append(sorted(ranked, key=economic_order))
+            # A concrete three-owner counterexample defeats deadline,
+            # scarcity and high-power orderings. For small contended groups
+            # test every priority-respecting order (at most six total).
+            # Larger groups keep bounded heuristic trials; no factorial
+            # expansion or separate executable solver.
+            contended = (controller.max_parallel < len(ranked)
+                         or sum(chargers[d.charger_uid].rated_power_kw for d in ranked) > group_cap+1e-9
+                         or bool(reserved_slots or binding or controller.phase_limits_a or solar)
+                         or any(chargers[d.charger_uid].circuit_id for d in ranked))
+            if 2 <= len(ranked) <= 3 and contended:
+                orders.extend(order for order in permutations(ranked)
+                              if all(a.priority >= b.priority for a, b in zip(order, order[1:])))
         evaluated = {tuple(d.charger_uid for d in ranked)}
         for order in orders:
             signature = tuple(d.charger_uid for d in order)
@@ -1107,7 +1122,8 @@ def compile_plan(
                 _recovery_ids=_recovery_ids,
             )
             assessment = compare_alternative(assessment, alternative)
-        if economic_compare and not indicative_only and (continuing or preferred):
+        if (ordinary_economics and not indicative_only and (continuing or preferred)
+                and all(value in ("COMPLETE", "NOT_REQUIRED") for value in assessment.coverage.values())):
             # One bounded stability trial. No locked future grants and no
             # bypass of the ordinary physical admission or price checks.
             order = tuple(d.charger_uid for d in sorted(ranked, key=lambda d: (
@@ -1124,7 +1140,7 @@ def compile_plan(
                 _prefer_continuity=True,
             )
             assessment = compare_alternative(assessment, alternative)
-        if (economic_compare and not indicative_only and any(
+        if (ordinary_economics and not indicative_only and any(
                 d.remaining_grid_kwh is not None and not d.continuous_charging
                 and d.observed_session_draw_kw is not None
                 and d.observed_draw_setpoint_kw is not None
