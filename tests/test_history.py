@@ -455,10 +455,10 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
                                    recorded(mid, 10.5, "kWh"), recorded(NOW, 11, "kWh")]}
         with patch.object(mod, "_energy_index", wraps=mod._energy_index) as index:
             self.assertEqual(mod._meter_gap_blocks(
-                states, meter, "a", start, NOW, {}, [], [(start, NOW, 2)], [start], [], [], {}), [])
+                states, meter["a"], "a", start, NOW, {}, [], [(start, NOW, 2)], [start], [], [], {}), [])
             index.assert_not_called()
         blocks = mod._meter_gap_blocks(
-            states, meter, "a", start, NOW, {}, [], [(start, mid, 2), (mid, NOW, None)],
+            states, meter["a"], "a", start, NOW, {}, [], [(start, mid, 2), (mid, NOW, None)],
             [start, mid], [], [], {})
         self.assertEqual(blocks, [(mid, NOW, 0.5, None, None)])
 
