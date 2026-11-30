@@ -696,7 +696,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const collision=peers.some(other=>Math.min(other.right,rect.right)-Math.max(other.left,rect.left)>2&&Math.min(other.bottom,rect.bottom)-Math.max(other.top,rect.top)>2);
     const extra=last?rect.bottom-last.getBoundingClientRect().bottom-parseFloat(getComputedStyle(el).paddingBottom):0;
     cardGeometry.push({id:el.getAttribute("data-mc-object"),top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right,extra,collision});
-    return !collision&&extra<=3;
+    return !collision&&peers.filter(other=>Math.abs(other.top-rect.top)<2)
+      .every(other=>Math.abs(other.bottom-rect.bottom)<2);
   });
   const balancedActions=[...card.shadowRoot.querySelectorAll(".topic-card > .topic-quick > .topic-actions")].every(group=>{
     const box=group.getBoundingClientRect();
@@ -710,7 +711,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const action=c.querySelector(":scope > .topic-quick");
     const fold=c.querySelector(":scope > details");
     const summary=c.querySelector(":scope > .financial-headline");
-    return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
+    return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||action.getBoundingClientRect().bottom<=summary.getBoundingClientRect().top+2);
   });
   let stableFoldWidth=true,ownerTechnicalReadable=false;
   // Capture the untouched Basic disclosure state before the geometry
@@ -741,6 +742,11 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   if(view==="plan"){
     const compact=[...card.shadowRoot.querySelectorAll('details[data-disclosure^="plan:compact:"]')];
     if(compact.some(f=>f.open||f.querySelector(".mc-apex")))throw Error("Compact lanes eagerly render charts");
+    for(const f of compact){
+      const uid=f.getAttribute("data-disclosure").slice("plan:compact:".length);
+      const relevant=[...(data.slots||[]),...(data.forecast_slots||[]),...(data.actual_slots||[])].some(row=>row.charger_id===uid&&[row.proposed_power_kw,row.accepted_power_kw,row.indicative_power_kw,row.actual_power_kw].some(v=>Number.isFinite(v)&&v>0));
+      if(relevant||data.active_sessions?.[uid])throw Error("Relevant charging lane hidden: "+uid);
+    }
     defaultChartHosts=card.shadowRoot.querySelectorAll(".mc-apex").length;
     for(const f of compact)f.querySelector("summary").click();
     await new Promise(resolve=>setTimeout(resolve,120));

@@ -198,7 +198,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if view == "plan" and count:
         # Two Chargers have source-qualified plan data; the remaining
         # lanes must not manufacture charts or measurements.
-        if not row["chartLifecycle"] or (count >= 2 and row["defaultChartHosts"] >= row["foldedChartHosts"]):
+        if not row["chartLifecycle"] or row["defaultChartHosts"] > row["foldedChartHosts"]:
             raise AssertionError(f"{label}: compact chart lifecycle/host reduction failed: {row}")
         print(f"BROWSER CHART HOSTS {label}: default={row['defaultChartHosts']}, expanded={row['foldedChartHosts']}, cleanup={row['chartLifecycle']}")
         if row["apexHosts"] < 1 or row["apexLive"] != row["apexHosts"]:
