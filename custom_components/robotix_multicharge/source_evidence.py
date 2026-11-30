@@ -410,16 +410,15 @@ def _native_all_in_reference_intervals(hass, obj, now, *, split_prices=False,
         # and today's complete tomorrow at local midnight. Both dated lists
         # must pass the same validation; never reuse an expired quote or
         # ignore an explicit stale/unavailable state.
-        if quality == "INTERVAL_TIME_INVALID":
-            previous, previous_quality = normalize_day(raw_today, local_today-timedelta(days=1))
-            promoted, promoted_quality = normalize_day(raw_tomorrow, local_today)
-            if (previous_quality == "OK" and promoted_quality == "OK"
-                    and previous[-1].end == promoted[0].start
-                    and promoted[0].start <= now < promoted[-1].end):
-                if coverage_details is not None:
-                    coverage_details["tomorrow_quality"] = "SOURCE_UNAVAILABLE"
-                    coverage_details["day_rollover"] = True
-                return promoted, "OK"
+        previous, previous_quality = normalize_day(raw_today, local_today-timedelta(days=1))
+        promoted, promoted_quality = normalize_day(raw_tomorrow, local_today)
+        if (previous_quality == "OK" and promoted_quality == "OK"
+                and previous[-1].end == promoted[0].start
+                and promoted[0].start <= now < promoted[-1].end):
+            if coverage_details is not None:
+                coverage_details["tomorrow_quality"] = "SOURCE_UNAVAILABLE"
+                coverage_details["day_rollover"] = True
+            return promoted, "OK"
         return (), quality
     if today[-1].end <= now:
         return (), "INTERVAL_SOURCE_EXPIRED"
