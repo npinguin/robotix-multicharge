@@ -1291,11 +1291,11 @@ class NativeSwitchExecutor:
                 "maximum_price_per_kwh", "low_price_trigger_per_kwh")):
             return None
         currency = asset.get("price_currency")
-        if self.runtime.observations.get("sources", {}).get(
-                "tariff_quality") != "OK":
+        prices, quality, _ = self.runtime.qualified_tariff(at)
+        if quality != "OK":
             return "PRICE_SOURCE_UNAVAILABLE"
         current_quotes = [
-            row for row in self.runtime.price_slots
+            row for row in prices
             if row.start <= at < row.end and row.currency == currency
         ]
         if len(current_quotes) != 1:
@@ -1325,7 +1325,7 @@ class NativeSwitchExecutor:
             asset.get("maximum_price_per_kwh"),
             asset.get("opportunistic_kind", DEFAULT_OPPORTUNISTIC_KIND),
             asset.get("opportunistic_level_pct"),
-            currency, self.runtime.price_slots, at, future_deadline,
+            currency, prices, at, future_deadline,
         )
         if issue:
             return issue
@@ -2762,8 +2762,15 @@ class NativeSwitchExecutor:
             fresh, quality, _ = self.runtime.qualified_tariff(at)
             expected = [q for q in prices if q.start <= slot.start and q.end >= slot.end]
             available = [q for q in fresh if q.start <= at and q.end >= slot.end]
-            if (quality != "OK" or len(expected) != 1 or len(available) != 1
-                    or expected[0] != available[0]):
+            if quality != "OK" or len(expected) != 1 or len(available) != 1:
+                return False
+            # Providers can republish an equivalent quote with different
+            # edges (for example a rolling interval after midnight). Only
+            # its unique remaining-quarter coverage and rate authority
+            # matter; never accept a changed price, currency or basis.
+            original, actual = expected[0], available[0]
+            if (original.effective_price_per_kwh, original.currency, original.basis) != (
+                    actual.effective_price_per_kwh, actual.currency, actual.basis):
                 return False
             # Opportunistic price thresholds depend on the future series.
             # A new horizon may change the selected strategy.
