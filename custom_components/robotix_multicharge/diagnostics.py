@@ -293,6 +293,8 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "sessions": {kind: {_alias(uid): {phase: {
                 key: row[key] for key in ("quality", "started_at", "ended_at",
                     "cost", "covered_cost", "energy_kwh", "currency", "basis",
+                    "session_energy_kwh", "session_energy_quality", "priced_energy_kwh",
+                    "energy_comparison", "priced_minus_session_energy_kwh",
                     "power_coverage", "elapsed_minutes", "observed_draw_minutes",
                     "draw_duration_quality", "observed_portion") if key in row}
                 for phase, row in phases.items()} for uid, phases in owners.items()}

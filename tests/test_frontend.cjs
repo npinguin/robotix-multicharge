@@ -207,6 +207,9 @@ function find(node,tag,label){
       peak_power_kw:2,power_duration_minutes:15}},false,true);
   assert.ok(content(full).includes("0.80 kWh")&&content(full).includes("1.60 kW"));
   assert.ok(!content(full).includes("0.33 kWh"));
+  const zero=document.createElement("div");
+  card.sessionMetrics(zero,{elapsed_minutes:13,actual_energy_kwh:0,energy_quality:"measured"},false,true);
+  assert.ok(content(zero).includes("0.00 kWh"));
   const missing=document.createElement("div");
   card.sessionMetrics(missing,{elapsed_minutes:30,estimated_covered_energy_kwh:0.3},false,true);
   assert.ok(content(missing).includes("Unknown")&&!content(missing).includes("0.30 kWh"));

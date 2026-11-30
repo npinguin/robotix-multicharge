@@ -901,6 +901,31 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
     return result
 
 
+def _session_energy_evidence(row, observed_only):
+    """Independent physical total, never the financial denominator."""
+    def valid(value):
+        return type(value) in (int, float) and isfinite(value) and value >= 0
+
+    if observed_only:
+        if not row.get("complete_observed_window"):
+            return None, "partial_observation"
+        if valid(row.get("meter_energy_kwh")):
+            return row["meter_energy_kwh"], "observed_native_meter"
+    else:
+        actual = row.get("actual_energy_kwh")
+        if valid(actual) and row.get("energy_quality") in (None, "measured"):
+            return actual, ("measured_receipt" if row.get("energy_quality") == "measured"
+                            else "receipt_reported")
+        recovered = (row.get("recovered_meter") or {}).get("meter_energy_kwh")
+        if valid(recovered):
+            return recovered, "recovered_meter"
+    derived = row.get("observed_energy_kwh")
+    if valid(derived):
+        return derived, ("reconciled_native_meter" if row.get("energy_evidence")
+                         == "reconciled_native_meter" else "observed_power_integral")
+    return None, ("partial_observation" if row.get("observed_portion") else "unknown")
+
+
 def session_financial_evidence(row, phase, observed_only=False):
     """One owner-qualified cost and priced-energy projection for all session views."""
     uid = row["charger_id"]
@@ -937,7 +962,19 @@ def session_financial_evidence(row, phase, observed_only=False):
     if (type(cost) not in (int, float) or not isfinite(cost)
             or not currency or not basis):
         cost, currency, basis, quality = None, None, None, "unknown"
+    physical_energy, physical_quality = _session_energy_evidence(row, observed_only)
+    priced_energy = (energy if cost is not None and type(energy) in (int, float)
+                     and isfinite(energy) and energy >= 0 else None)
+    comparison = difference = None
+    if physical_energy is not None and priced_energy is not None:
+        difference = round(priced_energy - physical_energy, 6)
+        comparison = ("aligned" if difference == 0 else
+                      "partial_priced_energy" if quality == "partial_observation" and difference < 0
+                      else "different_energy_basis")
     projection = {
+        "session_energy_kwh": physical_energy, "session_energy_quality": physical_quality,
+        "priced_energy_kwh": priced_energy,
+        "energy_comparison": comparison, "priced_minus_session_energy_kwh": difference,
         "charger_id": uid, "asset_id": asset,
         "started_at": row["started_at"], "ended_at": row.get("ended_at"),
         "cost": None if quality == "partial_observation" else cost,
@@ -1022,13 +1059,20 @@ def session_costs(receipts, active_sessions, observed, estimates, metrics):
                 currency, basis = next(iter(kinds)) if compatible else (None, None)
                 subtotal = round(sum(r["covered_cost"] for r in valued), 6) if compatible else None
                 cost = subtotal if complete else None
-                covered = [r["energy_kwh"] for r in valued]
+                covered = [r["priced_energy_kwh"] for r in valued]
                 covered_energy = (round(sum(covered), 6) if covered and all(
                     type(v) in (int, float) and isfinite(v) for v in covered) else None)
                 energies = [r["energy_kwh"] for r in rows]
                 energy = (round(sum(energies), 6) if all(
                     type(v) in (int, float) and isfinite(v) for v in energies) else None)
+                physical = [r["session_energy_kwh"] for r in rows]
+                physical_total = (round(sum(physical), 6) if all(
+                    type(v) in (int, float) and isfinite(v) for v in physical) else None)
                 result[kind][uid][phase] = {
+                    "session_energy_kwh": physical_total,
+                    "session_energy_quality": ("combined_session_evidence" if physical_total is not None
+                                               else "incomplete_coverage"),
+                    "priced_energy_kwh": covered_energy if compatible else None,
                     "cost": cost, "covered_cost": subtotal, "currency": currency, "basis": basis,
                     "energy_kwh": energy, "covered_energy_kwh": covered_energy,
                     "quality": "reference_estimate" if complete else "incomplete_coverage",

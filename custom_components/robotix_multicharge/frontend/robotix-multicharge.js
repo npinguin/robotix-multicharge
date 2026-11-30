@@ -4105,9 +4105,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       const valuation=row.financial;
       if(valuation){
         mcPair(detail,"Charging cost",this.formatCost(valuation));
-        mcPair(detail,"Priced energy",Number.isFinite(valuation.energy_kwh)&&valuation.covered_cost!=null?valuation.energy_kwh.toFixed(3)+" kWh":mcTr("Unknown"));
+        mcPair(detail,"Priced energy",Number.isFinite(valuation.priced_energy_kwh??(valuation.covered_cost!=null?valuation.energy_kwh:null))?(valuation.priced_energy_kwh??valuation.energy_kwh).toFixed(3)+" kWh":mcTr("Unknown"));
         mcPair(detail,"Average charging price",Number.isFinite(valuation.average_price_per_kwh)&&valuation.currency?valuation.average_price_per_kwh.toFixed(4)+" "+valuation.currency+"/kWh":mcTr("Unknown"));
         mcPair(detail,"Valuation quality",mcReason(valuation.quality));
+        if(valuation.energy_comparison==="different_energy_basis")
+          detail.append(mcEl("p","muted small",mcTr("Measured energy")+": "+
+            valuation.session_energy_kwh.toFixed(3)+" kWh · "+mcTr("Priced energy")+": "+
+            valuation.priced_energy_kwh.toFixed(3)+" kWh · "+mcTr("Power-derived estimate, not a bill")));
       }
       const contribution=kind==="asset"||kind==="controller"&&owner&&group==="asset"?row.asset_day_contribution:row.day_contribution;
       if(contribution)this.financePeriodRow(detail,"Contribution on selected date",contribution);
