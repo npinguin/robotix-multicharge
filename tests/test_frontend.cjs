@@ -219,6 +219,11 @@ function find(node,tag,label){
   card.sessionMetrics(invalid,{actual_energy_kwh:5,energy_quality:"unknown",
     financial:{session_energy_kwh:null,session_energy_quality:"unknown",priced_energy_kwh:null}},false,true);
   assert.ok(content(invalid).includes("Unknown")&&!content(invalid).includes("5.00 kWh"));
+  const external=document.createElement("div");
+  card.sessionMetrics(external,{observed_energy_kwh:0.3,observed_duration_minutes:10,
+    complete_observed_window:false,financial:{session_energy_kwh:null,
+      session_energy_quality:"partial_observation",priced_energy_kwh:0.3}},true,true);
+  assert.ok(content(external).includes("0.30 kWh")&&content(external).includes("Partial coverage"));
   const missing=document.createElement("div");
   card.sessionMetrics(missing,{elapsed_minutes:30,estimated_covered_energy_kwh:0.3},false,true);
   assert.ok(content(missing).includes("Unknown")&&!content(missing).includes("0.30 kWh"));

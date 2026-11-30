@@ -4336,7 +4336,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     const derived=hasPhysical?(!measured?physical.session_energy_kwh:null):row.observed_energy_kwh;
     const duration=observed?row.observed_duration_minutes:(row.elapsed_minutes??row.duration_minutes);
     const avg=row.average_power_kw??(typeof meter==="number"&&duration>0?meter*60/duration:null);
-    const portion=row.observed_portion;
+    // A clipped external run retains its observed portion, not a full total.
+    const portion=row.observed_portion??(observed&&hasPhysical&&
+      physicalQuality==="partial_observation"&&Number.isFinite(row.observed_energy_kwh)?
+      {energy_kwh:row.observed_energy_kwh,duration_minutes:row.observed_duration_minutes}:null);
     const partial=(label,value)=>mcTr(label)+(Number.isFinite(value)?" · "+mcTr("Partial coverage"):"");
     const grid=mcEl("div","session-metrics");
     const metrics=[
