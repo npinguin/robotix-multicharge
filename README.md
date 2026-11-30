@@ -8,9 +8,9 @@
 
 Robotix MultiCharge is an open-source Home Assistant integration being built to coordinate charging for electric cars, e-bikes and other compatible rechargeable assets. The goal: make smart use of electricity prices, solar energy, available power and charging deadlines—without locking you to a vehicle, charger or energy provider.
 
-> **HACS TEST v0.1.36 is the previous published baseline. v0.1.37 is the performance, finance and charging robustness TEST candidate, not STABLE.**
+> **HACS TEST v0.1.37 is the predecessor. v0.1.38 is the UX cleanup TEST candidate, not STABLE.**
 >
-> v0.1.37 consolidates dependent native Recorder projections, distinguishes original measured session energy (including zero) from priced evidence, and preserves an owned grant when a provider republishes an equivalent qualified remaining-quarter quote. Actual loss of source authority, changed rates and electrical protections remain enforced. No claim of measured site speedup or savings. See [PR #45](https://github.com/npinguin/robotix-multicharge/pull/45) and [Issue #1](https://github.com/npinguin/robotix-multicharge/issues/1). Install only immutable published [HACS releases](https://github.com/npinguin/robotix-multicharge/releases).
+> v0.1.38 focuses on compact responsive owner cards, directly visible charging actions and session progress, source-qualified coverage, and consumption/cost charts with staged period and owner filters. Existing native settings, identity, history, planner and command safety are retained. See [PR #46](https://github.com/npinguin/robotix-multicharge/pull/46) and [Issue #1](https://github.com/npinguin/robotix-multicharge/issues/1). Install only immutable published [HACS releases](https://github.com/npinguin/robotix-multicharge/releases).
 
 ## Functional product authority
 
