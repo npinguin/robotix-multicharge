@@ -1581,7 +1581,8 @@ def session_day_partition(historical, bindings, configuration, first, last, quot
     return {"groups": groups, "session_portions": details, "session_reconciliation": residual}
 
 
-def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
+def civil_period_costs(days, available, periods=None, *, incomplete_days=(),
+                       entry_created_at=None):
     """Merge day evidence using one valuation path for all requested periods."""
     if not days:
         return {}
@@ -1592,6 +1593,11 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
             "month": [day for day in days if day[:7] == today[:7]],
             "year": list(days),
         }
+    # A real native config-entry creation timestamp is lifecycle evidence,
+    # not proof that older Recorder data is absent or never monitored.
+    # Keep full civil totals and their original completeness semantics.
+    created = (entry_created_at if isinstance(entry_created_at, datetime)
+               and entry_created_at.utcoffset() is not None else None)
     owners = {"controller": {"site"}, "charger": set(), "asset": set()}
     for day in available.values():
         for kind, values in day.items():
@@ -1643,7 +1649,16 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
                     coverage_reasons.append("ASSET_ATTRIBUTION_UNRESOLVED")
                 if len(values) > 1:
                     coverage_reasons.append("MIXED_PRICE_BASIS_OR_CURRENCY")
+                before_entry = [day for day in keys if created is not None and days[day][1] <= created]
+                missing_before = sum(day not in available for day in before_entry)
+                lifecycle = {
+                    "entry_created_at": created.isoformat() if created is not None else None,
+                    "days_before_entry_creation": len(before_entry) if created is not None else None,
+                    "missing_days_before_entry_creation": missing_before if created is not None else None,
+                    "missing_days_since_entry_creation": len(keys)-present-missing_before if created is not None else None,
+                }
                 row = {
+                    "monitoring_lifecycle": lifecycle,
                     "coverage_reasons": coverage_reasons,
                     "start": days[keys[0]][0].isoformat(),
                     "end": days[keys[-1]][1].isoformat(),

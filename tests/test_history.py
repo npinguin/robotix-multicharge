@@ -500,6 +500,27 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(period(pending["2026-11-22"]["projections"][key])
                          ["confirmed_session_coverage"]["quality"], "unknown")
 
+    def test_finance_lifecycle_distinguishes_pre_entry_days_without_erasing_history(self):
+        first = NOW.replace(hour=0)-timedelta(days=2)
+        days = {(first+timedelta(days=i)).date().isoformat():
+                (first+timedelta(days=i), first+timedelta(days=i+1)) for i in range(3)}
+        keys = list(days)
+        bucket = mod._cost_bucket()
+        bucket.update(expected_seconds=86400, observed_seconds=86400,
+                      observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        known = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        created = first+timedelta(days=2)
+        row = mod.civil_period_costs(days, {keys[0]: known, keys[2]: known},
+                                    entry_created_at=created)["controller"]["site"]["year"]
+        self.assertEqual(row["monitoring_lifecycle"], {
+            "entry_created_at": created.isoformat(), "days_before_entry_creation": 2,
+            "missing_days_before_entry_creation": 1, "missing_days_since_entry_creation": 0})
+        self.assertIsNone(row["cost"])  # full calendar year is not complete
+        self.assertEqual(row["covered_cost"], .5)  # older evidence is retained
+        unknown = mod.civil_period_costs(days, {keys[0]: known})["controller"]["site"]["year"]
+        self.assertIsNone(unknown["monitoring_lifecycle"]["missing_days_before_entry_creation"])
+
     def test_energy_only_owner_finance_matches_exact_quarter_without_fabricated_power(self):
         first = NOW-timedelta(minutes=15)
         cfg = {"chargers": [{"id": "a"}], "assets": [{"id": "car"}]}
