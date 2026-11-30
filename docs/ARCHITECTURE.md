@@ -54,7 +54,7 @@ The original Home Assistant integrations keep ownership of the physical devices,
 
 **Expert:** the same canonical `controller/assets/chargers` configuration is prefilled in the native **Configure → Edit complete configuration (JSON/YAML)** and dashboard **Settings → Edit YAML** editors; both offer one direct Save to the **same** schema-validated Config Entry. No separate JSON file, Review wizard, imported shadow owner, parallel planner or physical charging action. File-owned imports retain their original ownership and cannot be overwritten from Configure; activation is handled by the ordinary Charger setting. Typed native HA Number/Select/Text/DateTime projections and in-dashboard owner controls stay available.
 
-Illustrative expert configuration (shape is under development; not yet qualified in HA):
+Illustrative expert configuration (site-specific values require validation):
 
 ```yaml
 # configuration.yaml
@@ -169,7 +169,7 @@ Config Entry and HA source-import lifecycle. Only electrical bindings relevant t
 
 The installed equipment and built-in charger protections remain authoritative. MultiCharge enforces its own configured limits and reports its own command results.
 
-## Current dev charging-calendar and finite-budget integration
+## Charging calendar and finite-budget integration
 
 The existing `ChargeableAsset` owns its **Ready By recurrence** and optional **allowed charging windows**; they are different constraints. `Specific days` with independent weekday clock values supersedes the resident-facing single-anchored Weekly option, preserving old settings via time-zone-aware migration. The Controller resolves next deadlines in site-local time, filters real UTC quarter slots against allowed windows and evaluates budget demand with source-qualified tariffs. All native daily preferences remain on the same logical HA Device and same validated Config Entry.
 
@@ -193,7 +193,7 @@ This document describes public implementation boundaries, not confidential proje
 
 ## Fixed six-tab UX — approved no-drift implementation specification
 
-**Visual reference:** owner-approved five-screen presentation in the 2026-11-22 conversation. It is the design acceptance target, not permission to create a new layout. Target **≥99% fidelity** to the approved appearance; it is NOT measured or achieved yet. Engineers without the earlier conversation use the explicit screen anatomy below, then capture the original illustrated reference before any quantified claim. Real screenshots, equal seeded data and owner review determine final acceptance.
+**Visual reference:** the approved screen anatomy below and current six-view functional specification are the design baseline. Preserve recognizable structure and functionality; changes require an observable user-task improvement. The original owner visual-fidelity objective (≥99%) is not verified; do not claim a percentage without the original reference and comparable real screenshots. Exact browser usability and field acceptance remain distinct.
 
 **Exactly six tabs in this order:** **Overview → Charging Plan → Chargeable Assets → Chargers → Finance & Consumption → Settings**. The bundled frontend implements these six tabs; installed-site qualification remains separate. One self-contained bundled frontend, no alternative dashboard, redundant scheduler or external frontend dependency. Native HA devices/entities remain independently usable.
 

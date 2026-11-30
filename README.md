@@ -123,25 +123,28 @@ and Recorder/device identities. They are not silently overwritten by this
 dashboard. MultiCharge's Active/Inactive setting controls its own actions only;
 no other charging integration is required, inspected or managed.
 
-## Community HACS TEST installation and closing-iteration evidence
+## Community HACS TEST installation and recovery
 
 Robotix MultiCharge is a **single MIT-licensed community integration**. It installs
 from source; no precompiled runtime, paid external services or separate mirror.
 
-For the v0.1.36 HACS TEST candidate (v0.1.35 **with the matching pre-upgrade HA backup** is the rollback), only after the authorized GitHub prerelease is available, open HACS in Home Assistant and add
+Open HACS in Home Assistant and add
 `https://github.com/npinguin/robotix-multicharge` as a **custom Integration
 repository**, enable prerelease/beta versions where applicable, and install
 the published TEST prerelease. Restart Home Assistant and use the MultiCharge dashboard to configure all objects; do not create a second integration entry.
 The source ZIP attached to GitHub Releases has the same runtime files and a
-SHA256 sidecar; HACS normally installs from the matching immutable tag.
+SHA256 sidecar; HACS normally installs from the matching immutable tag. Before
+upgrading, make a native HA backup and retain the exact installed version.
+For rollback, restore the matching pre-upgrade backup and original version;
+do not downgrade only the code or mix configuration/Store checkpoints.
 
-The `v0.1.3+` guarded runtime includes a persistent **Pause charging /
+The guarded runtime includes a persistent **Pause charging /
 Resume charging** control for a qualified MultiCharge-owned Charger. Pause
 stores the hold before requesting an independently confirmed physical STOP.
 Resume is administrator-authorized, requires an observed physically idle
 Charger, and **does not automatically start charging**; only a later eligible
 quarter or explicitly approved manual START may do that. Failed STOP or
-unverified delivery remains held. These changes are **not** present in the previous immutable v0.1.2 TEST.
+unverified delivery remains held.
 
 During testing, the native Charger device exposes current connection and
 physical readback. Select the actual vehicle; ordinary assignment and fresh qualified physical connection are sufficient when the existing admission rules allow it. Explicit confirmation remains available for unresolved identity. Use real modes/commands and observe independent physical readback. This is not a demo or simulation path.
@@ -161,16 +164,16 @@ real-site physical acceptance.
 ## Development and documentation
 
 - [Architecture, UI and ownership](docs/ARCHITECTURE.md)
-- [Candidate contracts and interfaces](docs/INTERFACES.md)
+- [Native contracts and interfaces](docs/INTERFACES.md)
 - [Canonical functional specification — UC01–UC29 and extensions](docs/FUNCTIONAL_SPECIFICATION.md)
 - [Development gaps and acceptance evidence](https://github.com/npinguin/robotix-multicharge/issues/1)
 - [Open development issues](https://github.com/npinguin/robotix-multicharge/issues)
 
-Source checks (no Home Assistant installation needed):
+Source checks (Python, Node.js and the pinned Ruff version from Validate; no Home Assistant installation needed):
 
 ```bash
-python -m compileall -q custom_components tests
-python -m unittest discover -s tests -v
+python scripts/dev.py check
+python scripts/dev.py package
 ```
 
 Green source CI does **not** authorize physical charging or claim Home Assistant/Marketplace qualification.
