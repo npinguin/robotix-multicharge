@@ -1662,7 +1662,20 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             states["sensor.meter"].state = "7.1"
             original = rt.executor.session_snapshot()["evse_b"]["started_at"]
             rt.refresh(next_quarter)
-            await rt.executor.advance_plan(next_quarter)
+            # First peer pre-admission can be temporarily denied before
+            # the other native STOP/readback frees capacity. Its eligible
+            # adjacent candidate must survive that readback without a
+            # second writer, grace period or fabricated accepted receipt.
+            accept = rt.executor._accept_slot
+            deferred = []
+            def defer_once(charger, slot, revision):
+                if charger["id"] == "evse_b" and not deferred:
+                    deferred.append(charger["id"])
+                    return False
+                return accept(charger, slot, revision)
+            with patch.object(rt.executor, "_accept_slot", side_effect=defer_once):
+                await rt.executor.advance_plan(next_quarter)
+            self.assertEqual(deferred, ["evse_b"])
             await asyncio.sleep(0)
             await asyncio.gather(*rt.executor._source_stop_tasks.values())
             self.assertEqual(set(rt.executor.session_snapshot()), {"evse_b"})
@@ -4235,6 +4248,25 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         outcome = await rt.executor.execute("evse", "start")
         self.assertEqual(outcome["status"], "confirmed")
         self.assertEqual(services.calls[0][1], "turn_on")
+
+    async def test_unconfirmed_peer_stop_cannot_release_capacity_from_stale_power(self):
+        rt, sources, services = rig()
+        rt.configuration["chargers"].append({
+            "id": "other", "name": "Other", "kind": "on_off",
+            "rated_power_kw": 1.0, "power_entity": "sensor.other_power",
+            "control_entity": "switch.other", "control_owner": "multicharge",
+        })
+        sources["switch.other"] = state("off")
+        sources["sensor.other_power"] = state(0, "W")
+        sources["sensor.other_power"].last_updated -= timedelta(hours=1)
+        rt.executor._stop_pending.add("other")
+        outcome = await rt.executor.execute("evse", "start")
+        self.assertEqual(outcome["reason"], "OTHER_CHARGER_STOP_UNCONFIRMED")
+        self.assertEqual(services.calls, [])
+        rt.executor._stop_pending.clear()
+        # Known idle with stale optional power and no owned operation stays
+        # compatible with the existing verified-idle configuration path.
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
 
     async def test_zero_demand_and_only_relevant_phase_constraints_block_start(self):
         rt, _, services = rig()

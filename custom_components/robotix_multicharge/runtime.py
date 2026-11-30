@@ -127,6 +127,8 @@ class MultiChargeRuntime:
         self._unsubscribers = []
         # Bounded, nonpersistent timings; diagnostic export only.
         self._performance = {}
+        self._performance_started_at = datetime.now(timezone.utc)
+        self._recorder_workload = {"queries": 0, "rows": 0, "max_rows": 0}
         self._recorder_inflight = {}
         self._recorder_completed = {}
         self._recorder_cache_identity = None
@@ -189,10 +191,15 @@ class MultiChargeRuntime:
                 started = perf_counter()
                 try:
                     rows = await read_recorder_samples(self.hass, *key)
+                    if isinstance(rows, dict):
+                        count = sum(len(value) for value in rows.values())
+                        self._recorder_workload["queries"] += 1
+                        self._recorder_workload["rows"] += count
+                        self._recorder_workload["max_rows"] = max(self._recorder_workload["max_rows"], count)
                     if (historical and self.active and isinstance(rows, dict)
                             and identity == self._recorder_cache_identity
                             and identity == (configuration_revision(self.configuration), self.executor.session_history_revision)
-                            and sum(len(v) for v in rows.values()) <= 20000):
+                            and count <= 20000):
                         while len(self._recorder_completed) >= 4:
                             self._recorder_completed.pop(next(iter(self._recorder_completed)))
                         self._recorder_completed[key] = (monotonic()+60, rows)

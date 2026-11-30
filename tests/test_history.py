@@ -292,6 +292,32 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertFalse(mod.receipt_overlaps(receipts[0], NOW-timedelta(hours=48), NOW))
         self.assertTrue(mod.receipt_overlaps(receipts[-1], NOW-timedelta(hours=48), NOW))
 
+    def test_identical_native_day_tariffs_normalize_once_per_civil_day(self):
+        from unittest.mock import patch
+        from multicharge_history_test import source_evidence
+
+        first = NOW.replace(hour=0)
+        quotes = [{"start": (first+timedelta(hours=i)).isoformat(), "all_in": 0.2}
+                  for i in range(24)]
+        attrs = {"unit_of_measurement": "EUR/kWh", "time_zone": "UTC",
+                 "today": quotes, "snapshot_stale": False}
+        states = [SimpleNamespace(state="0.2", attributes=dict(attrs),
+                                  last_updated=first+timedelta(minutes=i))
+                  for i in range(10)]
+        context = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        with patch.object(source_evidence, "intervals_from_state",
+                          wraps=source_evidence.intervals_from_state) as normalize:
+            result = mod._historical_reference_quotes(context, {"price": states}, "price",
+                                                      (), first, first+timedelta(hours=24))
+            self.assertEqual(normalize.call_count, 1)
+        self.assertEqual(len(result), 24)
+        changed = {**attrs, "today": [{**row, "all_in": 0.3} for row in quotes]}
+        states.append(SimpleNamespace(state="0.3", attributes=changed,
+                                      last_updated=first+timedelta(minutes=11)))
+        result = mod._historical_reference_quotes(context, {"price": states}, "price",
+                                                  (), first, first+timedelta(hours=24))
+        self.assertEqual(len(result), 48)  # conflicting revisions remain explicit
+
     def test_tariff_remap_keeps_old_source_and_clips_forecast(self):
         first = NOW-timedelta(minutes=30)
         changed = NOW-timedelta(minutes=10)
@@ -356,7 +382,85 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertIsNone(site["month"]["cost"])
         self.assertAlmostEqual(site["month"]["covered_cost"], 0.25)
         self.assertIsNone(periods["asset"]["old"]["today"]["cost"])
+        self.assertEqual(periods["asset"]["old"]["today"]["coverage_reasons"],
+                         ["ASSET_ATTRIBUTION_UNRESOLVED"])
+        self.assertEqual(site["today"]["coverage_reasons"], [])
+        self.assertEqual(site["month"]["coverage_reasons"], ["HISTORY_DAYS_MISSING"])
         self.assertAlmostEqual(periods["asset"]["old"]["today"]["covered_cost"], 0.1)
+
+    def test_asset_confirmed_session_coverage_is_independent_of_unrelated_meter(self):
+        from multicharge_history_test.cost_archive import (
+            archive_records, decode_archive, owner_map, pending_archive_snapshot, restore_pending_archive,
+        )
+
+        start = NOW-timedelta(minutes=30)
+        cfg = {"chargers": [{"id": "drive"}, {"id": "plug"}], "assets": [{"id": "car"}]}
+        bindings = {"drive": [{"start": None, "entity": "sensor.drive"}],
+                    "plug": [{"start": None, "entity": "sensor.plug"}]}
+        states = {"sensor.drive": [recorded(start, 3000),
+                                   recorded(start+timedelta(minutes=15), 0)]}
+        receipt = {"charger_id": "drive", "asset_id": "car", "started_at": start.isoformat(),
+                   "ended_at": NOW.isoformat(), "physical_stop_confirmed": True}
+        quotes = [self._price(start, NOW, 0.4)]
+        groups = mod.daily_costs(states, bindings, cfg, start, NOW, quotes, [receipt])
+        # The owned session has complete independent evidence, while the
+        # whole-site total cannot exclude other unobserved charging.
+        def period(data):
+            return mod.civil_period_costs({"2026-11-22": (start, NOW)},
+                                          {"2026-11-22": data})["asset"]["car"]["today"]
+        row = period(groups)
+        self.assertEqual(row["confirmed_session_coverage"], {
+            "expected_seconds": 1800, "observed_seconds": 1800,
+            "scope_complete": True, "quality": "complete_confirmed_sessions",
+        })
+        self.assertIsNone(row["cost"])
+        self.assertEqual(row["covered_cost"], 0.3)
+        self.assertIn("PHYSICAL_OBSERVATION_GAPS", row["coverage_reasons"])
+        # Competing receipts remain explicitly unresolved.
+        duplicate = {**receipt, "started_at": (start+timedelta(minutes=5)).isoformat()}
+        ambiguous = mod.daily_costs(states, bindings, cfg, start, NOW, quotes, [receipt, duplicate])
+        self.assertEqual(period(ambiguous)["confirmed_session_coverage"]["quality"],
+                         "partial_confirmed_sessions")
+        # Native archive roundtrip and original v1 compatibility.
+        slices = {"slice": (start, NOW)}
+        records = archive_records("entry", slices, {"slice": groups})
+        raw = {uid: [{"start": item["start"].timestamp(), "mean": item["mean"]}
+                     for item in series["rows"]] for uid, series in records.items()}
+        restored = decode_archive("entry", slices, raw, owner_map(cfg, bindings, [receipt]))
+        self.assertEqual(period(restored["slice"])["confirmed_session_coverage"],
+                         row["confirmed_session_coverage"])
+        legacy = {uid: rows for uid, rows in raw.items()
+                  if not uid.endswith(("_session_expected", "_session_observed", "_session_scope"))}
+        restored = decode_archive("entry", slices, legacy, owner_map(cfg, bindings, [receipt]))
+        self.assertEqual(period(restored["slice"])["confirmed_session_coverage"]["quality"], "unknown")
+        self.assertEqual(period(restored["slice"])["covered_cost"], 0.3)
+        # A pending v1 write from an upgraded installation keeps original evidence.
+        key = start.isoformat()
+        snap = pending_archive_snapshot({"2026-11-22": {
+            "start": start, "end": NOW, "projections": {key: groups}}})
+        for owners in snap["2026-11-22"]["projections"][key].values():
+            for bucket in owners.values():
+                for field in mod.SESSION_COVERAGE_FIELDS:
+                    del bucket[field]
+        pending = restore_pending_archive(snap)
+        self.assertEqual(period(pending["2026-11-22"]["projections"][key])
+                         ["confirmed_session_coverage"]["quality"], "unknown")
+
+    def test_meter_repair_skips_dense_complete_power_and_retains_exact_gap(self):
+        from unittest.mock import patch
+        start = NOW-timedelta(minutes=30)
+        mid = start+timedelta(minutes=15)
+        meter = {"a": [{"start": None, "entity": "sensor.meter"}]}
+        states = {"sensor.meter": [recorded(start, 10, "kWh"),
+                                   recorded(mid, 10.5, "kWh"), recorded(NOW, 11, "kWh")]}
+        with patch.object(mod, "_energy_index", wraps=mod._energy_index) as index:
+            self.assertEqual(mod._meter_gap_blocks(
+                states, meter["a"], "a", start, NOW, {}, [], [(start, NOW, 2)], [start], [], [], {}), [])
+            index.assert_not_called()
+        blocks = mod._meter_gap_blocks(
+            states, meter["a"], "a", start, NOW, {}, [], [(start, mid, 2), (mid, NOW, None)],
+            [start, mid], [], [], {})
+        self.assertEqual(blocks, [(mid, NOW, 0.5, None, None)])
 
     def test_overlapping_historic_power_claim_is_not_double_counted(self):
         first = NOW-timedelta(minutes=30)
@@ -407,6 +511,7 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         partial = mod.civil_period_costs({"2025-12-31": days["2025-12-31"]}, available,
             {"selected": ["2025-12-31"]}, incomplete_days={"2025-12-31"})["controller"]["site"]["selected"]
         self.assertEqual(partial["observed_energy_kwh"], 2)
+        self.assertEqual(partial["coverage_reasons"], ["ARCHIVE_SLICES_MISSING"])
         self.assertIsNone(partial["cost"])
         self.assertEqual(partial["days_partial"], 1)
         with self.assertRaises(ValueError):
@@ -562,6 +667,10 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
             self.assertAlmostEqual(portion["average_power_kw"], 4/3, places=6)
             self.assertEqual(portion["peak_power_kw"], 2)
             self.assertEqual(portion["power_duration_minutes"], 15)
+            self.assertEqual(metric["power_coverage"], {"expected_seconds": 1800,
+                                                        "observed_seconds": 900, "as_of": NOW.isoformat()})
+            self.assertEqual(metric["observed_draw_minutes"], 10)
+            self.assertEqual(metric["draw_duration_quality"], "partial_power_history")
             self.assertAlmostEqual(metric["estimated_covered_cost"], 0.1)
             cost = mod.session_financial_evidence({**row, **metric}, "last" if closed else "active")
             self.assertEqual(cost["quality"], "partial_observation")

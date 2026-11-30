@@ -10,6 +10,10 @@ The [approved functional baseline](FUNCTIONAL_SPECIFICATION.md#approved-function
 
 The current [ownership and simplification contract](FUNCTIONAL_SPECIFICATION.md#current-ownership-and-simplification-contract-v0130) governs the v0.1.30 baseline; the approved v0.1.31 batch extends that contract. Existing implementation boundaries: `configuration.py` schema/defaults, `command_query.py` guarded Config Entry transaction and command adapter, `source_evidence.py` native observation qualification, `planner.py` proposal, `execution.py` admission/physical writer/session, `runtime.py` orchestration and read projections, `history.py` and `cost_archive.py` historical valuation and existing archive. Native HA entities and the bundled UI delegate to these owners; the frontend owns presentation and unsaved drafts, never electrical or financial truth. One-click default Start and transactional active-session adjustment are required changes, not claims of current runtime implementation.
 
+## Stabilization candidate v0.1.34
+
+The existing historical valuation path retains separate site-wide and confirmed asset-session coverage. New additive session-scope evidence is archived with existing native cost statistics; legacy slices have unknown confirmed-session scope, not retroactively invented coverage. The runtime reuses identical day-tariff normalization within a historical query and skips meter-increment scanning for fully measured power spans. The executor retains one physical writer: a pending continuation candidate must satisfy the existing adjacent-grant and physical safety checks, and unconfirmed peer STOP cannot release capacity on stale evidence. Diagnostic context is bounded and pseudonymized; no new data owner, scheduler, ledger or external dependency.
+
 ## Purpose and ownership
 
 Robotix MultiCharge is an independent Home Assistant integration for coordinating electrical charging. It starts with cars but can support other rechargeable mobility assets when their real charging capabilities are known.

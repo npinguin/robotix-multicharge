@@ -10,7 +10,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from hashlib import sha256
 
-from .configuration import charger_is_active, charger_operating_grid
+from .configuration import (charger_is_active, charger_operating_grid,
+                            configuration_revision, saved_configuration)
 from .source_evidence import number
 from .const import DOMAIN, DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
 
@@ -21,13 +22,14 @@ def _alias(value):
     return "ref-" + sha256(str(value).encode("utf-8")).hexdigest()[:12]
 
 
-def _evidence(item):
+def _evidence(item, when):
     if item is None:
         return {"value": None, "quality": "unknown", "reason": "NOT_OBSERVED",
-                "observed_at": None}
+                "observed_at": None, "age_seconds": None}
     at = item.observed_at
     return {"value": item.value, "quality": item.quality, "reason": item.reason,
-            "observed_at": at.isoformat() if at is not None else None}
+            "observed_at": at.isoformat() if at is not None else None,
+            "age_seconds": round((when-at).total_seconds(), 3) if at is not None else None}
 
 
 def _by_id(rows):
@@ -41,6 +43,30 @@ def _action(row):
         for key, value in row.items()
         if key not in ("name", "title")
     }
+
+
+def _finance_evidence(runtime):
+    """Bounded projection of the exact existing owner totals; no Recorder read."""
+    fields = ("start", "end", "quality", "coverage_reasons", "confirmed_session_coverage", "days_available",
+              "days_expected", "days_partial", "expected_seconds", "observed_seconds",
+              "observed_energy_kwh", "covered_energy_kwh", "unpriced_energy_kwh",
+              "unattributed_energy_kwh", "cost", "covered_cost", "basis", "currency")
+    return {kind: {_alias(uid): {period: {field: row[field] for field in fields if field in row}
+                               for period, row in periods.items()
+                               if period in ("today", "month", "year")}
+                   for uid, periods in owners.items()}
+            for kind, owners in runtime.period_costs.items()}
+
+
+def _meter_metadata(hass, entity):
+    state = hass.states.get(entity) if entity else None
+    attrs = getattr(state, "attributes", {})
+    # Whitelist only standard metadata values, never arbitrary attributes.
+    allowed = {"unit_of_measurement": ("Wh", "kWh", "MWh"),
+               "device_class": ("energy",),
+               "state_class": ("total", "total_increasing", "measurement")}
+    return {key: attrs[key] if attrs.get(key) in values else None
+            for key, values in allowed.items()}
 
 
 def build_diagnostics(runtime, entry, captured_at=None):
@@ -59,6 +85,9 @@ def build_diagnostics(runtime, entry, captured_at=None):
     executor = runtime.executor
     live = runtime.live_state()
     settings_action = runtime.settings_action_snapshot()
+    pending = getattr(entry, "options", {}).get("pending_configuration") is not None
+    saved_revision = (configuration_revision(saved_configuration(entry))
+                      if pending else live["configuration_revision"])
     sessions = executor.session_snapshot()
     checkpoint_holds = {
         session.get("asset_id") or f"charger:{uid}"
@@ -76,6 +105,8 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "config_entry_schema_version": getattr(entry, "version", None),
             "active": runtime.active,
             "configuration_revision": live["configuration_revision"],
+            "saved_configuration_revision": saved_revision,
+            "configuration_pending": pending,
         },
         "controller": {
             "id": _alias(cfg["controller"]["id"]),
@@ -152,17 +183,19 @@ def build_diagnostics(runtime, entry, captured_at=None):
             },
             "chargers": {
                 _alias(uid): {
-                    **{key: _evidence(readings.get(key))
+                    **{key: _evidence(readings.get(key), when)
                        for key in ("connected", "power_kw", "session")},
                     "energy_meter": _evidence(number(
-                        runtime.hass, effective[uid].get("energy_entity"), "energy", when)),
+                        runtime.hass, effective[uid].get("energy_entity"), "energy", when), when),
+                    "energy_meter_metadata": _meter_metadata(
+                        runtime.hass, effective[uid].get("energy_entity")),
                 }
                 for uid, readings in obs.get("chargers", {}).items() if uid in effective
             },
             "assets": {
                 _alias(uid): {
-                    "soc": _evidence(readings.get("soc")),
-                    "effective_power_kw": _evidence(readings.get("effective_power_kw")),
+                    "soc": _evidence(readings.get("soc"), when),
+                    "effective_power_kw": _evidence(readings.get("effective_power_kw"), when),
                     "power_charger": _alias(readings.get("power_charger_id")),
                 } for uid, readings in obs.get("assets", {}).items()
             },
@@ -225,6 +258,10 @@ def build_diagnostics(runtime, entry, captured_at=None):
                 _alias(uid) for uid in runtime.executor._quarantine
             ),
             "capabilities": _by_id(runtime.executor.capabilities()),
+            "last_stop_context": {
+                _alias(uid): {**row, "peers": _by_id(row["peers"])}
+                for uid, row in executor._stop_diagnostics.items()
+            },
             "outcomes": {
                 _alias(uid): _action(result)
                 for uid, result in runtime.executor.snapshot().items()
@@ -237,12 +274,37 @@ def build_diagnostics(runtime, entry, captured_at=None):
                 _action(row) for row in runtime.executor.completed_sessions(limit=200)
             ],
         },
+        "finance_coverage": {
+            "snapshot_at": (runtime._cost_snapshot_at.isoformat()
+                            if runtime._cost_snapshot_at else None),
+            "snapshot_current": runtime._session_cost_identity == runtime._current_session_cost_identity(),
+            "periods": _finance_evidence(runtime),
+            "sessions": {kind: {_alias(uid): {phase: {
+                key: row[key] for key in ("quality", "started_at", "ended_at",
+                    "cost", "covered_cost", "energy_kwh", "currency", "basis",
+                    "power_coverage", "elapsed_minutes", "observed_draw_minutes",
+                    "draw_duration_quality", "observed_portion") if key in row}
+                for phase, row in phases.items()} for uid, phases in owners.items()}
+                for kind, owners in runtime.session_costs.items()},
+        },
+        "historical_source_epochs": {
+            kind: {_alias(uid): [{"start": row["start"], "entity": _alias(row["entity"])}
+                                  for row in epochs[-20:]]
+                   for uid, epochs in bindings.items()}
+            for kind, bindings in (("power", runtime.power_bindings),
+                                   ("energy", runtime.energy_bindings),
+                                   ("tariff", runtime.tariff_bindings))
+        },
         "finance_retention": {
             "pending_days": len(runtime._archive_pending),
             "projected_days": len(runtime._daily_costs),
             "pending_slices": sum(len(rows) for rows in runtime._archive_pending.values()),
         },
         "performance": runtime.performance_snapshot(),
+        "performance_context": {
+            "started_at": runtime._performance_started_at.isoformat(),
+            "recorder_workload": dict(runtime._recorder_workload),
+        },
         "settings_action": _action(settings_action) if settings_action else None,
     }
 

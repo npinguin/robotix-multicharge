@@ -643,6 +643,29 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
 
 
 
+def _day_tariff_snapshot_key(hass, state, stamp):
+    """Only the day-list parser is invariant inside one local civil day.
+
+    Explicit validity timestamps, arbitrary provider series and spot inputs
+    must still be normalized at their own observation timestamp.
+    """
+    attrs = state.attributes
+    if attrs.get("kind") == "effective_price_kwh" or "raw_today" in attrs:
+        return None
+    if "today" in attrs and attrs.get("unit_of_measurement") in ("EUR/kWh", "€/kWh"):
+        fields = ("today", "tomorrow")
+    elif "prices_today" in attrs:
+        fields = ("prices_today", "prices_tomorrow")
+    else:
+        return None
+    zone_name = attrs.get("time_zone") or getattr(getattr(hass, "config", None), "time_zone", None)
+    if not isinstance(zone_name, str) or not zone_name:
+        return None
+    return (stamp.astimezone(ZoneInfo(zone_name)).date(), zone_name, state.state,
+            attrs.get("snapshot_stale"), attrs.get("unit_of_measurement"),
+            attrs.get("currency"), fields, *(attrs.get(field) for field in fields))
+
+
 def _historical_reference_quotes(hass, historical, entity, current, first, last):
     """Only explicit native historical tariff intervals, never a settled bill.
 
@@ -652,12 +675,22 @@ def _historical_reference_quotes(hass, historical, entity, current, first, last)
     """
     from .source_evidence import intervals_from_state
     unique = {}
+    previous_key = None
+    previous_result = None
     for state in historical.get(entity, ()):
         try:
             stamp = state.last_updated
             if stamp.utcoffset() is None or stamp > last:
                 continue
-            quotes, quality = intervals_from_state(hass, state, "price", stamp)
+            # Recorder often stores many identical native day lists. Reuse
+            # only exact matching, day-qualified snapshots in this read.
+            # Per-record timestamp filtering below remains unchanged.
+            key = _day_tariff_snapshot_key(hass, state, stamp)
+            if key is not None and key == previous_key:
+                quotes, quality = previous_result
+            else:
+                quotes, quality = intervals_from_state(hass, state, "price", stamp)
+                previous_key, previous_result = key, (quotes, quality)
             if quality != "OK":
                 continue
         except (AttributeError, TypeError, ValueError, OverflowError, KeyError):
@@ -746,6 +779,10 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
             continue
         duration = (b-a).total_seconds()/60
         metrics = {"elapsed_minutes": round(duration, 3)}
+        # Elapsed time is not draw duration. Retain independently observed
+        # power coverage even when the original receipt has measured kWh.
+        metrics["power_coverage"] = {"expected_seconds": round((b-a).total_seconds(), 3),
+                                     "observed_seconds": 0.0, "as_of": b.isoformat()}
         energy = receipt.get("actual_energy_kwh")
         if type(energy) in (int, float) and isfinite(energy) and energy >= 0:
             metrics["average_power_kw"] = round(energy*60/duration, 6)
@@ -776,6 +813,16 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                      if source and not source_shared else [])
             segments = [span for span in spans if span[2] is not None]
             complete_power = bool(spans) and len(segments) == len(spans)
+            metrics["power_coverage"]["observed_seconds"] = round(sum(
+                (right-left).total_seconds() for left, right, _ in segments), 3)
+            # Native recorded power duration is a projection of observed
+            # positive draw, not the switch-enabled/control intent duration.
+            # Missing spans remain unknown, never treated as zero.
+            if segments:
+                metrics["observed_draw_minutes"] = round(sum(
+                    (right-left).total_seconds() for left, right, power in segments
+                    if power > 0)/60, 3)
+                metrics["draw_duration_quality"] = "complete_power_history" if complete_power else "partial_power_history"
             if complete_power:
                 metrics["peak_power_kw"] = round(max(power for _, _, power in segments), 6)
                 measured = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
@@ -880,8 +927,10 @@ def session_financial_evidence(row, phase, observed_only=False):
             round(cost/energy, 6) if cost is not None
             and type(energy) in (int, float) and isfinite(energy) and energy > 0 else None),
     }
-    if row.get("observed_portion") is not None:
-        projection["observed_portion"] = row["observed_portion"]
+    for key in ("observed_portion", "power_coverage", "elapsed_minutes",
+                "observed_draw_minutes", "draw_duration_quality"):
+        if row.get(key) is not None:
+            projection[key] = row[key]
     return projection
 
 
@@ -986,15 +1035,22 @@ def civil_cost_days(at, zone, first_day=None, last_day=None):
     return result
 
 
+# Additive evidence for confirmed asset sessions. Legacy archive slices
+# have no scope marker; their original site-wide coverage remains intact.
+SESSION_COVERAGE_FIELDS = ("session_expected_seconds", "session_observed_seconds",
+                           "session_scope_seconds")
+
+
 def _cost_bucket():
     return {"expected_seconds": 0.0, "observed_seconds": 0.0,
             "observed_energy_kwh": 0.0, "unpriced_energy_kwh": 0.0,
-            "unattributed_energy_kwh": 0.0, "valuations": {}}
+            "unattributed_energy_kwh": 0.0, "valuations": {},
+            **dict.fromkeys(SESSION_COVERAGE_FIELDS, 0.0)}
 
 
 def _add_cost_bucket(target, source):
     for key in target.keys() - {"valuations"}:
-        target[key] += source[key]
+        target[key] += source.get(key, 0.0) if key in SESSION_COVERAGE_FIELDS else source[key]
     for key, value in source["valuations"].items():
         bucket = target["valuations"].setdefault(key, [0.0, 0.0])
         bucket[0] += value[0]
@@ -1081,6 +1137,17 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
     multi-price increment remains unpriced; an ambiguous session is not
     attributed. Fully covered power intervals retain the existing estimate.
     """
+    if not meter_epochs:
+        return []
+    # Dense, fully observed power is already authoritative for the existing
+    # integral. Avoid indexing/inspecting every cumulative meter increment
+    # merely to reject it. Only exact intervals intersecting a gap need work.
+    gap_spans = [(max(start, a), min(end, b)) for a, b, power in
+                 spans[max(0, bisect_right(span_edges, start)-1):bisect_left(span_edges, end)]
+                 if power is None and a < end and b > start]
+    if not gap_spans:
+        return []
+    gap_ends = [b for _, b in gap_spans]
     blocks = []
     price_edges = [row[0] for row in price_spans]
     # A source reused in several binding epochs needs only one indexed scan;
@@ -1102,6 +1169,9 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
                     or any(left < b and right > a for left, right in other_claims)
                     or any(other != uid and left < b and right > a
                            for other, left, right in meter_claims.get(entity, ()))):
+                continue
+            gap_index = bisect_right(gap_ends, a)
+            if gap_index >= len(gap_spans) or gap_spans[gap_index][0] >= b:
                 continue
             known, observed = _interval_power_evidence(spans, span_edges, a, b)
             delta = final-initial
@@ -1264,6 +1334,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
             if a < b and a < last and b > first:
                 # Anonymous confirmed sessions compete with assigned ones.
                 sessions.setdefault(row["charger_id"], []).append((a, b, row.get("asset_id")))
+                if row.get("asset_id") is not None:
+                    groups["asset"].setdefault(row["asset_id"], _cost_bucket())
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
 
@@ -1292,6 +1364,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                 if asset is not None and asset == matches[0]["asset_id"]:
                     asset_bucket = matches[0]["asset_bucket"]
                     asset_bucket["observed_seconds"] += (b-a).total_seconds()
+        if asset is not None:
+            groups["asset"][asset]["session_observed_seconds"] += (b-a).total_seconds()
         if energy == 0:
             return  # verified zero has no tariff requirement
         targets = [bucket]
@@ -1333,6 +1407,16 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
             if not entity and uid not in cfg_chargers and i+1 == len(epochs):
                 continue
             bucket["expected_seconds"] += (end-start).total_seconds()
+            # Count each claimed asset interval once per physical charger,
+            # even if the source is missing or another receipt competes.
+            # Only exclusive, observed pieces below qualify as covered.
+            edges = sorted({start, end} | {edge for a, b, _ in attribution
+                                          for edge in (a, b) if start < edge < end})
+            for left, right in zip(edges, edges[1:]):
+                owners = {asset for a, b, asset in attribution
+                          if asset is not None and a < right and b > left}
+                for asset in owners:
+                    groups["asset"][asset]["session_expected_seconds"] += (right-left).total_seconds()
             if not entity:
                 continue
             if entity not in power_cache:
@@ -1378,10 +1462,10 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                     if block_index >= 0 and blocks[block_index][1] >= y:
                         continue  # this exact native meter increment was already counted
                     bucket["observed_seconds"] += (y-x).total_seconds()
-                    if power == 0 and session_partition is None:
+                    asset = _exclusive_session_asset(attribution, x, y)
+                    if power == 0 and session_partition is None and asset is None:
                         continue  # proven idle does not require a tariff
                     energy = power*(y-x).total_seconds()/3600
-                    asset = _exclusive_session_asset(attribution, x, y)
                     price_index = bisect_right(price_edges, x)-1
                     price = price_spans[price_index][2] if price_index >= 0 else None
                     record_energy(bucket, energy, price, asset, uid, x, y)
@@ -1393,6 +1477,7 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
         bucket["expected_seconds"] = site["expected_seconds"]
         bucket["observed_seconds"] = site["observed_seconds"]
         bucket["unattributed_energy_kwh"] = site["unattributed_energy_kwh"]
+        bucket["session_scope_seconds"] = site["expected_seconds"]
     # A fully observed zero-energy day is a real zero only if the currency
     # is known; it must not introduce a second basis into a charged period.
     known_prices = {(price.currency, price.basis) for _, _, price in price_spans if price}
@@ -1513,7 +1598,23 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
                             and bucket["unpriced_energy_kwh"] < 0.000001
                             and (kind != "asset" or bucket["unattributed_energy_kwh"] < 0.000001)
                             and bucket["expected_seconds"] > 0)
+                coverage_reasons = []
+                if present != len(keys):
+                    coverage_reasons.append("HISTORY_DAYS_MISSING")
+                if partial_days:
+                    coverage_reasons.append("ARCHIVE_SLICES_MISSING")
+                if bucket["expected_seconds"] <= 0:
+                    coverage_reasons.append("NO_MONITORED_INTERVAL")
+                elif bucket["expected_seconds"]-bucket["observed_seconds"] > 0.001:
+                    coverage_reasons.append("PHYSICAL_OBSERVATION_GAPS")
+                if bucket["unpriced_energy_kwh"] >= 0.000001:
+                    coverage_reasons.append("TARIFF_COVERAGE_GAPS")
+                if kind == "asset" and bucket["unattributed_energy_kwh"] >= 0.000001:
+                    coverage_reasons.append("ASSET_ATTRIBUTION_UNRESOLVED")
+                if len(values) > 1:
+                    coverage_reasons.append("MIXED_PRICE_BASIS_OR_CURRENCY")
                 row = {
+                    "coverage_reasons": coverage_reasons,
                     "start": days[keys[0]][0].isoformat(),
                     "end": days[keys[-1]][1].isoformat(),
                     "days_available": present, "days_expected": len(keys),
@@ -1534,6 +1635,20 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
                                 "mixed_price_basis_or_currency" if len(values) > 1 else
                                 "partial_coverage" if present else "history_pending"),
                 }
+                if kind == "asset":
+                    scoped = bucket["session_scope_seconds"]
+                    expected = bucket["session_expected_seconds"]
+                    observed = bucket["session_observed_seconds"]
+                    scope_complete = (present == len(keys) and not partial_days
+                                      and scoped > 0 and abs(scoped-bucket["expected_seconds"]) < 0.001)
+                    row["confirmed_session_coverage"] = {
+                        "expected_seconds": round(expected, 3),
+                        "observed_seconds": round(observed, 3),
+                        "scope_complete": scope_complete,
+                        "quality": ("unknown" if scoped <= 0 else
+                                    "partial_confirmed_sessions" if not scope_complete or expected-observed > 0.001 else
+                                    "no_confirmed_sessions" if expected <= 0 else "complete_confirmed_sessions"),
+                    }
                 result[kind][uid][period] = row
     return result
 

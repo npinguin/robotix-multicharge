@@ -8,11 +8,19 @@ from hashlib import sha256
 from math import isclose, isfinite
 from re import fullmatch
 
-from .history import _cost_bucket, _add_cost_bucket
+from .history import _cost_bucket, _add_cost_bucket, SESSION_COVERAGE_FIELDS
 
 _METRICS = {"expected": "expected_seconds", "observed": "observed_seconds",
             "energy": "observed_energy_kwh", "unpriced": "unpriced_energy_kwh",
             "unattributed": "unattributed_energy_kwh"}
+_SESSION_METRICS = dict(zip(("session_expected", "session_observed", "session_scope"),
+                            SESSION_COVERAGE_FIELDS))
+
+
+def _valid_session_coverage(bucket):
+    expected, observed, scope = (bucket[field] for field in SESSION_COVERAGE_FIELDS)
+    return (0 <= observed <= expected+0.001 and 0 <= expected <= scope+0.001
+            and 0 <= scope <= bucket["expected_seconds"]+0.001)
 
 
 def hour_slices(first, last):
@@ -105,7 +113,8 @@ def archive_records(entry_id, slices, projections):
                 count += 1
                 owner = _owner(kind, uid)
                 label = "MultiCharge "+kind+" "+uid+" "
-                for metric, field in _METRICS.items():
+                metrics = {**_METRICS, **_SESSION_METRICS} if kind == "asset" else _METRICS
+                for metric, field in metrics.items():
                     coverage = field.endswith("_seconds")
                     value = bucket[field]/(seconds if coverage else seconds/3600)
                     record(owner, metric, value, None if coverage else "kW", label+metric)
@@ -148,6 +157,14 @@ def decode_archive(entry_id, slices, raw, owners, *, allow_recompose=True, exact
                 break
             for metric, field in _METRICS.items():
                 bucket[field] = metrics[metric]*(seconds if field.endswith("_seconds") else seconds/3600)
+            # Older native cost_v1 slices have no session-scope metrics.
+            # Their amounts remain valid; missing scope is not reconstructed.
+            if set(_SESSION_METRICS) & metrics.keys():
+                if not set(_SESSION_METRICS) <= metrics.keys():
+                    valid = False
+                    break
+                for metric, field in _SESSION_METRICS.items():
+                    bucket[field] = metrics[metric]*seconds
             pairs = {}
             for metric, value in metrics.items():
                 match = fullmatch(r"cost_([a-z]{3})_(effective|spot|variable_reference)", metric)
@@ -161,6 +178,7 @@ def decode_archive(entry_id, slices, raw, owners, *, allow_recompose=True, exact
             if (not valid or metrics.get("pairs") != len(pairs)
                     or any(value < 0 for field, value in bucket.items() if field != "valuations")
                     or bucket["observed_seconds"] > bucket["expected_seconds"]+0.001
+                    or not _valid_session_coverage(bucket)
                     or abs(sum(pair[1] for pair in pairs.values())+bucket["unpriced_energy_kwh"]
                            -bucket["observed_energy_kwh"]) > 0.00001):
                 valid = False
@@ -255,11 +273,13 @@ def restore_pending_archive(snapshot):
                     raise ValueError("invalid archive owners")
                 checked[kind] = {}
                 for uid, bucket in owners.items():
-                    if not isinstance(uid, str) or not uid or set(bucket) != set(_cost_bucket()):
+                    expected_fields = set(_cost_bucket())
+                    if (not isinstance(uid, str) or not uid
+                            or set(bucket) not in (expected_fields, expected_fields-set(SESSION_COVERAGE_FIELDS))):
                         raise ValueError("invalid archive bucket")
                     restored = _cost_bucket()
                     for field in restored.keys()-{"valuations"}:
-                        value = bucket[field]
+                        value = bucket.get(field, 0.0)
                         if type(value) not in (int, float) or not isfinite(value) or value < 0:
                             raise ValueError("invalid archive amount")
                         restored[field] = value
@@ -272,6 +292,7 @@ def restore_pending_archive(snapshot):
                             raise ValueError("invalid archive valuation")
                         restored["valuations"][(currency, basis)] = [cost, energy]
                     if (restored["observed_seconds"] > restored["expected_seconds"]+0.001
+                            or not _valid_session_coverage(restored)
                             or abs(sum(v[1] for v in restored["valuations"].values())
                                    +restored["unpriced_energy_kwh"]
                                    -restored["observed_energy_kwh"]) > 0.00001):

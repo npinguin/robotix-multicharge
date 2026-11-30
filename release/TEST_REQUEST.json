@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.33",
+  "expected_tag": "v0.1.34",
   "precompile": false,
-  "qualification_scope": "Owner-requested cleanse TEST (PR #41): valid configuration Save independent of current hardware availability, automatic safe application of the saved native Config Entry, in-place cumulative energy meter rebind with retained original sessions and unrelated active charging continuity, removal of redundant verified-idle and decommission Save barriers, partial measured session evidence and native meter diagnostics. Full applicable source, real HA/browser and shipped-artifact rollback qualification.",
-  "limitations": "HACS TEST only, not STABLE. Physical site/source, iPhone/Safari and endurance acceptance remain separate. Actual operation and configuration readback must be verified on the installation. Preserve native pre-upgrade HA backup with v0.1.32; no mixed control Stores or code-only downgrade.",
+  "qualification_scope": "Owner-approved stabilization and optimization TEST (PR #42, Issue #1): independent confirmed asset-session and site coverage, qualified measurement and tariff gaps, elapsed versus observed draw evidence, native tariff day rollover/DST, adjacent grant and capacity handover continuity, bounded diagnostic context and historical computation optimizations. Preserve existing identities, source epochs, receipts, native control and archive evidence. Exact-source, real HA, Chromium and shipped-artifact upgrade/rollback qualification required.",
+  "limitations": "HACS TEST only, not STABLE. Actual site/source behavior, real EVSE command/readback, iPhone/Safari and endurance acceptance remain separate. No inferred missing readings or guaranteed field speedup. Preserve native pre-upgrade HA backup with v0.1.33; no mixed control Stores or code-only downgrade.",
   "rollback_evidence": {
-    "tag": "v0.1.32",
-    "source_sha": "537ab29a75725db7a2c3c72f09713dfaf73d8db9",
-    "artifact": "robotix_multicharge-0.1.32.zip",
-    "sha256": "fe8f9ffc6ea90a0703204ae56cc2e5d593cb97db10a4883ca990b299f99ad6dd",
+    "tag": "v0.1.33",
+    "source_sha": "3b02163082c23d07e71ff9b92e6c8377f2ba3523",
+    "artifact": "robotix_multicharge-0.1.33.zip",
+    "sha256": "c322e20e0c78a98fc6b6042bd196ea1be95203f75010e61d76a74aa804ce1b61",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }
