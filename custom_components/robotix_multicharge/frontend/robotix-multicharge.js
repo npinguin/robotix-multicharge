@@ -1504,7 +1504,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const scopedEdit=Boolean(this._editingField&&(
       ["Settings","Overview","Charging Plan"].includes(tab)&&this._editingField.startsWith("controller:")||
       ["Overview","Chargeable Assets","Charging Plan"].includes(tab)&&this._editingField.startsWith("asset:")||
-      tab==="Chargers"&&this._editingField.startsWith("charger:")));
+      ["Overview","Chargers"].includes(tab)&&this._editingField.startsWith("charger:")));
     return Boolean(this._unsavedInput||scopedEdit||this._yamlEditorOpen||
       (this._manualEditor&&["Overview","Chargeable Assets","Chargers"].includes(tab))||
       (this._batteryEditor&&["Overview","Chargeable Assets","Charging Plan"].includes(tab))||
@@ -2613,8 +2613,20 @@ class RobotixMultiChargeCard extends HTMLElement {
       const el=mcMetric(key,value,"",tone);
       if(key==="Actual power"){
         const display=el.children[1];
+        const coverage=mcEl("p","muted small");
+        coverage.setAttribute("data-observed-power","");
+        el.append(coverage);
         this.liveUpdate(()=>{
-          display.textContent=power(this._data.live?.actual_power_kw);
+          const live=this._data.live||{};
+          display.textContent=power(live.actual_power_kw);
+          const partial=!Number.isFinite(live.actual_power_kw)&&
+            Number.isFinite(live.observed_power_subtotal_kw)&&
+            Number.isInteger(live.observed_power_chargers)&&live.observed_power_chargers>0&&
+            Number.isInteger(live.configured_chargers)&&live.observed_power_chargers<=live.configured_chargers;
+          coverage.hidden=!partial;
+          coverage.textContent=partial?mcTr("Partial coverage")+" · "+
+            power(live.observed_power_subtotal_kw)+" · "+
+            live.observed_power_chargers+" / "+live.configured_chargers:"";
         });
       }
       if(source&&source.quality!=="ok"){
@@ -3684,39 +3696,55 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   }
   activeSessionDetails(container,charger,assetId=null){
-    const session=this._data.active_sessions?.[charger.id];
-    if(!session||(assetId!==null&&session.asset_id!==assetId))return;
-    const panel=mcEl("div");
-    mcPair(panel,"Start",mcTime(session.started_at,this._data.timezone));
-    // Reuse the matching background financial snapshot while the bounded
-    // history request is pending; never use another session's priced kWh.
-    const financial=this._data.session_costs?.charger?.[charger.id]?.active;
-    const portion=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id?
-      financial.observed_portion:null;
-    const matching=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id;
-    const evidence={...session};
-    if(portion&&(!session.observed_portion||
-      String(portion.as_of)>String(session.observed_portion.as_of)))evidence.observed_portion=portion;
-    if(matching&&financial.power_coverage&&(!session.power_coverage||
-      String(financial.power_coverage.as_of)>String(session.power_coverage.as_of))){
-      for(const key of ["power_coverage","observed_draw_minutes","draw_duration_quality","elapsed_minutes"])
-        if(financial[key]!==undefined)evidence[key]=financial[key];
-    }
-    this.sessionMetrics(panel,evidence,false,true);
-    if(!session.resident_override){
-      const goal=session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:
-        session.requested_kwh!=null?session.requested_kwh+" kWh":session.requested_duration_minutes!=null?
-        session.requested_duration_minutes+" "+mcTr("minutes"):session.soc_target!=null?session.soc_target+"%":mcTr("Not set");
-      mcPair(panel,"Active session goal",goal);
-    }
-    if(session.requested_budget_amount!=null){
-      mcPair(panel,"Indicative budget used",Number.isFinite(session.budget_cost)?session.budget_cost+" "+session.requested_budget_currency:mcTr("Unknown"));
-      mcPair(panel,"Budget measurement quality",mcReason(session.budget_quality||"unknown"));
-    }
-    const live=mcEl("section","session-summary active-session");
-    live.setAttribute("data-active-session",charger.id);
-    live.append(mcEl("strong","",mcTr("Active session")),panel);
-    container.append(live);
+    // Keep this read-only region live independently of an open owner editor.
+    // No controls are recreated and another asset's session is never shown.
+    const host=mcEl("div");
+    host.setAttribute("data-session-progress",charger.id);
+    container.append(host);
+    let previous=null;
+    this.liveUpdate(()=>{
+      const current=this._data.configuration?.chargers;
+      const assigned=assetId===null||!Array.isArray(current)||
+        current.some(row=>row.id===charger.id&&row.asset===assetId);
+      const session=this._data.active_sessions?.[charger.id];
+      const financial=this._data.session_costs?.charger?.[charger.id]?.active;
+      const eligible=assigned&&session&&(assetId===null||session.asset_id===assetId);
+      const signature=eligible?JSON.stringify([session,financial,this._data.timezone]):"";
+      if(signature===previous)return;
+      previous=signature;
+      host.hidden=!eligible;
+      if(!eligible){host.replaceChildren();return;}
+      const panel=mcEl("div");
+      mcPair(panel,"Start",mcTime(session.started_at,this._data.timezone));
+      // Reuse the matching background financial snapshot while the bounded
+      // history request is pending; never use another session's priced kWh.
+      const portion=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id?
+        financial.observed_portion:null;
+      const matching=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id;
+      const evidence={...session};
+      if(portion&&(!session.observed_portion||
+        String(portion.as_of)>String(session.observed_portion.as_of)))evidence.observed_portion=portion;
+      if(matching&&financial.power_coverage&&(!session.power_coverage||
+        String(financial.power_coverage.as_of)>String(session.power_coverage.as_of))){
+        for(const key of ["power_coverage","observed_draw_minutes","draw_duration_quality","elapsed_minutes"])
+          if(financial[key]!==undefined)evidence[key]=financial[key];
+      }
+      this.sessionMetrics(panel,evidence,false,true);
+      if(!session.resident_override){
+        const goal=session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:
+          session.requested_kwh!=null?session.requested_kwh+" kWh":session.requested_duration_minutes!=null?
+          session.requested_duration_minutes+" "+mcTr("minutes"):session.soc_target!=null?session.soc_target+"%":mcTr("Not set");
+        mcPair(panel,"Active session goal",goal);
+      }
+      if(session.requested_budget_amount!=null){
+        mcPair(panel,"Indicative budget used",Number.isFinite(session.budget_cost)?session.budget_cost+" "+session.requested_budget_currency:mcTr("Unknown"));
+        mcPair(panel,"Budget measurement quality",mcReason(session.budget_quality||"unknown"));
+      }
+      const live=mcEl("section","session-summary active-session");
+      live.setAttribute("data-active-session",charger.id);
+      live.append(mcEl("strong","",mcTr("Active session")),panel);
+      host.replaceChildren(live);
+    });
   }
   assetCard(a,chargers,overview){
     const d=this._data;
