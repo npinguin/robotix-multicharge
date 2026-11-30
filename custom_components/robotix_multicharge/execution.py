@@ -1820,6 +1820,14 @@ class NativeSwitchExecutor:
                     and power.quality != "ok" and not (
                         other["kind"] == "on_off" and not other.get("power_entity"))):
                 return "OTHER_CHARGER_STOP_UNCONFIRMED"
+            # An unreadable managed peer is never inferred idle. When its
+            # independent draw is qualified and no operation is unresolved,
+            # the full configured rating and a parallel slot conservatively
+            # reserve it, subject to all the same circuit/phase limits.
+            unknown_managed_state = (
+                state is None and charger_is_active(other)
+                and not unresolved and power.quality == "ok"
+            )
             # Use the declared rating as a reservation, not a fabricated measurement.
             if power.quality != "ok":
                 power = Evidence(other["rated_power_kw"] if state is None or state.state == "on" else 0.0,
@@ -1835,7 +1843,7 @@ class NativeSwitchExecutor:
             )
             if other.get("control_owner") != "multicharge" and power.quality == "ok" and power.value <= stop_power_limit(other) and (state is None or state.state == "off"):
                 continue
-            if state is None and not unknown_external_state:
+            if state is None and not (unknown_external_state or unknown_managed_state):
                 return "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN"
             # Another independently controlled charger may start at any time
             # without exposing its switch. Reserve its full rated capacity
@@ -1847,7 +1855,7 @@ class NativeSwitchExecutor:
             )
             is_active = (
                 (state is not None and state.state == "on")
-                or externally_powered or unknown_external_state
+                or externally_powered or unknown_external_state or unknown_managed_state
             )
             if is_active:
                 occupied += 1

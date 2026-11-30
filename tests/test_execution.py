@@ -4396,6 +4396,47 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["status"], "confirmed")
         self.assertEqual(services.calls[0][1], "turn_on")
 
+    async def test_unreadable_managed_peer_reserves_full_capacity_or_fails_closed(self):
+        rt, sources, services = rig()
+        rt.configuration["controller"]["max_parallel"] = 2
+        rt.configuration["chargers"].append({
+            "id": "other", "name": "Other", "kind": "on_off",
+            "rated_power_kw": 1.5, "power_entity": "sensor.other_power",
+            "control_entity": "switch.other", "control_owner": "multicharge",
+        })
+        sources["switch.other"] = state("unavailable")
+        sources["sensor.other_power"] = state(0, "W")
+        ex = rt.executor
+        charger = rt.configuration["chargers"][0]
+
+        def budget():
+            return ex._physical_budget(charger, datetime.now(timezone.utc), 2, None)
+
+        # The unreadable peer uses a full 1.5 kW and one parallel slot,
+        # even though its currently observed independent draw is zero.
+        self.assertIsNone(budget())
+        rt.configuration["controller"]["max_power_kw"] = 3
+        self.assertEqual(budget(), "SITE_CAPACITY_EXCEEDED")
+        rt.configuration["controller"]["max_power_kw"] = 4
+        rt.configuration["controller"]["max_parallel"] = 1
+        self.assertEqual(budget(), "MAX_PARALLEL_REACHED")
+        rt.configuration["controller"]["max_parallel"] = 2
+        sources["sensor.other_power"].state = "2500"
+        self.assertEqual(budget(), "SITE_CAPACITY_EXCEEDED")
+        sources["sensor.other_power"].state = "0"
+        sources["sensor.other_power"].last_updated -= timedelta(hours=1)
+        self.assertEqual(budget(), "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN")
+        sources["sensor.other_power"].last_updated = datetime.now(timezone.utc)
+        ex._stop_pending.add("other")
+        self.assertEqual(budget(), "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN")
+        ex._stop_pending.clear()
+        rt.configuration["controller"]["phase_limits_a"] = {"L1": 16}
+        self.assertEqual(budget(), "OTHER_CHARGER_CURRENT_UNAVAILABLE")
+        rt.configuration["controller"].pop("phase_limits_a")
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+        self.assertEqual(sources["switch.other"].state, "unavailable")
+
     async def test_unconfirmed_peer_stop_cannot_release_capacity_from_stale_power(self):
         rt, sources, services = rig()
         rt.configuration["chargers"].append({
