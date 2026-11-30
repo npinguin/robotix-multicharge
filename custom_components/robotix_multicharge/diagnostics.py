@@ -49,7 +49,8 @@ def _finance_evidence(runtime):
     """Bounded projection of the exact existing owner totals; no Recorder read."""
     fields = ("start", "end", "quality", "coverage_reasons", "monitoring_lifecycle",
               "confirmed_session_coverage", "days_available",
-              "days_expected", "days_partial", "expected_seconds", "observed_seconds",
+              "days_expected", "days_partial", "days_with_observations",
+              "days_with_full_observations", "expected_seconds", "observed_seconds",
               "observed_energy_kwh", "covered_energy_kwh", "unpriced_energy_kwh",
               "unattributed_energy_kwh", "cost", "covered_cost", "basis", "currency")
     return {kind: {_alias(uid): {period: {field: row[field] for field in fields if field in row}
@@ -68,6 +69,50 @@ def _meter_metadata(hass, entity):
                "state_class": ("total", "total_increasing", "measurement")}
     return {key: attrs[key] if attrs.get(key) in values else None
             for key, values in allowed.items()}
+
+
+def _native_source_reports(hass, configuration):
+    """Report actual HA timestamps, never renew evidence or expose raw names."""
+    selected = {
+        value for owner in (configuration["controller"], *configuration["chargers"],
+                            *configuration["assets"])
+        for field, value in owner.items()
+        if field.endswith("_entity") and isinstance(value, str) and value
+    }
+
+    def stamp(state, field):
+        value = getattr(state, field, None)
+        return (value.astimezone(timezone.utc).isoformat()
+                if isinstance(value, datetime) and value.utcoffset() is not None
+                else None)
+
+    reports = {}
+
+    def record(entity):
+        state = hass.states.get(entity)
+        raw = getattr(state, "state", None)
+        attrs = getattr(state, "attributes", {}) or {}
+        origin = attrs.get("source_entity_id")
+        # A template-declared origin is only a diagnostic hint, not proof.
+        if (not isinstance(origin, str) or origin == entity
+                or not origin.startswith(("sensor.", "binary_sensor.", "input_boolean.",
+                                          "switch.", "number."))):
+            origin = None
+        reports[_alias(entity)] = {
+            "state_status": ("missing" if state is None else "unavailable"
+                             if raw == "unavailable" else "unknown"
+                             if raw in (None, "", "unknown") else "reported"),
+            "last_changed": stamp(state, "last_changed"),
+            "last_updated": stamp(state, "last_updated"),
+            "last_reported": stamp(state, "last_reported"),
+            "declared_origin": _alias(origin),
+        }
+        return origin
+
+    origins = {origin for entity in sorted(selected) if (origin := record(entity))}
+    for entity in sorted(origins - selected):
+        record(entity)
+    return reports
 
 
 def build_diagnostics(runtime, entry, captured_at=None):
@@ -182,6 +227,7 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "deadline_repeat": item.get("ready_by_repeat", "none"),
         } for item in cfg["assets"]],
         "observations": {
+            "native_source_reports": _native_source_reports(runtime.hass, cfg),
             "sources": {
                 key: _alias(value) if key == "tariff_source" else value
                 for key, value in obs.get("sources", {}).items()

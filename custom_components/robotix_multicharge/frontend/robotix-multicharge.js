@@ -100,6 +100,7 @@ function mcReason(value){
   }
   return mcTr("Unavailable");
 }
+for(const [locale,label] of Object.entries({nl:"Dagen met metingen",fr:"Jours avec mesures",da:"Dage med målinger",nb:"Dager med målinger",sv:"Dagar med mätningar",de:"Tage mit Messwerten",es:"Días con mediciones"}))MC_TEXT[locale]["Days with measurements"]=label;
 for(const [locale,label] of Object.entries({nl:"Integratie herstart",fr:"Redémarrage de l’intégration",da:"Integrationen genstarter",nb:"Integrasjonen starter på nytt",sv:"Integrationen startas om",de:"Integration wird neu gestartet",es:"Reinicio de la integración"}))MC_TEXT[locale]["Integration restarting"]=label;
 for(const [locale,label] of Object.entries({nl:"Wacht op voertuig",fr:"En attente du véhicule",da:"Venter på køretøj",nb:"Venter på kjøretøy",sv:"Väntar på fordon",de:"Wartet auf Fahrzeug",es:"Esperando al vehículo"}))MC_TEXT[locale]["Waiting for vehicle"]=label;
 const MC_TABS = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Finance & Consumption", "Settings"];
@@ -4108,6 +4109,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     const detailed=!onSelect||selected||this._detailLevel==="Expert";
     if(detailed&&Number.isFinite(row?.covered_energy_kwh))pieces.push(mcTr("Priced energy")+" "+row.covered_energy_kwh.toFixed(2)+" kWh");
     if(detailed&&row?.days_expected>0)pieces.push(row.days_available+"/"+row.days_expected+" "+mcTr("Days checked"));
+    if(this._detailLevel==="Expert"&&row?.days_expected>0&&Number.isInteger(row.days_with_observations))
+      pieces.push(row.days_with_observations+"/"+row.days_expected+" "+mcTr("Days with measurements"));
     // Partial monetary coverage is already in financeAmount.
     if(row?.days_partial>0||row?.days_available<row?.days_expected||(row?.cost!=null&&row?.expected_seconds>row?.observed_seconds+0.001)||(row?.cost==null&&row?.covered_cost==null))pieces.push(mcTr("Partial coverage"));
     if(Number.isFinite(row?.unpriced_energy_kwh)&&row.unpriced_energy_kwh>0)pieces.push(mcTr("Unpriced energy")+" "+row.unpriced_energy_kwh.toFixed(2)+" kWh");

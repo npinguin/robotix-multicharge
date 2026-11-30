@@ -427,7 +427,11 @@ class RuntimeTests(unittest.TestCase):
             "sensor.private_tariff": state("0.2", "EUR/kWh"),
             "sensor.power": state("unavailable", "W"),
             "binary_sensor.cable": state("on"),
+            "sensor.private_origin": state("Connected"),
         }
+        states["binary_sensor.cable"].attributes["source_entity_id"] = "sensor.private_origin"
+        states["binary_sensor.cable"].last_reported = NOW
+        states["sensor.private_origin"].last_reported = NOW - timedelta(seconds=5)
         rt = MultiChargeRuntime(
             SimpleNamespace(states=SimpleNamespace(get=states.get)), cfg
         )
@@ -440,6 +444,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result["integration"]["saved_configuration_revision"],
                          result["integration"]["configuration_revision"])
         self.assertIn("energy_meter_metadata", next(iter(result["observations"]["chargers"].values())))
+        reports = result["observations"]["native_source_reports"]
+        bindings = result["chargers"][0]["bindings"]
+        cable_report = reports[bindings["connected_entity"]]
+        self.assertEqual(cable_report["last_reported"], NOW.isoformat())
+        self.assertEqual(reports[cable_report["declared_origin"]]["last_reported"],
+                         (NOW - timedelta(seconds=5)).isoformat())
+        self.assertEqual(reports[bindings["power_entity"]]["state_status"], "unavailable")
+        self.assertIsNone(reports[bindings["power_entity"]]["last_reported"])
         self.assertEqual(result["finance_coverage"]["periods"], {})
         charger = next(iter(result["observations"]["chargers"].values()))
         self.assertEqual(charger["connected"]["age_seconds"], 0.0)
@@ -454,7 +466,7 @@ class RuntimeTests(unittest.TestCase):
                          result["controller"]["bindings"]["current_price_entity"])
         for sensitive in ("Private test home", "Personal vehicle",
                           "sensor.soc", "sensor.power", "binary_sensor.cable",
-                          "sensor.private_tariff",
+                          "sensor.private_tariff", "sensor.private_origin",
                           '"asset_id": "car"', '"charger_id": "drive"'):
             self.assertNotIn(sensitive, rendered)
         self.assertIsNone(rt.live_state()["actual_power_kw"])
