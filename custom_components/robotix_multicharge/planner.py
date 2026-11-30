@@ -946,22 +946,33 @@ def compile_plan(
 
     def comparable_cost(candidate):
         total, bases, solar_energy = 0.0, set(), 0.0
-        occupied = dict(reserved_kw)
+        by_quarter = {}
         for row in candidate.plan.slots:
             quote = indexed((tariffs or {}).get(row.charger_uid, ())).get(row.start)
-            if row.strategy == "solar" and mode != "Automatic":
-                # Explicit Solar mode requires a qualified export valuation;
-                # never price that energy as imported electricity.
+            if quote is None or (row.strategy == "solar" and mode != "Automatic"):
                 return None
-            value = marginal_rate(row.start, row.expected_power_kw,
-                                  occupied.get(row.start, 0.0), quote)
-            if value is None:
-                return None
-            rate, solar_kw = value
-            occupied[row.start] = occupied.get(row.start, 0.0) + row.power_kw
             bases.add((quote.currency, quote.basis))
-            total += row.expected_power_kw / 4 * rate
-            solar_energy += solar_kw / 4
+            by_quarter.setdefault(row.start, []).append((row.expected_power_kw, quote))
+        for stamp, rows in by_quarter.items():
+            power = sum(value for value, _ in rows)
+            source = solar_index.get(stamp) if mode == "Automatic" else None
+            available = max(0.0, source.max_charging_kw-reserved_kw.get(stamp, 0.0)) if source else 0.0
+            if available > 1e-9:
+                # Shared solar belongs to the site quarter, not whichever
+                # charger ID happens to sort first. Distinct import rates
+                # would need qualified source attribution, not an arbitrary split.
+                rates = {(quote.currency, quote.basis, quote.effective_price_per_kwh)
+                         for _, quote in rows}
+                if len(rates) != 1:
+                    return None
+                value = marginal_rate(stamp, power, reserved_kw.get(stamp, 0.0), rows[0][1])
+                if value is None:
+                    return None
+                rate, solar_kw = value
+                total += power/4 * rate
+                solar_energy += solar_kw/4
+            else:
+                total += sum(value/4 * quote.effective_price_per_kwh for value, quote in rows)
         return (total, next(iter(bases)), solar_energy) if len(bases) == 1 else None
 
     baseline = assessment
@@ -1026,6 +1037,13 @@ def compile_plan(
     if not _constrained_first and (economic_compare or
             any(value == "INCOMPLETE" for value in coverage.values())):
         orders = [sorted(ranked, key=constrained_order)]
+        if len(ranked) > 1 and (economic_compare or any(
+                value == "INCOMPLETE" for value in coverage.values())):
+            # Scarce time windows can deserve earlier allocation even when
+            # another equal-priority asset has an earlier absolute deadline.
+            orders.append(sorted(ranked, key=lambda demand: (
+                -demand.priority, flexibility(demand),
+                *priority_deadline(demand)[1:], demand.charger_uid, demand.asset_uid)))
         if economic_compare:
             def economic_order(demand):
                 charger = chargers[demand.charger_uid]
@@ -1119,6 +1137,9 @@ def compile_plan(
     return replace(assessment, economics={
         "quality": "qualified_estimate" if final_cost is not None else "unavailable",
         "scope": "modeled_energy_only",
+        "baseline_kind": "initial_proposal_same_inputs",
+        "solar_forecast_quarters": len(solar_index),
+        "export_tariff_quarters": len(export_index),
         "expected_energy_kwh": round(sum(row.expected_power_kw/4 for row in assessment.plan.slots), 6),
         "estimated_cost": round(final_cost[0], 6) if final_cost is not None else None,
         "currency": final_cost[1][0] if final_cost is not None else None,
@@ -1130,4 +1151,11 @@ def compile_plan(
         "candidate_count": trials,
         "planned_runs": run_count(assessment),
         "baseline_runs": run_count(baseline),
+        "minimum_deadline_margin_minutes": min((
+            round((_utc(requests[uid].ready_by)-end).total_seconds()/60, 3)
+            for uid, end in {
+                row.charger_uid: row.end for row in assessment.plan.slots
+            }.items()
+            if requests[uid].ready_by is not None
+            and assessment.coverage.get(uid) == "COMPLETE"), default=None),
     })

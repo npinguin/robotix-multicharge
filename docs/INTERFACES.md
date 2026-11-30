@@ -28,6 +28,10 @@ Existing period-cost fields retain site-wide conservative semantics. `coverage_r
 
 Native diagnostics retain prior metrics and add history stage `_queue` and `_worker` elapsed timings (not CPU time), startup validation/runtime/binding/refresh timings, control Store lock/write/total timings, physical readback wait and separate legacy/scoped request receipt counts and command outcome sample count. Bounded runtime-only samples, no new write API. Historic and plan results retain prior semantics. Recorder database latency is not inferred from synthetic history benchmarks.
 
+## Charging Cost Optimization evidence (v0.1.36 development)
+
+Additive `economics` on the existing plan projection and diagnostics: expected modeled grid-side charging energy, estimated cost/currency/basis, modeled solar kWh when valued, count of solar/export quarters, candidate count, runs, minimum deadline margin and comparable initial-proposal cost/saving. `baseline_kind=initial_proposal_same_inputs` is not an immutable predecessor or actual bill. Missing/mixed/unqualified valuation is null; a selected solar export source must publish qualified intervals (current-only export price is not a forecast). Existing export binding and external binding envelope are reused. No claim of universal optimality, measured savings or new write API.
+
 ## Charging Plan read view
 
 The planned 15-minute Today/Tomorrow chart needs one bounded, read-only query on the Controller's plan. It must identify the controller and optional charger/asset filter, timezone-aware interval and plan revision. Its response will distinguish proposed/accepted power, actual measured power/energy, data quality, source coverage, relevant deadline and optional price or solar context.

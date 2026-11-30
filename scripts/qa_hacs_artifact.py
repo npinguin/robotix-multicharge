@@ -214,6 +214,86 @@ print(json.dumps(report, sort_keys=True))
 """
 
 
+# Independent finite oracle over representative fixed-current assignments.
+# Uses the same exact predecessor/candidate archives as existing qualification.
+ECONOMY_BENCHMARK = r"""
+import inspect
+import itertools
+import json
+from datetime import datetime, timedelta, timezone
+from time import perf_counter
+from custom_components.robotix_multicharge.contracts import ChargeDemand, PriceSlot, PowerLimitSlot
+from custom_components.robotix_multicharge.domain import ChargeController, Charger
+from custom_components.robotix_multicharge.planner import compile_plan
+
+now = datetime(2026, 11, 26, 8, tzinfo=timezone.utc)
+q = timedelta(minutes=15)
+result = {}
+# Inputs: fixed kW, number of needed quarters, deadline in quarters, rates.
+# Exhaustive reference does not call the production planner.
+cases = {
+    "cross_deadline": ([2, 3], [1, 1], [2, 3], [.10, .30, .40]),
+    "negative": ([2, 3], [1, 1], [2, 3], [-.10, .30, .40]),
+    "three_assets": ([2, 3, 4], [1, 1, 1], [3, 3, 4], [.04, .12, .20, .50]),
+    "two_quarters": ([2, 3], [2, 1], [3, 4], [.05, .20, .40, .50]),
+}
+for name, (power, needs, deadlines, rates) in cases.items():
+    n = len(power)
+    ctl = ChargeController(uid="site", name="Site", max_parallel=1,
+                           max_group_power_kw=max(power))
+    chargers = {f"c{i}": Charger(uid=f"c{i}", name=f"C{i}", controller_uid="site",
+                                control_kind="on_off", rated_power_kw=p)
+                for i, p in enumerate(power)}
+    demands = [ChargeDemand(f"a{i}", f"c{i}", power[i]*needs[i]/4,
+                            now+deadlines[i]*q) for i in range(n)]
+    prices = tuple(PriceSlot(now+i*q, now+(i+1)*q, rate, "EUR")
+                   for i, rate in enumerate(rates))
+    best = min(sum(power[j]/4*rates[i] for i, j in enumerate(choice) if j >= 0)
+               for choice in itertools.product(range(-1, n), repeat=len(rates))
+               if all(choice.count(j) == needs[j] for j in range(n))
+               and all(j < 0 or i < deadlines[j] for i, j in enumerate(choice)))
+    for mode in ("Economy", "Automatic"):
+        first = perf_counter()
+        plan = compile_plan(ctl, chargers, demands, now, mode=mode,
+                            tariffs={uid: prices for uid in chargers})
+        elapsed = (perf_counter()-first)*1000
+        cost = sum(row.expected_power_kw/4*rates[(row.start-now)//q] for row in plan.plan.slots)
+        assert len({row.start for row in plan.plan.slots}) == len(plan.plan.slots)
+        assert all(row.end <= demands[int(row.charger_uid[1:])].ready_by
+                   and row.power_kw <= max(power) for row in plan.plan.slots)
+        result[name+"_"+mode] = {"cost": round(cost, 8), "oracle": round(best, 8),
+            "complete": all(v == "COMPLETE" for v in plan.coverage.values()),
+            "energy": dict(plan.proposed_kwh), "elapsed_ms": round(elapsed, 3)}
+# Variable-current reference: known draw 2.76 kW at 12 A; exactly .69 kWh.
+ctl = ChargeController(uid="site", name="Site", max_parallel=1, max_group_power_kw=3.6)
+charger = Charger(uid="c0", name="C", controller_uid="site", control_kind="variable_current",
+                  rated_power_kw=3.6, phase_count=1, voltage_v=230,
+                  min_current_a=6, max_current_a=16, current_step_a=1)
+prices = (PriceSlot(now, now+q, .10, "EUR"), PriceSlot(now+q, now+2*q, .40, "EUR"))
+demand = ChargeDemand("a0", "c0", .69, now+2*q, observed_session_draw_kw=2.76,
+                      observed_draw_setpoint_kw=2.76)
+plan = compile_plan(ctl, {"c0": charger}, [demand], now, mode="Economy", tariffs={"c0":prices})
+result["verified_current"] = {"cost": round(sum(row.expected_power_kw/4*prices[(row.start-now)//q].effective_price_per_kwh
+                                                  for row in plan.plan.slots),8),
+                              "oracle": .069, "complete": plan.coverage["c0"] == "COMPLETE",
+                              "energy": dict(plan.proposed_kwh)}
+# Qualified solar opportunity uses the same actual tariff values in the
+# independent evaluator even when the predecessor cannot consume export data.
+charger = Charger(uid="c0", name="C", controller_uid="site", control_kind="on_off", rated_power_kw=3)
+prices = (PriceSlot(now, now+q, .20, "EUR"), PriceSlot(now+q, now+2*q, .04, "EUR"))
+export = (PriceSlot(now, now+2*q, .08, "EUR"),)
+kwargs = {"export_tariffs": export} if "export_tariffs" in inspect.signature(compile_plan).parameters else {}
+plan = compile_plan(ctl, {"c0":charger}, [ChargeDemand("a0", "c0", .75, now+2*q)],
+                    now, mode="Automatic", tariffs={"c0":prices},
+                    solar=(PowerLimitSlot(now, now+q, 3),), **kwargs)
+result["solar_opportunity"] = {"cost": round(sum(row.expected_power_kw/4*(.08 if row.start == now else .04)
+                                                 for row in plan.plan.slots),8),
+                               "oracle": .03, "complete": plan.coverage["c0"] == "COMPLETE",
+                               "energy": dict(plan.proposed_kwh)}
+print(json.dumps(result, sort_keys=True))
+"""
+
+
 # Same synthetic dense native Recorder samples against both immutable
 # artifacts. This measures projection work, not live database or EVSE latency.
 HISTORY_BENCHMARK = r"""
@@ -319,6 +399,20 @@ def verify_rollback_checkpoint(candidate, manifest, work):
         assert measured[count]["signature"] == baseline[count]["signature"], count
         print("MC_EXACT_ARTIFACT_PLAN", count, "predecessor", tag, baseline[count],
               "candidate", manifest["version"], measured[count])
+    prior_economics = json.loads(subprocess.check_output(
+        [sys.executable, "-c", ECONOMY_BENCHMARK], cwd=prior, text=True))
+    current_economics = json.loads(subprocess.check_output(
+        [sys.executable, "-c", ECONOMY_BENCHMARK], cwd=candidate, text=True))
+    for name, before in prior_economics.items():
+        after = current_economics[name]
+        assert after["complete"] and after["energy"] == before["energy"], name
+        assert after["cost"] <= before["cost"]+1e-8, name
+        assert after["cost"] >= after["oracle"]-1e-8, name
+        # Report the absolute optimality gap. Do not hide a gap via a
+        # denominator that changes sign for negative charging costs.
+        print("MC_EXACT_ARTIFACT_ECONOMY", name, "predecessor", tag, before,
+              "candidate", manifest["version"], after,
+              "gap_eur", round(after["cost"]-after["oracle"], 8))
     prior_history = json.loads(subprocess.check_output(
         [sys.executable, "-c", HISTORY_BENCHMARK], cwd=prior, text=True))
     current_history = json.loads(subprocess.check_output(

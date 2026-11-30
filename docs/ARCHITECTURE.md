@@ -18,6 +18,10 @@ The existing historical valuation path retains separate site-wide and confirmed 
 
 The existing Recorder request-local sample owner lazily indexes a full requested range once and clips exact subranges for all consumers. The confirmed physical ownership union accelerates subtraction of owned portions from externally observed runs; exclusive vehicle attribution still uses original receipts, not the union. No cache of fresh evidence across requests. Planner conversion and validity bounds are reused within a proposal; all reservations and goals remain unchanged. Runtime metrics distinguish queue wait, worker elapsed, startup, Store persistence and native readback. Existing native platform dispatch and safety/timeout behavior remain unchanged.
 
+## Charging Cost Optimization v0.1.36 (development)
+
+The existing planner evaluates bounded alternative whole-site allocations using the same physical feasibility rules and qualified tariffs. Economic trials may vary processing order within equal priority; deadlines remain hard. Higher expected adjustable-current draw is limited to qualified observed draw/setpoint evidence. Automatic uses qualified export opportunity and shared solar at the site-quarter level, falling back to existing solar-first behavior if valuation is missing. No external battery/peak dispatch, second solver, writer or Store. Comparable modeled cost and baseline semantics are explicit; source/physical acceptance and exact-oracle gaps remain separate.
+
 ## Purpose and ownership
 
 Robotix MultiCharge is an independent Home Assistant integration for coordinating electrical charging. It starts with cars but can support other rechargeable mobility assets when their real charging capabilities are known.

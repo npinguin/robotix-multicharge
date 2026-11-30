@@ -1239,7 +1239,7 @@ class MultiChargeRuntime:
                     controller, chargers, indicative_demands, at,
                     mode=setting["mode"],
                     tariffs={uid: tariff for uid in chargers}, solar=solar,
-                export_tariffs=export_tariffs,
+                    export_tariffs=export_tariffs,
                     binding=external_binding,
                     reserved_slots=(*manual_reservations, *self.assessment.plan.slots),
                     charging_windows=active_windows, site_time_zone=site_zone,
@@ -1595,6 +1595,7 @@ class MultiChargeRuntime:
             "shortfall_kwh_by_charger": dict(assessment.shortfall_kwh),
             "coverage_by_charger": dict(assessment.coverage),
             "strategy_by_charger": dict(assessment.strategy),
+            "economics": assessment.economics,
             "read_only": True,
             "physical_actuation_authorized": any(
                 x["start_allowed"] or x["stop_allowed"]
@@ -1767,6 +1768,7 @@ class MultiChargeRuntime:
             "status": assessment.plan.status if assessment else "unavailable",
             "coverage": dict(assessment.coverage) if assessment else {},
             "strategy_by_charger": dict(assessment.strategy) if assessment else {},
+            "economics": assessment.economics if assessment else None,
             "reasons": {**self.excluded, **assessment.reasons} if assessment else dict(self.excluded),
             "slots": slots,
             "forecast_slots": forecast_slots,

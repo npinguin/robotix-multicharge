@@ -107,6 +107,9 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "active": runtime.active,
             "configuration_revision": live["configuration_revision"],
             "saved_configuration_revision": saved_revision,
+            "config_entry_created_at": (entry.created_at.isoformat()
+                                        if isinstance(getattr(entry, "created_at", None), datetime)
+                                        else None),
             "configuration_pending": pending,
         },
         "controller": {
