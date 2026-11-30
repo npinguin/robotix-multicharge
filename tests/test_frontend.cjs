@@ -81,6 +81,13 @@ assert.ok(!uiSource.includes("config/config_entries/options/flow"),
   "YAML must not open Home Assistant Options Flow");
 assert.ok(uiSource.includes("this.dashboardChargerCreate(container)"),
   "New Chargers are created inside MultiCharge with native source selectors");
+assert.ok(!uiSource.includes("packObjectGrid")&&!uiSource.includes("_gridObserver"),
+  "CSS grid owns row layout, not a ResizeObserver masonry placement");
+assert.ok(uiSource.includes(".object-grid>.topic-card{align-self:stretch"),
+  "Peer cards stretch in the same row");
+assert.ok(!uiSource.includes('this.disclosure(container,"plan:series-key"')&&
+  !uiSource.includes('this.disclosure(container,"plan:forecast-summary"'),
+  "Redundant plan disclosures are consolidated");
 const Card=customElements.get("robotix-multicharge-card");
 assert.ok(Card,"native custom card registered");
 const costDisplay=new Card();
