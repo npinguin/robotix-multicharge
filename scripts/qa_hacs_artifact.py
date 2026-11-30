@@ -222,7 +222,7 @@ import itertools
 import json
 from datetime import datetime, timedelta, timezone
 from time import perf_counter
-from custom_components.robotix_multicharge.contracts import ChargeDemand, PriceSlot, PowerLimitSlot
+from custom_components.robotix_multicharge.contracts import ChargeDemand, PriceSlot, PowerLimitSlot, PlannedChargeSlot
 from custom_components.robotix_multicharge.domain import ChargeController, Charger
 from custom_components.robotix_multicharge.planner import compile_plan
 
@@ -277,6 +277,53 @@ result["verified_current"] = {"cost": round(sum(row.expected_power_kw/4*prices[(
                                                   for row in plan.plan.slots),8),
                               "oracle": .069, "complete": plan.coverage["c0"] == "COMPLETE",
                               "energy": dict(plan.proposed_kwh)}
+# Independent discrete joint-current oracle. Amp-quarter integers avoid
+# rounding and constrain each phase/circuit before evaluating money.
+for name, rates, locked in (
+        ("shared_current_phase", (.10, .20, .40), False),
+        ("shared_current_negative", (-.10, .20, .40), False),
+        ("shared_current_reserved_circuit", (.10, .20, .40), True)):
+    cap_a = 18
+    ctl = ChargeController(uid="site", name="Site", max_parallel=3,
+                           max_group_power_kw=cap_a*.23, phase_limits_a={"L1":cap_a})
+    chargers = {uid: Charger(uid=uid, name=uid, controller_uid="site",
+                    control_kind="variable_current", rated_power_kw=2.76,
+                    phase_count=1, phase_ids=("L1",), voltage_v=230,
+                    min_current_a=6, max_current_a=12, current_step_a=1,
+                    circuit_id="shared", circuit_limit_a=cap_a)
+                for uid in ("a", "b")}
+    reserves = ()
+    if locked:
+        chargers["reserved"] = Charger(uid="reserved", name="Reserved", controller_uid="site",
+            control_kind="on_off", rated_power_kw=1.38, fixed_current_a=6,
+            phase_count=1, phase_ids=("L1",), voltage_v=230,
+            circuit_id="shared", circuit_limit_a=cap_a)
+        reserves = (PlannedChargeSlot("reserved", None, now, now+q, 1.38),)
+    prices = tuple(PriceSlot(now+i*q, now+(i+1)*q, rate, "EUR")
+                   for i, rate in enumerate(rates))
+    requests = [ChargeDemand(uid, uid, .69, now+3*q,
+                             observed_session_draw_kw=2.76, observed_draw_setpoint_kw=2.76)
+                for uid in ("a", "b")]
+    possible = [tuple((a,b) for a in (0,*range(6,13)) for b in (0,*range(6,13))
+                      if a+b <= cap_a-(6 if locked and i==0 else 0))
+                for i in range(3)]
+    best = min(sum((a+b)*.23/4*rates[i] for i,(a,b) in enumerate(schedule))
+               for schedule in itertools.product(*possible)
+               if sum(a for a,b in schedule)==12 and sum(b for a,b in schedule)==12)
+    for mode in ("Automatic", "Economy"):
+        first = perf_counter()
+        plan = compile_plan(ctl, chargers, requests, now, mode=mode,
+                            tariffs={uid:prices for uid in chargers}, reserved_slots=reserves)
+        elapsed = (perf_counter()-first)*1000
+        for i in range(3):
+            rows = [row for row in plan.plan.slots if row.start==now+i*q]
+            assert sum(row.current_a for row in rows) <= cap_a-(6 if locked and i==0 else 0)
+            assert all(row.current_a in range(6,13) and row.charger_uid in ("a","b") for row in rows)
+            assert len({row.charger_uid for row in rows})==len(rows)
+        cost = sum(row.expected_power_kw/4*rates[(row.start-now)//q] for row in plan.plan.slots)
+        result[name+"_"+mode] = {"cost": round(cost,8), "oracle": round(best,8),
+            "complete": all(v=="COMPLETE" for v in plan.coverage.values()),
+            "energy":dict(plan.proposed_kwh), "elapsed_ms":round(elapsed,3)}
 # Qualified solar opportunity uses the same actual tariff values in the
 # independent evaluator even when the predecessor cannot consume export data.
 charger = Charger(uid="c0", name="C", controller_uid="site", control_kind="on_off", rated_power_kw=3)
@@ -291,6 +338,54 @@ result["solar_opportunity"] = {"cost": round(sum(row.expected_power_kw/4*(.08 if
                                "oracle": .03, "complete": plan.coverage["c0"] == "COMPLETE",
                                "energy": dict(plan.proposed_kwh)}
 print(json.dumps(result, sort_keys=True))
+"""
+
+
+# Representative shared-capacity workload, not an exhaustive optimum.
+# All plans must meet each target with the same electrical constraints.
+ECONOMY_SCALE_BENCHMARK = r"""
+import json
+from datetime import datetime, timedelta, timezone
+from time import perf_counter
+from custom_components.robotix_multicharge.contracts import ChargeDemand, PriceSlot
+from custom_components.robotix_multicharge.domain import ChargeController, Charger
+from custom_components.robotix_multicharge.planner import compile_plan
+now = datetime(2026,11,26,8,tzinfo=timezone.utc)
+q = timedelta(minutes=15)
+prices = tuple(PriceSlot(now+i*q, now+(i+1)*q,
+    .08+(i%29)/100 if i%37 else -.02,"EUR") for i in range(192))
+report = {}
+for n in (4,10):
+    ctl = ChargeController(uid="site",name="Site",max_parallel=2,
+                           max_group_power_kw=3.68,phase_limits_a={"L1":16})
+    chargers = {f"c{i}":Charger(uid=f"c{i}",name=f"C{i}",controller_uid="site",
+        control_kind="variable_current",rated_power_kw=2.76,phase_count=1,
+        phase_ids=("L1",),voltage_v=230,min_current_a=6,max_current_a=12,
+        current_step_a=1,circuit_id="shared",circuit_limit_a=16)
+        for i in range(n)}
+    requests = [ChargeDemand(f"a{i}",f"c{i}",2.76,now+timedelta(hours=24+i%3),
+                 observed_session_draw_kw=2.76,observed_draw_setpoint_kw=2.76)
+                for i in range(n)]
+    tariffs = {uid:prices for uid in chargers}
+    samples=[]
+    for _ in range(20):
+        started=perf_counter()
+        plan=compile_plan(ctl,chargers,requests,now,mode="Economy",tariffs=tariffs)
+        samples.append((perf_counter()-started)*1000)
+    assert all(v=="COMPLETE" for v in plan.coverage.values())
+    usage={}
+    for row in plan.plan.slots:
+        assert row.current_a in range(6,13)
+        assert row.end<=requests[int(row.charger_uid[1:])].ready_by
+        usage[row.start]=usage.get(row.start,0)+row.current_a
+    assert all(v<=16 for v in usage.values())
+    cost=sum(row.expected_power_kw/4*prices[(row.start-now)//q].effective_price_per_kwh
+             for row in plan.plan.slots)
+    ranked=sorted(samples)
+    report[str(n)]={"p50_ms":round((ranked[9]+ranked[10])/2,3),
+                    "p95_ms":round(ranked[18],3),"cost":round(cost,8),
+                    "energy":dict(plan.proposed_kwh)}
+print(json.dumps(report,sort_keys=True))
 """
 
 
@@ -413,6 +508,16 @@ def verify_rollback_checkpoint(candidate, manifest, work):
         print("MC_EXACT_ARTIFACT_ECONOMY", name, "predecessor", tag, before,
               "candidate", manifest["version"], after,
               "gap_eur", round(after["cost"]-after["oracle"], 8))
+    prior_scale = json.loads(subprocess.check_output(
+        [sys.executable, "-c", ECONOMY_SCALE_BENCHMARK], cwd=prior, text=True))
+    current_scale = json.loads(subprocess.check_output(
+        [sys.executable, "-c", ECONOMY_SCALE_BENCHMARK], cwd=candidate, text=True))
+    for count, before in prior_scale.items():
+        after = current_scale[count]
+        assert before["energy"] == after["energy"], count
+        assert after["cost"] <= before["cost"]+1e-8, count
+        print("MC_EXACT_ARTIFACT_ECONOMY_SCALE", count, "predecessor", tag, before,
+              "candidate", manifest["version"], after)
     prior_history = json.loads(subprocess.check_output(
         [sys.executable, "-c", HISTORY_BENCHMARK], cwd=prior, text=True))
     current_history = json.loads(subprocess.check_output(

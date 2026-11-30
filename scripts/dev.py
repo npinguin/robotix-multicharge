@@ -55,7 +55,7 @@ def check() -> None:
     # Run the same independent finite economic oracle during development
     # and exact artifact qualification. Only the pure domain package is
     # loaded here, before the pinned HA dependency is installed by CI.
-    from qa_hacs_artifact import ECONOMY_BENCHMARK
+    from qa_hacs_artifact import ECONOMY_BENCHMARK, ECONOMY_SCALE_BENCHMARK
     pure_domain = (
         "import sys, types, pathlib\n"
         "name='custom_components.robotix_multicharge'\n"
@@ -70,6 +70,10 @@ def check() -> None:
         assert result["complete"] and gap >= -1e-8, name
         assert gap <= max(abs(result["oracle"])*0.01, 1e-8), (name, result)
         print("MC_SOURCE_ECONOMY", name, result, "gap_eur", round(gap, 8))
+    scale = json.loads(subprocess.check_output(
+        [sys.executable, "-c", pure_domain+ECONOMY_SCALE_BENCHMARK], cwd=ROOT, text=True))
+    for count, result in scale.items():
+        print("MC_SOURCE_ECONOMY_SCALE", count, result)
 
 
 def archive_bytes() -> bytes:
