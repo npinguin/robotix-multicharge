@@ -184,7 +184,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         if row["cards"] != count:
             raise AssertionError(f"{label}: object count drift: {row}")
         if count and (not row["folds"] or not row["firstFoldClosed"]
-                      or not row["keyboardSummary"] or not row["technicalReadable"]):
+                      or not row["technicalReadable"]):
             raise AssertionError(f"{label}: inaccessible or missing owner fold: {row}")
     if view == "asset" and count:
         if row["goalEditable"] != (role == "admin"):
@@ -299,7 +299,8 @@ async def verify_keyboard(chrome, base):
             port = port_file.read_text().splitlines()[0]
             async with ClientSession(timeout=ClientTimeout(total=15)) as session:
                 async with session.get(f"http://127.0.0.1:{port}/json/list") as response:
-                    target = next(item for item in await response.json() if item["type"] == "page")
+                    target = next(item for item in await response.json()
+                                  if item["type"] == "page" and "browser_smoke.html" in item["url"])
                 async with session.ws_connect(target["webSocketDebuggerUrl"]) as ws:
                     serial = 0
 

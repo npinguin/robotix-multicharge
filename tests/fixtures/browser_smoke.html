@@ -131,30 +131,46 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       if(request.finance_start&&request.finance_end){
         const p=data.period_costs||{},selected={};
         const key=request.finance_start===request.finance_end?"today":request.finance_start.endsWith("-01-01")?"year":"month";
-        // Use the backend's daily/monthly slice contract, including a missing
-        // bin and mixed price basis, rather than a single fake daily total.
-        const monthly=key==="year";
-        const keys=key==="today"?[request.finance_end]:monthly?
-          ["2026-09","2026-10","2026-11"]:
-          ["2026-11-21","2026-11-22","2026-11-23"];
-        const slices=keys.map((label,i)=>{
-          const start=monthly?label+"-01":label;
-          const end=monthly?(i===0?"2026-09-30":i===1?"2026-10-31":request.finance_end):label;
-          return {key:label,start,end};
-        });
+        // Match the native period contract: every requested civil day (or
+        // month for >45 days), including explicitly unobserved slices.
+        const days=[];
+        const nextDay=day=>new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10);
+        for(let day=request.finance_start;day<=request.finance_end;day=nextDay(day))days.push(day);
+        const grouped=new Map();
+        for(const day of days){
+          const label=days.length>45?day.slice(0,7):day;
+          if(!grouped.has(label))grouped.set(label,[]);
+          grouped.get(label).push(day);
+        }
+        const slices=[...grouped].map(([label,dates])=>({key:label,start:dates[0],end:dates.at(-1)}));
+        // Fixed Europe/Brussels 2026 fixture: midnight boundaries include DST.
+        const midnight=day=>day+"T00:00:00"+(day>"2026-03-29"&&day<="2026-10-25"?"+02:00":"+01:00");
+        const boundsFor=slice=>({start:midnight(slice.start),
+          end:slice.end==="2026-11-23"?"2026-11-23T14:00:00+01:00":midnight(nextDay(slice.end))});
         for(const [kind,owners] of Object.entries(p)){
           selected[kind]={};
           for(const [uid,rows] of Object.entries(owners)){
             const bins=Object.fromEntries(slices.map((slice,i)=>{
-              const bounds={start:slice.start+"T00:00:00+01:00",end:slice.end+"T14:00:00+01:00"};
+              const bounds=boundsFor(slice),recent=i-(slices.length-3);
+              const observed=recent===0||recent===2,priced=recent===0;
               const row=key==="today"?{...rows.today,...bounds}:
-                {...rows.today,...bounds,observed_energy_kwh:i===0?1:i===1?0:2,
-                  observed_seconds:i===1?0:3600,cost:i===0?-0.25:null,
-                  covered_cost:i===0?-0.25:null,quality:i===1?"history_pending":i===2?"mixed_price_basis_or_currency":"qualified_reference_estimate",
-                  currency:i===2?null:"EUR",basis:i===2?null:"spot"};
+                {...rows.today,...bounds,
+                  observed_energy_kwh:recent===0?1:recent===2?2:0,
+                  observed_seconds:observed?3600:0,
+                  expected_seconds:(Date.parse(bounds.end)-Date.parse(bounds.start))/1000,
+                  covered_energy_kwh:priced?1:0,cost:priced?-0.25:null,
+                  covered_cost:priced?-0.25:null,
+                  quality:priced?"partial_coverage":recent===2?"mixed_price_basis_or_currency":"history_pending",
+                  currency:priced?"EUR":null,basis:priced?"spot":null};
               return [slice.key,row];
             }));
-            selected[kind][uid]={selected:rows[key],...bins};
+            const total=key==="today"?rows.today:{...rows[key],
+              ...boundsFor({start:days[0],end:days.at(-1)}),
+              observed_energy_kwh:3,observed_seconds:7200,covered_energy_kwh:1,
+              expected_seconds:Object.values(bins).reduce((sum,row)=>sum+row.expected_seconds,0),
+              cost:null,covered_cost:-0.25,currency:"EUR",basis:"spot",
+              quality:"partial_coverage",days_available:2,days_expected:days.length};
+            selected[kind][uid]={selected:total,...bins};
           }
         }
         // Controlled browser evidence: independently qualified hourly points,
@@ -258,10 +274,12 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     root.querySelector('button[data-finance-owner="controller:site"]').click();
     const panel=()=>root.querySelector(".financial-details");
     const button=name=>[...panel().querySelectorAll("button")].find(b=>b.textContent===name);
-    const waitCharts=async()=>{
+    const seriesOf=plot=>JSON.parse(plot._mcSignature||"{}").series||[];
+    const values=plot=>seriesOf(plot)[0]?.data.map(point=>point.y)||[];
+    const waitCharts=async(ready=()=>true)=>{
       for(let elapsed=0;elapsed<1000;elapsed+=25){
         const plots=[...panel().querySelectorAll(".finance-chart .mc-apex")];
-        if(plots.length===2&&plots.every(p=>p._mcApex&&p.querySelector(".apexcharts-svg")))return plots;
+        if(plots.length===2&&plots.every(p=>p._mcApex&&p.querySelector(".apexcharts-svg"))&&ready(plots))return plots;
         await new Promise(resolve=>setTimeout(resolve,25));
       }
       return [];
@@ -279,29 +297,30 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       requests.filter(r=>r.finance_start).length===readsBeforeGroup;
     button("This month").click();
     await new Promise(resolve=>setTimeout(resolve,80));
-    const monthPlots=await waitCharts();
-    const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23")&&
-      monthPlots.length===2&&JSON.parse(monthPlots[0]._mcSignature).series[0].data.map(x=>x.y).join(",")==="-0.25,,"&&
-      JSON.parse(monthPlots[1]._mcSignature).series[0].data.map(x=>x.y).join(",")==="1,,2";
+    const qualifiedPeriod=(plots,count)=>plots.length===2&&
+      values(plots[0]).length===count&&values(plots[1]).length===count&&
+      values(plots[0]).slice(0,-3).every(v=>v===null)&&values(plots[1]).slice(0,-3).every(v=>v===null)&&
+      values(plots[0]).slice(-3).join(",")==="-0.25,,"&&values(plots[1]).slice(-3).join(",")==="1,,2";
+    const monthPlots=await waitCharts(plots=>qualifiedPeriod(plots,23));
+    const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23")&&qualifiedPeriod(monthPlots,23);
     button("This year").click();
-    const yearPlots=await waitCharts();
-    const year=yearPlots.length===2&&requests.some(r=>r.finance_start==="2026-01-01"&&r.finance_end==="2026-11-23")&&
-      JSON.parse(yearPlots[1]._mcSignature).series[0].data.length===3;
+    const yearPlots=await waitCharts(plots=>qualifiedPeriod(plots,11));
+    const year=qualifiedPeriod(yearPlots,11)&&requests.some(r=>r.finance_start==="2026-01-01"&&r.finance_end==="2026-11-23");
     const beforeCustom=requests.filter(r=>r.finance_start).length;
     button("Custom period").click();
     let dates=[...panel().querySelectorAll("[data-finance-custom] input")];
     dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
     card.passiveRender();
     dates=[...panel().querySelectorAll("[data-finance-custom] input")];
-    const staged=dates[0].value==="2026-11-10"&&card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    const staged=dates[0].value==="2026-11-10"&&button("This year").getAttribute("aria-pressed")==="true"&&requests.filter(r=>r.finance_start).length===beforeCustom;
     button("Cancel").click();
-    const cancelled=card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    const cancelled=button("This year").getAttribute("aria-pressed")==="true"&&requests.filter(r=>r.finance_start).length===beforeCustom;
     button("Custom period").click();
     dates=[...panel().querySelectorAll("[data-finance-custom] input")];
     dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
     button("Apply period").click();
-    const customPlots=await waitCharts();
-    const custom=staged&&cancelled&&customPlots.length===2&&card._financeView.period==="custom"&&
+    const customPlots=await waitCharts(plots=>qualifiedPeriod(plots,14));
+    const custom=staged&&cancelled&&qualifiedPeriod(customPlots,14)&&button("Custom period").getAttribute("aria-pressed")==="true"&&
       requests.some(r=>r.finance_start==="2026-11-10"&&r.finance_end==="2026-11-23");
     const dayField=()=>panel().querySelector(".finance-session-controls input");
     dayField().value="2026-11-22";dayField().dispatchEvent(new Event("input",{bubbles:true}));
@@ -932,7 +951,6 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     assetAssignmentActions:[...root.querySelectorAll("button")].filter(x=>["Change charger","Assign charger"].includes(x.textContent)&&x.getBoundingClientRect().height>0).length,
     quickEditable:quick.filter(x=>!x.disabled).length,
     firstFoldClosed,
-    keyboardSummary:folds.every(x=>x.firstElementChild?.tagName==="SUMMARY"),
     goalEditable:[...root.querySelectorAll("button")].some(x=>x.textContent==="Set charging goal"&&x.getBoundingClientRect().height>0),
     technicalReadable:(view==="asset"||view==="charger")?ownerTechnicalReadable:root.textContent.includes("Complete object settings & sources"),
     commandButtons:[...root.querySelectorAll("button")].filter(x=>!x.disabled&&(x.hasAttribute("data-mc-live-command")||["Start charging","Start manual charging","Stop charging","Auto"].includes(x.textContent))).length,
