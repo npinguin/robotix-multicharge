@@ -1791,29 +1791,46 @@ async def read_actual_history(hass, configuration, start, end, *,
         and receipt_overlaps(row, history_first, history_end)
     ]
 
-    async def project(operation, function, *args):
+    stage_timings = []
+
+    def measure(operation, function, *args):
         started = perf_counter()
-        timings = []
+        try:
+            return function(*args)
+        finally:
+            stage_timings.append((operation + "_worker", perf_counter() - started))
+
+    async def project(function, *args):
+        """One worker for dependent projections; no intermediate loop resumes."""
+        submitted = perf_counter()
+        finished = []
 
         def work():
             entered = perf_counter()
             try:
                 return function(*args)
             finally:
-                timings.append((entered-started, perf_counter()-entered))
+                finished.append((entered, perf_counter(), tuple(stage_timings)))
 
         try:
             return await hass.async_add_executor_job(work)
         finally:
-            if record_performance is not None:
-                record_performance(operation, started)
-            # Record on the event loop, not from worker threads.
-            if record_duration is not None and timings:
-                queue, elapsed = timings[0]
-                record_duration(operation + "_queue", queue)
-                record_duration(operation + "_worker", elapsed)
+            resumed = perf_counter()
+            if record_duration is not None:
+                record_duration("history_executor", resumed - submitted)
+                # A cancelled await may precede worker completion. Do not
+                # publish a partial stage breakdown or invent a resume delay.
+                if finished:
+                    entered, ended, stages = finished[0]
+                    record_duration("history_executor_queue", entered - submitted)
+                    record_duration("history_executor_worker", ended - entered)
+                    record_duration("history_executor_resume", max(0.0, resumed - ended))
+                    for operation, elapsed in stages:
+                        record_duration(operation, elapsed)
+            elif record_performance is not None:
+                record_performance("history_executor", submitted)
 
-    async def reply(rows, quality, historical=None):
+    def reply(rows, quality, historical=None):
         if not include_valuations and not include_observed_sessions and financial_days is None:
             return rows, quality
         quotes = price_slots
@@ -1824,11 +1841,11 @@ async def read_actual_history(hass, configuration, start, end, *,
             context = SimpleNamespace(config=SimpleNamespace(
                 time_zone=getattr(hass.config, "time_zone", None)))
             if tariff_bindings is not None:
-                quotes = await project("history_tariff_projection", _quotes_at_binding,
+                quotes = measure("history_tariff_projection", _quotes_at_binding,
                     context, historical, tariff_bindings.get("site", ()), tariff_entity,
                     price_slots, history_first, history_end)
             else:
-                quotes = await project("history_tariff_projection", _historical_reference_quotes,
+                quotes = measure("history_tariff_projection", _historical_reference_quotes,
                     context, historical, tariff_entity, price_slots, history_first, history_end)
         day_projection = None
         if financial_days is not None:
@@ -1844,7 +1861,7 @@ async def read_actual_history(hass, configuration, start, end, *,
                     for day, (a, b) in financial_days.items()
                     if history_first <= a <= b <= history_end
                 }
-            day_projection = await project("history_day_projection", project_days)
+            day_projection = measure("history_day_projection", project_days)
             if not include_valuations and not include_observed_sessions:
                 return rows, quality, day_projection
         def project_sessions():
@@ -1893,10 +1910,17 @@ async def read_actual_history(hass, configuration, start, end, *,
             if include_session_partition:
                 result += (None,)
         else:
-            result = await project("history_session_projection", project_sessions)
+            result = measure("history_session_projection", project_sessions)
         return (*result, day_projection) if financial_days is not None else result
+    async def empty_reply(quality):
+        # Missing/future-only graph reads need no worker. Financial empty
+        # buckets still use the same pure projection as a populated result.
+        if financial_days is not None:
+            return await project(reply, [], quality)
+        return reply([], quality)
+
     if not selected:
-        return await reply([], "NO_MATCHING_CHARGER")
+        return await empty_reply("NO_MATCHING_CHARGER")
     # Include only sources which were actually mapped during this request.
     # Query the existing native Recorder once, even across a remap.
     entities = sorted({
@@ -1908,7 +1932,7 @@ async def read_actual_history(hass, configuration, start, end, *,
              or datetime.fromisoformat(bindings[uid][index + 1]["start"]) > history_first)
     })
     if history_first >= history_end:
-        return await reply([], "FUTURE_ONLY")
+        return await empty_reply("FUTURE_ONLY")
     for uid in selected:
         for index, epoch in enumerate(energy_bindings.get(uid, ())):
             if (epoch["entity"] and epoch["entity"] not in entities
@@ -1917,7 +1941,7 @@ async def read_actual_history(hass, configuration, start, end, *,
                          or datetime.fromisoformat(energy_bindings[uid][index+1]["start"]) > history_first)):
                 entities.append(epoch["entity"])
     if not entities:
-        return await reply([], "POWER_METER_NOT_CONFIGURED")
+        return await empty_reply("POWER_METER_NOT_CONFIGURED")
     if include_observed_sessions or include_valuations or financial_days is not None:
         tariff_sources = {
             epoch["entity"] for i, epoch in enumerate((tariff_bindings or {}).get("site", ()))
@@ -1930,7 +1954,7 @@ async def read_actual_history(hass, configuration, start, end, *,
             tariff_sources.add(tariff_entity)
         entities.extend(sorted(tariff_sources - set(entities)))
     if "recorder" not in hass.config.components:
-        return await reply([], "RECORDER_NOT_LOADED")
+        return await empty_reply("RECORDER_NOT_LOADED")
     try:
         # The runtime can share an identical in-flight native query. The
         # projection still uses its own exact as-of, owner and binding scope.
@@ -1944,31 +1968,34 @@ async def read_actual_history(hass, configuration, start, end, *,
         historical = {entity: _RecorderSamples(states, (history_first, history_end))
                       for entity, states in historical.items()}
     except (ImportError, RuntimeError, ValueError, OSError, KeyError):
-        return await reply([], "RECORDER_UNAVAILABLE")
-    if financial_days is not None and not include_valuations and not include_observed_sessions:
-        return await reply([], "FINANCIAL_DAY", historical)
-    if first >= now:
-        return await reply([], "FUTURE_ONLY", historical)
-    if not include_quarters:
-        # Session-only reads never calculate unused chart rows. Keep raw
-        # absence explicit, distinct from retained aggregate statistics.
-        quality = ("SESSION_HISTORY" if any(row.states for row in historical.values())
-                   else "NO_RECORDER_SAMPLES") if include_retired_chargers else "QUARTERS_NOT_REQUESTED"
-        return await reply([], quality, historical)
-    # The same bounded Recorder evidence feeds both measured and exact
-    # energy-reconciled quarters, off the HA event loop.
-    result = await project("history_quarter_projection",
-        reconciled_quarter_history, historical, bindings, energy_bindings, selected,
-        session_receipts, asset_id, first, last, now,
-    )
-    if not result:
-        return await reply([], (
-            "NO_CONFIRMED_ASSET_HISTORY" if asset_id is not None
-            else "NO_RECORDED_QUARTERS"
-        ), historical)
-    if any(row["quality"] not in ("measured_power_integral", "measured_energy_delta")
-           for row in result):
-        return await reply(result, "INCOMPLETE_POWER_HISTORY", historical)
-    if any(row["quality"] == "measured_energy_delta" for row in result):
-        return await reply(result, "MEASURED_ENERGY_HISTORY", historical)
-    return await reply(result, "MEASURED_POWER_HISTORY", historical)
+        return await empty_reply("RECORDER_UNAVAILABLE")
+    def project_history():
+        if financial_days is not None and not include_valuations and not include_observed_sessions:
+            return reply([], "FINANCIAL_DAY", historical)
+        if first >= now:
+            return reply([], "FUTURE_ONLY", historical)
+        if not include_quarters:
+            # Session-only reads never calculate unused chart rows. Keep raw
+            # absence explicit, distinct from retained aggregate statistics.
+            quality = ("SESSION_HISTORY" if any(row.states for row in historical.values())
+                       else "NO_RECORDER_SAMPLES") if include_retired_chargers else "QUARTERS_NOT_REQUESTED"
+            return reply([], quality, historical)
+        # The same bounded Recorder evidence feeds both measured and exact
+        # energy-reconciled quarters, off the HA event loop.
+        result = measure("history_quarter_projection",
+            reconciled_quarter_history, historical, bindings, energy_bindings, selected,
+            session_receipts, asset_id, first, last, now,
+        )
+        if not result:
+            return reply([], (
+                "NO_CONFIRMED_ASSET_HISTORY" if asset_id is not None
+                else "NO_RECORDED_QUARTERS"
+            ), historical)
+        if any(row["quality"] not in ("measured_power_integral", "measured_energy_delta")
+               for row in result):
+            return reply(result, "INCOMPLETE_POWER_HISTORY", historical)
+        if any(row["quality"] == "measured_energy_delta" for row in result):
+            return reply(result, "MEASURED_ENERGY_HISTORY", historical)
+        return reply(result, "MEASURED_POWER_HISTORY", historical)
+
+    return await project(project_history)

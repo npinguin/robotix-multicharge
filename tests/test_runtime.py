@@ -1102,7 +1102,7 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels",
                                   components={"recorder"}),
                                   async_create_task=asyncio.create_task,
-                                  async_add_executor_job=asyncio.to_thread)
+                                  async_add_executor_job=AsyncMock(side_effect=asyncio.to_thread))
         now = datetime.now(timezone.utc)
         first = now-timedelta(minutes=15)
         price = SimpleNamespace(state="0.25", last_updated=first, attributes={
@@ -1130,10 +1130,44 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(thread != loop_thread for thread in parser_threads))
         self.assertAlmostEqual(daily["day"]["controller"]["site"]["observed_energy_kwh"], 0.5)
         metrics = rt.performance_snapshot()
-        for name in ("recorder_query", "history_tariff_projection", "history_day_projection", "history_projection",
-                     "history_tariff_projection_queue", "history_tariff_projection_worker",
-                     "history_day_projection_queue", "history_day_projection_worker"):
+        self.assertEqual(rt.hass.async_add_executor_job.await_count, 1)
+        for name in ("recorder_query", "history_projection", "history_executor",
+                     "history_executor_queue", "history_executor_worker", "history_executor_resume",
+                     "history_tariff_projection_worker", "history_day_projection_worker"):
             self.assertEqual(metrics[name]["count"], 1)
+        self.assertAlmostEqual(metrics["history_executor"]["last_ms"],
+            sum(metrics["history_executor_" + part]["last_ms"]
+                for part in ("queue", "worker", "resume")), delta=0.004)
+
+        # Same native evidence, combined graph/day/session request. All four
+        # dependent stages use exactly one executor dispatch.
+        rt.hass.async_add_executor_job.reset_mock()
+        with patch.object(module, "read_recorder_samples", new=AsyncMock(return_value=raw)):
+            combined = await rt.read_history(rt.configuration, first, now, as_of=now,
+                tariff_entity="sensor.tariff", financial_days={"day": (first, now)},
+                include_valuations=True, include_observed_sessions=True,
+                include_session_partition=True, energy_bindings={})
+        self.assertEqual(rt.hass.async_add_executor_job.await_count, 1)
+        self.assertEqual(combined[-1], daily)
+        self.assertEqual(len(combined), 7)
+        metrics = rt.performance_snapshot()
+        for name in ("history_quarter_projection_worker", "history_session_projection_worker"):
+            self.assertEqual(metrics[name]["count"], 1)
+        self.assertEqual(metrics["history_executor"]["count"], 2)
+
+        # Missing Recorder evidence still returns financial buckets with the
+        # same shape, without inventing samples or a zero measured history.
+        rt.hass.config.components = set()
+        rt.hass.async_add_executor_job.reset_mock()
+        empty = await rt.read_history(rt.configuration, first, now, as_of=now,
+            financial_days={"day": (first, now)}, energy_bindings={})
+        self.assertEqual(empty[:2], ([], "RECORDER_NOT_LOADED"))
+        self.assertEqual(empty[2]["day"]["controller"]["site"]["observed_seconds"], 0)
+        self.assertEqual(rt.hass.async_add_executor_job.await_count, 1)
+        rt.hass.async_add_executor_job.reset_mock()
+        self.assertEqual(await rt.read_history(rt.configuration, first, now, as_of=now),
+                         ([], "RECORDER_NOT_LOADED"))
+        rt.hass.async_add_executor_job.assert_not_awaited()
 
     async def test_civil_timezone_change_invalidates_cached_days_not_pending_utc_writes(self):
         from unittest.mock import AsyncMock, patch
