@@ -362,6 +362,64 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(site["month"]["coverage_reasons"], ["HISTORY_DAYS_MISSING"])
         self.assertAlmostEqual(periods["asset"]["old"]["today"]["covered_cost"], 0.1)
 
+    def test_asset_confirmed_session_coverage_is_independent_of_unrelated_meter(self):
+        from multicharge_history_test.cost_archive import (
+            archive_records, decode_archive, owner_map, pending_archive_snapshot, restore_pending_archive,
+        )
+
+        start = NOW-timedelta(minutes=30)
+        cfg = {"chargers": [{"id": "drive"}, {"id": "plug"}], "assets": [{"id": "car"}]}
+        bindings = {"drive": [{"start": None, "entity": "sensor.drive"}],
+                    "plug": [{"start": None, "entity": "sensor.plug"}]}
+        states = {"sensor.drive": [recorded(start, 3000),
+                                   recorded(start+timedelta(minutes=15), 0)]}
+        receipt = {"charger_id": "drive", "asset_id": "car", "started_at": start.isoformat(),
+                   "ended_at": NOW.isoformat(), "physical_stop_confirmed": True}
+        quotes = [self._price(start, NOW, 0.4)]
+        groups = mod.daily_costs(states, bindings, cfg, start, NOW, quotes, [receipt])
+        # The owned session has complete independent evidence, while the
+        # whole-site total cannot exclude other unobserved charging.
+        def period(data):
+            return mod.civil_period_costs({"2026-11-22": (start, NOW)},
+                                          {"2026-11-22": data})["asset"]["car"]["today"]
+        row = period(groups)
+        self.assertEqual(row["confirmed_session_coverage"], {
+            "expected_seconds": 1800, "observed_seconds": 1800,
+            "scope_complete": True, "quality": "complete_confirmed_sessions",
+        })
+        self.assertIsNone(row["cost"])
+        self.assertEqual(row["covered_cost"], 0.3)
+        self.assertIn("PHYSICAL_OBSERVATION_GAPS", row["coverage_reasons"])
+        # Competing receipts remain explicitly unresolved.
+        duplicate = {**receipt, "started_at": (start+timedelta(minutes=5)).isoformat()}
+        ambiguous = mod.daily_costs(states, bindings, cfg, start, NOW, quotes, [receipt, duplicate])
+        self.assertEqual(period(ambiguous)["confirmed_session_coverage"]["quality"],
+                         "partial_confirmed_sessions")
+        # Native archive roundtrip and original v1 compatibility.
+        slices = {"slice": (start, NOW)}
+        records = archive_records("entry", slices, {"slice": groups})
+        raw = {uid: [{"start": item["start"].timestamp(), "mean": item["mean"]}
+                     for item in series["rows"]] for uid, series in records.items()}
+        restored = decode_archive("entry", slices, raw, owner_map(cfg, bindings, [receipt]))
+        self.assertEqual(period(restored["slice"])["confirmed_session_coverage"],
+                         row["confirmed_session_coverage"])
+        legacy = {uid: rows for uid, rows in raw.items()
+                  if not uid.endswith(("_session_expected", "_session_observed", "_session_scope"))}
+        restored = decode_archive("entry", slices, legacy, owner_map(cfg, bindings, [receipt]))
+        self.assertEqual(period(restored["slice"])["confirmed_session_coverage"]["quality"], "unknown")
+        self.assertEqual(period(restored["slice"])["covered_cost"], 0.3)
+        # A pending v1 write from an upgraded installation keeps original evidence.
+        key = start.isoformat()
+        snap = pending_archive_snapshot({"2026-11-22": {
+            "start": start, "end": NOW, "projections": {key: groups}}})
+        for owners in snap["2026-11-22"]["projections"][key].values():
+            for bucket in owners.values():
+                for field in mod.SESSION_COVERAGE_FIELDS:
+                    del bucket[field]
+        pending = restore_pending_archive(snap)
+        self.assertEqual(period(pending["2026-11-22"]["projections"][key])
+                         ["confirmed_session_coverage"]["quality"], "unknown")
+
     def test_overlapping_historic_power_claim_is_not_double_counted(self):
         first = NOW-timedelta(minutes=30)
         middle = NOW-timedelta(minutes=15)

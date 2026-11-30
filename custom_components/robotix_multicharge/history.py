@@ -1000,15 +1000,22 @@ def civil_cost_days(at, zone, first_day=None, last_day=None):
     return result
 
 
+# Additive evidence for confirmed asset sessions. Legacy archive slices
+# have no scope marker; their original site-wide coverage remains intact.
+SESSION_COVERAGE_FIELDS = ("session_expected_seconds", "session_observed_seconds",
+                           "session_scope_seconds")
+
+
 def _cost_bucket():
     return {"expected_seconds": 0.0, "observed_seconds": 0.0,
             "observed_energy_kwh": 0.0, "unpriced_energy_kwh": 0.0,
-            "unattributed_energy_kwh": 0.0, "valuations": {}}
+            "unattributed_energy_kwh": 0.0, "valuations": {},
+            **dict.fromkeys(SESSION_COVERAGE_FIELDS, 0.0)}
 
 
 def _add_cost_bucket(target, source):
     for key in target.keys() - {"valuations"}:
-        target[key] += source[key]
+        target[key] += source.get(key, 0.0) if key in SESSION_COVERAGE_FIELDS else source[key]
     for key, value in source["valuations"].items():
         bucket = target["valuations"].setdefault(key, [0.0, 0.0])
         bucket[0] += value[0]
@@ -1278,6 +1285,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
             if a < b and a < last and b > first:
                 # Anonymous confirmed sessions compete with assigned ones.
                 sessions.setdefault(row["charger_id"], []).append((a, b, row.get("asset_id")))
+                if row.get("asset_id") is not None:
+                    groups["asset"].setdefault(row["asset_id"], _cost_bucket())
         except (KeyError, TypeError, ValueError, OverflowError):
             continue
 
@@ -1306,6 +1315,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                 if asset is not None and asset == matches[0]["asset_id"]:
                     asset_bucket = matches[0]["asset_bucket"]
                     asset_bucket["observed_seconds"] += (b-a).total_seconds()
+        if asset is not None:
+            groups["asset"][asset]["session_observed_seconds"] += (b-a).total_seconds()
         if energy == 0:
             return  # verified zero has no tariff requirement
         targets = [bucket]
@@ -1347,6 +1358,16 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
             if not entity and uid not in cfg_chargers and i+1 == len(epochs):
                 continue
             bucket["expected_seconds"] += (end-start).total_seconds()
+            # Count each claimed asset interval once per physical charger,
+            # even if the source is missing or another receipt competes.
+            # Only exclusive, observed pieces below qualify as covered.
+            edges = sorted({start, end} | {edge for a, b, _ in attribution
+                                          for edge in (a, b) if start < edge < end})
+            for left, right in zip(edges, edges[1:]):
+                owners = {asset for a, b, asset in attribution
+                          if asset is not None and a < right and b > left}
+                for asset in owners:
+                    groups["asset"][asset]["session_expected_seconds"] += (right-left).total_seconds()
             if not entity:
                 continue
             if entity not in power_cache:
@@ -1392,10 +1413,10 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                     if block_index >= 0 and blocks[block_index][1] >= y:
                         continue  # this exact native meter increment was already counted
                     bucket["observed_seconds"] += (y-x).total_seconds()
-                    if power == 0 and session_partition is None:
+                    asset = _exclusive_session_asset(attribution, x, y)
+                    if power == 0 and session_partition is None and asset is None:
                         continue  # proven idle does not require a tariff
                     energy = power*(y-x).total_seconds()/3600
-                    asset = _exclusive_session_asset(attribution, x, y)
                     price_index = bisect_right(price_edges, x)-1
                     price = price_spans[price_index][2] if price_index >= 0 else None
                     record_energy(bucket, energy, price, asset, uid, x, y)
@@ -1407,6 +1428,7 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
         bucket["expected_seconds"] = site["expected_seconds"]
         bucket["observed_seconds"] = site["observed_seconds"]
         bucket["unattributed_energy_kwh"] = site["unattributed_energy_kwh"]
+        bucket["session_scope_seconds"] = site["expected_seconds"]
     # A fully observed zero-energy day is a real zero only if the currency
     # is known; it must not introduce a second basis into a charged period.
     known_prices = {(price.currency, price.basis) for _, _, price in price_spans if price}
@@ -1564,6 +1586,20 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
                                 "mixed_price_basis_or_currency" if len(values) > 1 else
                                 "partial_coverage" if present else "history_pending"),
                 }
+                if kind == "asset":
+                    scoped = bucket["session_scope_seconds"]
+                    expected = bucket["session_expected_seconds"]
+                    observed = bucket["session_observed_seconds"]
+                    scope_complete = (present == len(keys) and not partial_days
+                                      and scoped > 0 and abs(scoped-bucket["expected_seconds"]) < 0.001)
+                    row["confirmed_session_coverage"] = {
+                        "expected_seconds": round(expected, 3),
+                        "observed_seconds": round(observed, 3),
+                        "scope_complete": scope_complete,
+                        "quality": ("unknown" if scoped <= 0 else
+                                    "partial_confirmed_sessions" if not scope_complete or expected-observed > 0.001 else
+                                    "no_confirmed_sessions" if expected <= 0 else "complete_confirmed_sessions"),
+                    }
                 result[kind][uid][period] = row
     return result
 

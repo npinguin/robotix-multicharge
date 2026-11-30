@@ -46,7 +46,7 @@ def _action(row):
 
 def _finance_evidence(runtime):
     """Bounded projection of the exact existing owner totals; no Recorder read."""
-    fields = ("start", "end", "quality", "coverage_reasons", "days_available",
+    fields = ("start", "end", "quality", "coverage_reasons", "confirmed_session_coverage", "days_available",
               "days_expected", "days_partial", "expected_seconds", "observed_seconds",
               "observed_energy_kwh", "covered_energy_kwh", "unpriced_energy_kwh",
               "unattributed_energy_kwh", "cost", "covered_cost", "basis", "currency")
