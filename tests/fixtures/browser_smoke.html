@@ -182,10 +182,20 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   if(args.get("metrics")==="1"){
     await new Promise(resolve=>setTimeout(resolve,1400));
     const root=card.shadowRoot,hosts=[...root.querySelectorAll(".mc-apex")];
+    // Identify each actual mounted lane from its rendered owning charger name.
+    // The same fixture has two nonzero lanes, not merely two chart hosts.
+    const laneCharts=[...root.querySelectorAll(".plan-lane")].map(lane=>{
+      const label=lane.querySelector(".plan-key strong")?.textContent||"";
+      const charger=devices.find(c=>label.startsWith(c.name+" · "));
+      return {id:charger?.id||null,hosts:lane.querySelectorAll(".mc-apex").length,
+        hidden:!!lane.closest("details:not([open])")};
+    });
+    const siteCharts=hosts.filter(host=>!host.closest(".plan-lane")).length;
     document.getElementById("smoke-result").textContent=JSON.stringify({
       render:!!root.querySelector(".root"),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
       apexHosts:hosts.length,apexLive:hosts.filter(h=>h.querySelector(".apexcharts-svg")).length,
+      laneCharts,siteCharts,
       domElements:root.querySelectorAll("*").length,renderMs,firstLiveMs,firstLiveBeforeHistory,
       planRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan").length,
       historyRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan"&&r.include_history).length

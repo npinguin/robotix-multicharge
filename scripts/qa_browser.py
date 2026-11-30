@@ -242,11 +242,21 @@ def compare_frontend_metrics(prior, candidate, work, prior_tag, candidate_tag):
                        metrics_tag=candidate_tag)
         # Count real mounted charts and requested history; virtual-time browser
         # timings are observations, not claims of physical HA/Recorder latency.
-        # Future releases must not regress; they need not continually reduce
-        # an already optimized host count. The compact-lane journey separately
-        # requires strictly fewer hosts when a data-bearing lane is collapsed.
-        assert new["apexHosts"] <= old["apexHosts"], (old, new)
+        # The approved UX restores visible qualified lanes that the predecessor
+        # could fold away. In this fixed ten-charger fixture only charger_0
+        # and charger_1 have nonzero actual/proposed/indicative data.
+        relevant = {"charger_0", "charger_1"}
+        mounted = [row for row in new["laneCharts"] if row["hosts"]]
+        assert len(new["laneCharts"]) == 10, new
+        assert {row["id"] for row in mounted} == relevant, new
+        assert len(mounted) == len(relevant), new
+        assert all(row["hosts"] == 1 and not row["hidden"] for row in mounted), new
+        assert new["siteCharts"] == 1, new
+        assert new["apexHosts"] == 1 + len(relevant), new
+        # Report both raw host counts; reject extra idle/duplicate hosts,
+        # rather than penalize restoring a required user-visible lane.
         assert new["historyRequests"] <= old["historyRequests"], (old, new)
+        assert new["planRequests"] <= old["planRequests"], (old, new)
         # Both artifacts see the same 250ms simulated Recorder response.
         # This is a controlled browser-path comparison, not site latency.
         assert new["firstLiveMs"] is not None and old["firstLiveMs"] is not None, (old, new)
