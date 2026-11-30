@@ -191,6 +191,19 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         sources["sensor.grid_meter"].last_updated = datetime.now(timezone.utc)
         self.assertAlmostEqual(rt.native_surplus_power(
             datetime.now(timezone.utc))[0], 1.6)
+        # Import consumes part or all of the owned charging allowance.
+        # With 1.6 kW owned draw and 1 kW net import only 0.6 kW of the
+        # draw is supported by the reconstructed surplus.
+        for direction, sign in (("import_positive", 1), ("export_positive", -1)):
+            ctl["grid_power_direction"] = direction
+            for watts, expected in ((1000, 0.6), (1600, 0.0), (5171, 0.0)):
+                with self.subTest(direction=direction, watts=watts):
+                    sources["sensor.grid_meter"].state = str(sign * watts)
+                    now = datetime.now(timezone.utc)
+                    sources["sensor.grid_meter"].last_updated = now
+                    measured, quality = rt.native_surplus_power(now)
+                    self.assertEqual(quality, "OK")
+                    self.assertAlmostEqual(measured, expected)
         # A stale owned meter cannot be added back or treated as free kW.
         sources["sensor.actual_power"].last_updated = (
             datetime.now(timezone.utc) - timedelta(minutes=5)

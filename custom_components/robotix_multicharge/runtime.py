@@ -600,7 +600,10 @@ class MultiChargeRuntime:
             -source.value if ctl.get("grid_power_direction") == "import_positive"
             else source.value
         )
-        available = max(0.0, exported)
+        # Reconstruct the signed grid balance before owned charging. Clamp
+        # only after adding back actual owned draw: existing grid import
+        # reduces surplus, rather than disappearing from the budget.
+        available = exported
         for charger in self.configuration["chargers"]:
             if (not charger_is_active(charger)):
                 continue
@@ -620,7 +623,7 @@ class MultiChargeRuntime:
             if measured.quality != "ok":
                 return None, "OWNED_CHARGER_POWER_UNKNOWN"
             available += measured.value
-        return round(available, 6), "OK"
+        return round(max(0.0, available), 6), "OK"
 
     def defer_control_store_read(self, store):
         """Keep the original Store untouched until a transient read succeeds."""
