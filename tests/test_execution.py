@@ -4235,6 +4235,17 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         services.reconcile_observations = True
         self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
 
+    async def test_command_readback_metrics_separate_native_service_and_result(self):
+        rt, _, _ = rig()
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        self.assertEqual((await rt.executor.execute("evse", "stop"))["status"], "confirmed")
+        metrics = rt.performance_snapshot()
+        for action, service in (("start", "turn_on"), ("stop", "turn_off")):
+            self.assertEqual(metrics["command_"+action+"_readback_wait"]["count"], 1)
+            self.assertEqual(metrics["native_"+service]["count"], 1)
+            self.assertGreaterEqual(metrics["command_"+action+"_outcome"]["last_ms"],
+                                    metrics["command_"+action+"_readback_wait"]["last_ms"])
+
     async def test_measured_idle_inactive_charger_does_not_reserve_parallel_slot(self):
         rt, sources, services = rig()
         rt.configuration["chargers"].append({

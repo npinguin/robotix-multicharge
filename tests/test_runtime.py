@@ -428,6 +428,9 @@ class RuntimeTests(unittest.TestCase):
             self.assertNotIn(sensitive, rendered)
         self.assertIsNone(rt.live_state()["actual_power_kw"])
         self.assertEqual(result["execution"]["action_health"], "idle")
+        self.assertEqual(result["execution"]["command_outcome_samples_count"], 0)
+        self.assertEqual(result["execution"]["legacy_request_receipts"], 0)
+        self.assertEqual(result["execution"]["scoped_request_receipts"], 0)
         self.assertEqual(result["performance"]["full_refresh"]["count"], 1)
         rt.executor._inflight["car"] = "private-intent-fingerprint"
         held = build_diagnostics(rt, SimpleNamespace(source="user", version=1), captured_at=NOW)

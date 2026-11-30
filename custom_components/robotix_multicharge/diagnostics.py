@@ -83,6 +83,7 @@ def build_diagnostics(runtime, entry, captured_at=None):
     effective = {row["id"]: runtime.executor.effective_charger(row) for row in cfg["chargers"]}
     grids = {uid: charger_operating_grid(row) for uid, row in effective.items()}
     executor = runtime.executor
+    timings = runtime.performance_snapshot()
     live = runtime.live_state()
     settings_action = runtime.settings_action_snapshot()
     pending = getattr(entry, "options", {}).get("pending_configuration") is not None
@@ -237,6 +238,10 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "inflight_intent_count": len(executor._inflight),
             "unresolved_intent_holds": [_alias(uid) for uid in sorted(executor.unresolved_intent_keys())],
             "command_receipt_count": len(executor._requests),
+            "legacy_request_receipts": len(executor._requests),
+            "scoped_request_receipts": len(executor._epoch_requests),
+            "command_outcome_samples_count": sum(row["count"] for key, row in timings.items()
+                                                 if key.startswith("command_") and key.endswith("_outcome")),
             "session_receipt_count": len(executor._session_history),
             "accepted_slot_count": len(executor._accepted_history),
             "pending_protective_tasks": sum(not task.done() for task in executor._source_stop_tasks.values()),
@@ -300,7 +305,7 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "projected_days": len(runtime._daily_costs),
             "pending_slices": sum(len(rows) for rows in runtime._archive_pending.values()),
         },
-        "performance": runtime.performance_snapshot(),
+        "performance": timings,
         "performance_context": {
             "started_at": runtime._performance_started_at.isoformat(),
             "recorder_workload": dict(runtime._recorder_workload),
