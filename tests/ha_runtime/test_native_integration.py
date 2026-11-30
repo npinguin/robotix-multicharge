@@ -524,7 +524,11 @@ async def test_native_concurrent_exact_recorder_reads_share_only_running_query(
     metrics = runtime.performance_snapshot()
     assert metrics["recorder_query"]["count"] == 1
     assert metrics["history_quarter_projection_worker"]["count"] == 2
-    assert metrics["history_quarter_projection_queue"]["count"] == 2
+    # The dependent projections share one executor dispatch per request.
+    # The cancelled waiter must neither dispatch nor publish worker timings.
+    for part in ("queue", "worker", "resume"):
+        assert metrics["history_executor_" + part]["count"] == 2
+    assert metrics["history_executor"]["count"] == 2
     assert runtime._recorder_inflight == {}
     # A later identical request must see new Recorder evidence; different
     # exact boundaries must also cause a separate query.
