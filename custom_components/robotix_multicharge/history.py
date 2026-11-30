@@ -1446,10 +1446,11 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
                           if asset is not None and a < right and b > left}
                 for asset in owners:
                     groups["asset"][asset]["session_expected_seconds"] += (right-left).total_seconds()
-            if not entity:
-                continue
+            # A configured energy-only owner can independently prove exact
+            # cumulative increments. Missing instantaneous power remains
+            # unknown; the same meter-gap qualification as the chart applies.
             if entity not in power_cache:
-                spans = _power_spans(historical.get(entity, ()), first, last)
+                spans = _power_spans(historical.get(entity, ()) if entity else (), first, last)
                 power_cache[entity] = (spans, [row[0] for row in spans])
             spans, span_edges = power_cache[entity]
             index = max(0, bisect_right(span_edges, start)-1)

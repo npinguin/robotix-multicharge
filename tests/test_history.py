@@ -500,6 +500,30 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(period(pending["2026-11-22"]["projections"][key])
                          ["confirmed_session_coverage"]["quality"], "unknown")
 
+    def test_energy_only_owner_finance_matches_exact_quarter_without_fabricated_power(self):
+        first = NOW-timedelta(minutes=15)
+        cfg = {"chargers": [{"id": "a"}], "assets": [{"id": "car"}]}
+        bindings = {"a": [{"start": None, "entity": None}]}
+        meters = {"a": [{"start": None, "entity": "sensor.meter"}]}
+        states = {"sensor.meter": [recorded(first, 10, "kWh"), recorded(NOW, 10.5, "kWh")]}
+        receipt = {"charger_id": "a", "asset_id": "car", "started_at": first.isoformat(),
+                   "ended_at": NOW.isoformat(), "physical_stop_confirmed": True}
+        quotes = [self._price(first, NOW, 0.4)]
+        groups = mod.daily_costs(states, bindings, cfg, first, NOW, quotes, [receipt],
+                                 energy_bindings=meters)
+        self.assertEqual(groups["charger"]["a"]["observed_seconds"], 900)
+        self.assertAlmostEqual(groups["asset"]["car"]["observed_energy_kwh"], 0.5)
+        rows = mod.reconciled_quarter_history(states, bindings, meters, {"a"},
+                                             [receipt], None, first, NOW, NOW)
+        self.assertEqual(rows[0]["quality"], "measured_energy_delta")
+        self.assertAlmostEqual(rows[0]["actual_energy_kwh"], 0.5)
+        # A missing endpoint or reset is still unknown, never filled with zero.
+        for final in (None, recorded(NOW, 9, "kWh")):
+            raw = {"sensor.meter": [recorded(first, 10, "kWh")] + ([final] if final else [])}
+            missing = mod.daily_costs(raw, bindings, cfg, first, NOW, quotes,
+                                      [receipt], energy_bindings=meters)
+            self.assertEqual(missing["charger"]["a"]["observed_seconds"], 0)
+
     def test_meter_repair_skips_dense_complete_power_and_retains_exact_gap(self):
         from unittest.mock import patch
         start = NOW-timedelta(minutes=30)
