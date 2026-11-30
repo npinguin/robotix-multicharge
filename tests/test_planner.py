@@ -391,6 +391,23 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(partial.economics["estimated_cost"], 0.14)
         self.assertEqual(partial.economics["modeled_solar_kwh"], 0.5)
 
+    def test_solar_mode_valued_by_export_only_not_import(self):
+        ctl, chargers = build(n=1, power=4, limit=4)
+        q = timedelta(minutes=15)
+        request = [demand(0,kwh=1,deadline=NOW+q)]
+        solar = (PowerLimitSlot(NOW,NOW+q,4),)
+        rates = (PriceSlot(NOW,NOW+q,.30,"EUR"),)
+        missing = compile_plan(ctl,chargers,request,NOW,mode="Solar",
+                               solar=solar,tariffs={"c0":rates})
+        self.assertEqual(missing.coverage["c0"],"COMPLETE")
+        self.assertIsNone(missing.economics["estimated_cost"])
+        export = (PriceSlot(NOW,NOW+q,.08,"EUR"),)
+        valued = compile_plan(ctl,chargers,request,NOW,mode="Solar",
+                              solar=solar,export_tariffs=export)
+        self.assertEqual(valued.economics["estimated_cost"],.08)
+        self.assertEqual(valued.economics["modeled_solar_kwh"],1)
+        self.assertEqual(valued.economics["valuation"],"solar_opportunity")
+
     def test_existing_physical_owner_reservation_cannot_be_allocated_twice(self):
         from multicharge_plan_test.contracts import PlannedChargeSlot
 

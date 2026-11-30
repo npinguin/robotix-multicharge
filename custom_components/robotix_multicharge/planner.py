@@ -965,7 +965,10 @@ def compile_plan(
         by_quarter = {}
         for row in candidate.plan.slots:
             quote = indexed((tariffs or {}).get(row.charger_uid, ())).get(row.start)
-            if quote is None or (row.strategy == "solar" and mode != "Automatic"):
+            if mode == "Solar":
+                # Solar-only is valued by foregone export, never import.
+                quote = export_index.get(row.start)
+            if quote is None:
                 return None
             bases.add((quote.currency, quote.basis))
             by_quarter.setdefault(row.start, []).append((row.expected_power_kw, quote))
@@ -973,7 +976,13 @@ def compile_plan(
             power = sum(value for value, _ in rows)
             source = solar_index.get(stamp) if mode == "Automatic" else None
             available = max(0.0, source.max_charging_kw-reserved_kw.get(stamp, 0.0)) if source else 0.0
-            if available > 1e-9:
+            if mode == "Solar":
+                # The ordinary allocator already ensures qualified surplus
+                # for each reservation. The export quote is the marginal
+                # value of the full planned draw in this explicit mode.
+                total += sum(value/4 * quote.effective_price_per_kwh for value, quote in rows)
+                solar_energy += power/4
+            elif available > 1e-9:
                 # Shared solar belongs to the site quarter, not whichever
                 # charger ID happens to sort first. Distinct import rates
                 # would need qualified source attribution, not an arbitrary split.
@@ -1179,6 +1188,10 @@ def compile_plan(
     return replace(assessment, economics={
         "quality": "qualified_estimate" if final_cost is not None else "unavailable",
         "scope": "modeled_energy_only",
+        "valuation": ("solar_opportunity" if mode == "Solar" else
+                      "site_marginal_energy" if mode == "Automatic" else "import_tariff_reference"),
+        "all_goals_covered": all(value in ("COMPLETE", "NOT_REQUIRED")
+                                 for value in assessment.coverage.values()),
         "baseline_kind": "initial_proposal_same_inputs",
         "solar_forecast_quarters": len(solar_index),
         "export_tariff_quarters": len(export_index),
@@ -1186,7 +1199,7 @@ def compile_plan(
         "estimated_cost": round(final_cost[0], 6) if final_cost is not None else None,
         "currency": final_cost[1][0] if final_cost is not None else None,
         "price_basis": final_cost[1][1] if final_cost is not None else None,
-        "modeled_solar_kwh": round(final_cost[2], 6) if final_cost is not None and mode == "Automatic" else None,
+        "modeled_solar_kwh": round(final_cost[2], 6) if final_cost is not None and mode in ("Automatic", "Solar") else None,
         "baseline_cost": round(original_cost[0], 6) if comparable else None,
         "baseline_comparable": comparable,
         "estimated_saving": round(original_cost[0]-final_cost[0], 6) if comparable else None,

@@ -87,6 +87,21 @@ const costDisplay=new Card();
 assert.ok(costDisplay.formatCost({cost:-1.25,currency:"EUR",basis:"spot"}).includes("-"),"Negative reference prices remain negative");
 assert.ok(costDisplay.formatCost({cost:null,covered_cost:0.75,currency:"EUR",basis:"variable_reference"}).includes("Partial coverage"),"Partial amount stays qualified");
 assert.ok(costDisplay.formatCost({cost:null,currency:"EUR"}).includes("Unknown"),"Missing cost is not zero");
+const economicBox=new Element("div");
+costDisplay.planEconomicLine(economicBox,{estimated_cost:0.225,currency:"EUR",price_basis:"effective",
+  baseline_comparable:true,estimated_saving:0.05,planned_runs:2,all_goals_covered:true});
+const economicsText=economicBox.children[0].children.map(x=>x.textContent).join(" ");
+assert.ok(economicsText.includes("Full plan")&&economicsText.includes("Difference vs initial plan"));
+assert.ok(economicsText.includes("Not a bill or measured saving"));
+const unknownEconomic=new Element("div");
+costDisplay.planEconomicLine(unknownEconomic,{estimated_cost:null,baseline_comparable:false,planned_runs:1});
+assert.ok(unknownEconomic.children[0].children[0].textContent.includes("Cost valuation unavailable"));
+assert.ok(!unknownEconomic.children[0].children[1].textContent.includes("Difference vs initial plan"));
+const lifecycleBox=new Element("div");
+costDisplay.financePeriodRow(lifecycleBox,"Site total",{days_expected:3,days_available:1,
+  monitoring_lifecycle:{missing_days_before_entry_creation:1,missing_days_since_entry_creation:1}});
+assert.ok(lifecycleBox.children[0].children.some(x=>x.textContent.includes("Missing days before entry creation 1")
+  &&x.textContent.includes("Missing days since entry creation 1")));
 const Panel=customElements.get("robotix-multicharge-panel");
 assert.ok(Panel,"native HA sidebar panel element registered");
 const version=JSON.parse(fs.readFileSync(path.join(__dirname,"../custom_components/robotix_multicharge/manifest.json"),"utf8")).version;

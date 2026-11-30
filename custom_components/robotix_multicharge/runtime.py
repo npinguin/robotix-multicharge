@@ -1191,7 +1191,7 @@ class MultiChargeRuntime:
             self.hass, setting.get("export_price_entity"), at,
         )
         export_tariffs, export_tariff_quality = (), "NOT_SELECTED"
-        if setting.get("export_price_entity") and setting["mode"] == "Automatic":
+        if setting.get("export_price_entity") and setting["mode"] in ("Automatic", "Solar"):
             export_tariffs, export_tariff_quality = intervals(
                 self.hass, setting["export_price_entity"], "price", at,
             )
