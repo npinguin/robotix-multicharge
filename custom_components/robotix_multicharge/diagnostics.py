@@ -10,7 +10,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from hashlib import sha256
 
-from .configuration import charger_is_active, charger_operating_grid
+from .configuration import (charger_is_active, charger_operating_grid,
+                            configuration_revision, saved_configuration)
 from .source_evidence import number
 from .const import DOMAIN, DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
 
@@ -43,6 +44,30 @@ def _action(row):
     }
 
 
+def _finance_evidence(runtime):
+    """Bounded projection of the exact existing owner totals; no Recorder read."""
+    fields = ("start", "end", "quality", "coverage_reasons", "days_available",
+              "days_expected", "days_partial", "expected_seconds", "observed_seconds",
+              "observed_energy_kwh", "covered_energy_kwh", "unpriced_energy_kwh",
+              "unattributed_energy_kwh", "cost", "covered_cost", "basis", "currency")
+    return {kind: {_alias(uid): {period: {field: row[field] for field in fields if field in row}
+                               for period, row in periods.items()
+                               if period in ("today", "month", "year")}
+                   for uid, periods in owners.items()}
+            for kind, owners in runtime.period_costs.items()}
+
+
+def _meter_metadata(hass, entity):
+    state = hass.states.get(entity) if entity else None
+    attrs = getattr(state, "attributes", {})
+    # Whitelist only standard metadata values, never arbitrary attributes.
+    allowed = {"unit_of_measurement": ("Wh", "kWh", "MWh"),
+               "device_class": ("energy",),
+               "state_class": ("total", "total_increasing", "measurement")}
+    return {key: attrs[key] if attrs.get(key) in values else None
+            for key, values in allowed.items()}
+
+
 def build_diagnostics(runtime, entry, captured_at=None):
     """Structured, bounded facts for user-initiated incident export.
 
@@ -59,6 +84,9 @@ def build_diagnostics(runtime, entry, captured_at=None):
     executor = runtime.executor
     live = runtime.live_state()
     settings_action = runtime.settings_action_snapshot()
+    pending = getattr(entry, "options", {}).get("pending_configuration") is not None
+    saved_revision = (configuration_revision(saved_configuration(entry))
+                      if pending else live["configuration_revision"])
     sessions = executor.session_snapshot()
     checkpoint_holds = {
         session.get("asset_id") or f"charger:{uid}"
@@ -76,6 +104,8 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "config_entry_schema_version": getattr(entry, "version", None),
             "active": runtime.active,
             "configuration_revision": live["configuration_revision"],
+            "saved_configuration_revision": saved_revision,
+            "configuration_pending": pending,
         },
         "controller": {
             "id": _alias(cfg["controller"]["id"]),
@@ -156,6 +186,8 @@ def build_diagnostics(runtime, entry, captured_at=None):
                        for key in ("connected", "power_kw", "session")},
                     "energy_meter": _evidence(number(
                         runtime.hass, effective[uid].get("energy_entity"), "energy", when)),
+                    "energy_meter_metadata": _meter_metadata(
+                        runtime.hass, effective[uid].get("energy_entity")),
                 }
                 for uid, readings in obs.get("chargers", {}).items() if uid in effective
             },
@@ -236,6 +268,12 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "completed_sessions": [
                 _action(row) for row in runtime.executor.completed_sessions(limit=200)
             ],
+        },
+        "finance_coverage": {
+            "snapshot_at": (runtime._cost_snapshot_at.isoformat()
+                            if runtime._cost_snapshot_at else None),
+            "snapshot_current": runtime._session_cost_identity == runtime._current_session_cost_identity(),
+            "periods": _finance_evidence(runtime),
         },
         "finance_retention": {
             "pending_days": len(runtime._archive_pending),

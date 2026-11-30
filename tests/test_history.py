@@ -356,6 +356,10 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertIsNone(site["month"]["cost"])
         self.assertAlmostEqual(site["month"]["covered_cost"], 0.25)
         self.assertIsNone(periods["asset"]["old"]["today"]["cost"])
+        self.assertEqual(periods["asset"]["old"]["today"]["coverage_reasons"],
+                         ["ASSET_ATTRIBUTION_UNRESOLVED"])
+        self.assertEqual(site["today"]["coverage_reasons"], [])
+        self.assertEqual(site["month"]["coverage_reasons"], ["HISTORY_DAYS_MISSING"])
         self.assertAlmostEqual(periods["asset"]["old"]["today"]["covered_cost"], 0.1)
 
     def test_overlapping_historic_power_claim_is_not_double_counted(self):
@@ -407,6 +411,7 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         partial = mod.civil_period_costs({"2025-12-31": days["2025-12-31"]}, available,
             {"selected": ["2025-12-31"]}, incomplete_days={"2025-12-31"})["controller"]["site"]["selected"]
         self.assertEqual(partial["observed_energy_kwh"], 2)
+        self.assertEqual(partial["coverage_reasons"], ["ARCHIVE_SLICES_MISSING"])
         self.assertIsNone(partial["cost"])
         self.assertEqual(partial["days_partial"], 1)
         with self.assertRaises(ValueError):

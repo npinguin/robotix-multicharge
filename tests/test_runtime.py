@@ -405,6 +405,11 @@ class RuntimeTests(unittest.TestCase):
             rt, SimpleNamespace(source="user", version=1), captured_at=NOW
         )
         rendered = json.dumps(result)
+        self.assertFalse(result["integration"]["configuration_pending"])
+        self.assertEqual(result["integration"]["saved_configuration_revision"],
+                         result["integration"]["configuration_revision"])
+        self.assertIn("energy_meter_metadata", next(iter(result["observations"]["chargers"].values())))
+        self.assertEqual(result["finance_coverage"]["periods"], {})
         self.assertEqual(result["schema_major"], 1)
         self.assertEqual(result["observations"]["chargers"][
             next(iter(result["observations"]["chargers"]))

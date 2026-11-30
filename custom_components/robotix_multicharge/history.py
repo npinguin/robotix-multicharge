@@ -746,6 +746,10 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
             continue
         duration = (b-a).total_seconds()/60
         metrics = {"elapsed_minutes": round(duration, 3)}
+        # Elapsed time is not draw duration. Retain independently observed
+        # power coverage even when the original receipt has measured kWh.
+        metrics["power_coverage"] = {"expected_seconds": round((b-a).total_seconds(), 3),
+                                     "observed_seconds": 0.0}
         energy = receipt.get("actual_energy_kwh")
         if type(energy) in (int, float) and isfinite(energy) and energy >= 0:
             metrics["average_power_kw"] = round(energy*60/duration, 6)
@@ -776,6 +780,8 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                      if source and not source_shared else [])
             segments = [span for span in spans if span[2] is not None]
             complete_power = bool(spans) and len(segments) == len(spans)
+            metrics["power_coverage"]["observed_seconds"] = round(sum(
+                (right-left).total_seconds() for left, right, _ in segments), 3)
             if complete_power:
                 metrics["peak_power_kw"] = round(max(power for _, _, power in segments), 6)
                 measured = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
@@ -1513,7 +1519,23 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=()):
                             and bucket["unpriced_energy_kwh"] < 0.000001
                             and (kind != "asset" or bucket["unattributed_energy_kwh"] < 0.000001)
                             and bucket["expected_seconds"] > 0)
+                coverage_reasons = []
+                if present != len(keys):
+                    coverage_reasons.append("HISTORY_DAYS_MISSING")
+                if partial_days:
+                    coverage_reasons.append("ARCHIVE_SLICES_MISSING")
+                if bucket["expected_seconds"] <= 0:
+                    coverage_reasons.append("NO_MONITORED_INTERVAL")
+                elif bucket["expected_seconds"]-bucket["observed_seconds"] > 0.001:
+                    coverage_reasons.append("PHYSICAL_OBSERVATION_GAPS")
+                if bucket["unpriced_energy_kwh"] >= 0.000001:
+                    coverage_reasons.append("TARIFF_COVERAGE_GAPS")
+                if kind == "asset" and bucket["unattributed_energy_kwh"] >= 0.000001:
+                    coverage_reasons.append("ASSET_ATTRIBUTION_UNRESOLVED")
+                if len(values) > 1:
+                    coverage_reasons.append("MIXED_PRICE_BASIS_OR_CURRENCY")
                 row = {
+                    "coverage_reasons": coverage_reasons,
                     "start": days[keys[0]][0].isoformat(),
                     "end": days[keys[-1]][1].isoformat(),
                     "days_available": present, "days_expected": len(keys),
