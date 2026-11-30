@@ -359,7 +359,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const noWrites=services.length===0&&requests.every(req=>req.type==="robotix_multicharge/get_plan")&&requests.length===before;
     document.getElementById("smoke-result").textContent=JSON.stringify({render:true,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),basic,advanced,advancedPlan,expertPlan,expertYaml,expertOwner,authorized,basicAgain,persisted:preference.detailLevel==="Basic",noWrites});return;
   }
-  let navigationReset=true,financeCompact=true,visibleSafety=true;
+  let navigationReset=true,financeCompact=true,visibleSafety=true,runtimeEvidence=true;
   if(view==="overview"&&count){
     const root=card.shadowRoot;
     const finance=[...root.querySelectorAll('button[data-finance-owner]')];
@@ -404,6 +404,40 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const stop=[...root.querySelectorAll(`[data-mc-object="asset:${target.asset}"] button`)].find(b=>b.textContent==="Stop charging");
     visibleSafety=role==="admin"?!!stop&&!stop.disabled&&stop.getBoundingClientRect().height>0:!stop;
     delete data.command_capabilities[target.id];observations.chargers[target.id].power_kw=originalPower;card.render();
+    if(count>=4){
+      const charging=devices[0],idle=devices[1],oldLive=data.live,oldSlots=data.slots,oldGoals=data.goal_assessments;
+      const oldState=data.charger_states[charging.id],oldPower=observations.chargers[charging.id].power_kw;
+      const oldAssetPower=observations.assets[charging.asset].effective_power_kw;
+      const now=Date.now();
+      data.live={active_chargers:count,connected_chargers:null,charging_chargers:null,actual_power_kw:null,
+        configured_chargers:count,observed_connected_chargers:2,observed_connection_chargers:count-1,
+        observed_power_subtotal_kw:3.5,observed_power_chargers:count-1,observed_charging_chargers:1};
+      data.charger_states[charging.id]={...oldState,operational_status:{status:"charging"},asset_operational_status:{status:"charging"},charging_session:"charging"};
+      observations.chargers[charging.id].power_kw={quality:"ok",value:3.5};
+      observations.assets[charging.asset].effective_power_kw={quality:"ok",value:3.5};
+      data.slots=[{charger_id:charging.id,asset_id:charging.asset,proposed_power_kw:3.45,start:new Date(now+900000).toISOString(),end:new Date(now+1800000).toISOString()},
+        {charger_id:idle.id,asset_id:idle.asset,proposed_power_kw:1.6,start:new Date(now+3600000).toISOString(),end:new Date(now+4500000).toISOString()}];
+      data.goal_assessments={[charging.id]:{asset_id:charging.asset,status:"planned",conditional:false,planned_finish_at:new Date(now+3600000).toISOString()}};
+      card.render();
+      const metric=root.querySelector(".site-metrics .metric"),next=root.querySelector("[data-mc-next-action]");
+      runtimeEvidence=metric?.querySelector(".value")?.textContent==="3.50 kW"&&
+        metric.querySelector("[data-observed-power]")?.textContent==="Partial coverage"&&
+        metric.getAttribute("title")==="Partial coverage · "+(count-1)+" / "+count&&
+        metric.getBoundingClientRect().height>0&&
+        root.querySelector(".site-counts")?.textContent.includes("Charging now · 1 · Partial coverage")&&
+        next?.textContent.includes("Charging · "+assets[0].name+" · Planned finish")&&
+        next.textContent.includes("Next planned session · "+idle.name)&&!next.textContent.includes("Next planned session · "+charging.name);
+      data.live={...data.live,observed_power_chargers:0,observed_power_subtotal_kw:0,observed_charging_chargers:null};
+      data.charger_states[charging.id]=oldState;observations.chargers[charging.id].power_kw={quality:"stale",value:null,reason:"SOURCE_STALE"};
+      card.render();
+      const emptyMetric=root.querySelector(".site-metrics .metric");
+      runtimeEvidence=runtimeEvidence&&emptyMetric?.querySelector(".value")?.textContent==="Unknown"&&
+        emptyMetric.querySelector("[data-observed-power]")?.hidden&&root.textContent.includes("Data not up to date");
+      data.live=oldLive;data.slots=oldSlots;data.goal_assessments=oldGoals;
+      observations.chargers[charging.id].power_kw=oldPower;
+      observations.assets[charging.asset].effective_power_kw=oldAssetPower;
+      card.render();
+    }
   }
   if(view==="setup"){
     const c=devices[0];c.kind="variable_current";c.control_entity="switch.native_evse";
@@ -916,7 +950,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   const toggle=chartLegend?.querySelector("button");
   if(toggle)toggle.click();
   const report={
-    count,role,view,viewport:innerWidth,navigationReset,financeCompact,visibleSafety,
+    count,role,view,viewport:innerWidth,navigationReset,financeCompact,visibleSafety,runtimeEvidence,
     render:!!frame,frameWidth:Math.round(rect?.width||0),
     documentWidth:document.documentElement.scrollWidth,
     tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),

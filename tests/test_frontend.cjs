@@ -2371,6 +2371,13 @@ async function main(){
   liveData.charger_states.drive.asset_operational_status={status:"idle"};
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Next planned session ·"),"A proposal alone does not establish charging");
+  // A stale observation is not a measured zero or a generic offline state.
+  liveData.observations.chargers.drive.power_kw={quality:"stale",value:null,reason:"SOURCE_STALE"};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Data not up to date"));
+  liveData.observations.chargers.drive.power_kw={quality:"unavailable",value:null,reason:"SOURCE_UNAVAILABLE"};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Unavailable"));
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

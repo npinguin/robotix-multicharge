@@ -480,12 +480,18 @@ function mcMetric(label,value,qualification="",tone="",action=null){
   if(qualification)cell.append(mcEl("p","muted small",mcTr(qualification)));
   return cell;
 }
+function mcObservationMissing(observation){
+  if(observation?.reason==="SOURCE_NOT_SELECTED")return mcTr("Not configured");
+  if(observation?.quality==="stale")return mcTr("Data not up to date");
+  if(observation?.quality==="unavailable")return mcTr("Unavailable");
+  return mcTr("Unknown");
+}
 function mcPowerValue(observation){
   return observation?.quality==="ok"&&Number.isFinite(observation.value)
-    ?observation.value.toFixed(2)+" kW":mcTr("Unknown");
+    ?observation.value.toFixed(2)+" kW":mcObservationMissing(observation);
 }
 function mcValue(observation, suffix) {
-  if (!observation || observation.quality !== "ok" || observation.value === null || observation.value === undefined) return mcTr("Unknown");
+  if (!observation || observation.quality !== "ok" || observation.value === null || observation.value === undefined) return mcObservationMissing(observation);
   if (typeof observation.value === "boolean") return mcTr(observation.value ? "Connected" : "Disconnected");
   return String(observation.value) + (suffix || "");
 }
@@ -2614,7 +2620,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       ["Solar production",mcValue(sources.solar_power," kW"),sources.solar_power],
       ["Home consumption",mcValue(sources.home_power," kW"),sources.home_power],
       ["Grid power",mcValue(sources.grid_power," kW"),sources.grid_power]
-    ]){const tone=value==="Unknown"||value==="Unavailable"?"quiet":
+    ]){const tone=(source&&source.quality!=="ok")||value==="Unknown"||value==="Unavailable"?"quiet":
         key==="Solar production"?"solar":key==="Actual power"&&active>0?"good":"";
       const el=mcMetric(key,value,"",tone);
       if(key==="Actual power"){
@@ -2641,7 +2647,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
       if(source&&source.quality!=="ok"){
         const last=source.last_reported_value;
-        el.append(mcEl("p","muted small",typeof last==="number"?mcTr("Last reported")+" "+last+" kW · "+mcReason(source.reason):mcReason(source.reason)));
+        const explanation=mcReason(source.reason);
+        el.setAttribute("title",explanation);
+        if(typeof last==="number")el.append(mcEl("p","muted small",mcTr("Last reported")+" "+last+" kW"));
       }
       metrics.append(el);
     }
@@ -2734,14 +2742,18 @@ class RobotixMultiChargeCard extends HTMLElement {
       for(const charger of standalone)cards.append(this.overviewChargerCard(charger));
       container.append(cards);
     }
-    const next=mcEl("div","card");next.append(mcEl("h3","","Next action"));
+    const next=mcEl("div","card");next.setAttribute("data-mc-next-action","");next.append(mcEl("h3","","Next action"));
     const nextHeadline=mcEl("div");next.append(nextHeadline);
     this.liveUpdate(()=>{
       const current=this._data,currentChargers=current.configuration?.chargers||[],currentAssets=current.configuration?.assets||[];
       const now=Date.now();
       const drawing=currentChargers.filter(ch=>current.charger_states?.[ch.id]?.operational_status?.status==="charging");
+      const nextSlot=(current.slots||[]).filter(slot=>Number.isFinite(slot.proposed_power_kw)&&slot.proposed_power_kw>0&&Date.parse(slot.end)>now&&
+        !drawing.some(ch=>ch.id===slot.charger_id)&&!current.active_sessions?.[slot.charger_id]).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
+      const nextCharger=currentChargers.find(ch=>ch.id===nextSlot?.charger_id);
+      const nextText=nextSlot&&current.status!=="unavailable"?mcTr("Next planned session")+" · "+(nextCharger?.name||nextSlot.charger_id)+" · "+mcTime(nextSlot.start,current.timezone):null;
       if(drawing.length){
-        nextHeadline.replaceChildren(...drawing.map(ch=>{
+        const headlines=drawing.map(ch=>{
           const state=current.charger_states[ch.id];
           const asset=state.asset_operational_status?.status==="charging"?currentAssets.find(a=>a.id===ch.asset):null;
           const goal=current.goal_assessments?.[ch.id];
@@ -2749,14 +2761,14 @@ class RobotixMultiChargeCard extends HTMLElement {
             ["planned","achievable"].includes(goal.status)&&Date.parse(goal.planned_finish_at)>now
             ?" · "+mcTr("Planned finish")+" "+mcTime(goal.planned_finish_at,current.timezone):"";
           return mcEl("p","",mcTr("Charging")+" · "+(asset?.name||ch.name)+finish);
-        }));
+        });
+        if(nextText)headlines.push(mcEl("p","small",nextText));
+        nextHeadline.replaceChildren(...headlines);
         return;
       }
-      const nextSlot=(current.slots||[]).filter(slot=>Number.isFinite(slot.proposed_power_kw)&&slot.proposed_power_kw>0&&Date.parse(slot.end)>now).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
-      const nextCharger=currentChargers.find(ch=>ch.id===nextSlot?.charger_id);
       const normalIdle=new Set(["USER_PAUSED","DISCONNECTED","NO_ASSIGNED_ASSET","TARGET_MET","CHARGER_INACTIVE"]);
       const hasBlocker=currentChargers.some(ch=>current.charger_states?.[ch.id]?.operational_status?.status==="problem")||Object.entries(current.reasons||{}).some(([uid,reason])=>reason!=="PROPOSED"&&!normalIdle.has(reason)&&currentChargers.some(ch=>ch.id===uid&&ch.asset));
-      nextHeadline.replaceChildren(mcEl("p","",!currentChargers.length?"Configure a charger to begin":current.status==="unavailable"&&hasBlocker?"Not ready":nextSlot&&current.status!=="unavailable"?mcTr("Next planned session")+" · "+(nextCharger?.name||nextSlot.charger_id)+" · "+mcTime(nextSlot.start,current.timezone):"No active plan"));
+      nextHeadline.replaceChildren(mcEl("p","",!currentChargers.length?"Configure a charger to begin":current.status==="unavailable"&&hasBlocker?"Not ready":nextText||"No active plan"));
     });
     if(!chargers.length&&this.canEditSettings())
       next.append(mcButton(mcTr("Add charger"),()=>{
@@ -3277,6 +3289,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const current=this.liveCharger(charger,assetId);
       const power=this._data.observations?.chargers?.[current?.id]?.power_kw;
       value.textContent=mcPowerValue(power);
+      value.setAttribute("title",power?.quality==="ok"?"":mcReason(power?.reason));
       const attributed=this._data.observations?.assets?.[assetId]?.effective_power_kw;
       attribution.hidden=assetId===null||power?.quality!=="ok"||!(power.value>0)||attributed?.quality==="ok";
       attribution.textContent=attribution.hidden?"":mcTr("Effective charging power")+" · "+mcTr("Unknown");
