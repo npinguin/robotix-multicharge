@@ -334,7 +334,7 @@ async def verify_keyboard(chrome, base):
                             for event in ("keyDown", "keyUp"):
                                 await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
                                           code="Enter", windowsVirtualKeyCode=13,
-                                          **({"text": "\\r"} if event == "keyDown" else {}))
+                                          **({"text": "\r"} if event == "keyDown" else {}))
                             for _ in range(20):
                                 if await evaluate(f'{fold}.open') == expected:
                                     break
