@@ -359,6 +359,21 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(partial.economics["estimated_cost"], 0.14)
         self.assertEqual(partial.economics["modeled_solar_kwh"], 0.5)
 
+    def test_existing_physical_owner_reservation_cannot_be_allocated_twice(self):
+        from multicharge_plan_test.contracts import PlannedChargeSlot
+
+        ctl, chargers = build(n=2, power=2, limit=4)
+        q = timedelta(minutes=15)
+        prices = (PriceSlot(NOW, NOW+q, 0.10, "EUR"),
+                  PriceSlot(NOW+q, NOW+2*q, 0.20, "EUR"))
+        reserved = (PlannedChargeSlot(charger_uid="c0", asset_uid="a0",
+                                      start=NOW, end=NOW+q, power_kw=2),)
+        plan = compile_plan(ctl, chargers, [demand(0, kwh=0.5, deadline=NOW+2*q)],
+                            NOW, mode="Economy", tariffs={"c0": prices},
+                            reserved_slots=reserved)
+        self.assertEqual(plan.coverage["c0"], "COMPLETE")
+        self.assertEqual(plan.plan.slots[0].start, NOW+q)
+
     def test_economy_alternative_uses_expected_draw_not_reserved_power(self):
         controller = ChargeController(uid="home", name="Home", max_parallel=1,
                                       max_group_power_kw=4)

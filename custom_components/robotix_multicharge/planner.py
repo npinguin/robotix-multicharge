@@ -567,7 +567,9 @@ def compile_plan(
                     missing_solar = True
                     continue
                 cap = min(cap, source.max_charging_kw)
-            if len(active.get(slot, ())) >= controller.max_parallel:
+            # Existing reservations can include this exact physical owner.
+            # Never allocate a second charge to a reserved charger.
+            if uid in active.get(slot, ()) or len(active.get(slot, ())) >= controller.max_parallel:
                 continue
             remaining_kw = cap - used_kw.get(slot, 0.0)
             if demand.max_power_kw is not None:
@@ -937,12 +939,13 @@ def compile_plan(
     # Compare whole-site proposals, not just the first charger in ID/deadline
     # order. Every alternative uses the same admission and allocation code;
     # deadlines stay hard constraints even when processing order changes.
-    economic_compare = (mode in ("Economy", "Automatic") and not _recovery_ids
-                        and bool(ranked)
-                        and all(value in ("COMPLETE", "NOT_REQUIRED") for value in coverage.values())
-                        and all(d.minimum_priority_kwh == 0 and d.low_soc_priority_kwh == 0
-                                and d.low_price_trigger_per_kwh is None
-                                and d.remaining_budget_amount is None for d in ranked))
+    ordinary_economics = (mode in ("Economy", "Automatic") and not _recovery_ids
+                          and bool(ranked)
+                          and all(d.minimum_priority_kwh == 0 and d.low_soc_priority_kwh == 0
+                                  and d.low_price_trigger_per_kwh is None
+                                  and d.remaining_budget_amount is None for d in ranked))
+    economic_compare = (ordinary_economics
+                        and all(value in ("COMPLETE", "NOT_REQUIRED") for value in coverage.values()))
 
     def comparable_cost(candidate):
         total, bases, solar_energy = 0.0, set(), 0.0
@@ -1037,7 +1040,7 @@ def compile_plan(
     if not _constrained_first and (economic_compare or
             any(value == "INCOMPLETE" for value in coverage.values())):
         orders = [sorted(ranked, key=constrained_order)]
-        if len(ranked) > 1 and (economic_compare or any(
+        if len(ranked) > 1 and ordinary_economics and (economic_compare or any(
                 value == "INCOMPLETE" for value in coverage.values())):
             # Scarce time windows can deserve earlier allocation even when
             # another equal-priority asset has an earlier absolute deadline.
