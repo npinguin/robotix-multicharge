@@ -85,8 +85,12 @@ def archive_bytes() -> bytes:
         and "__pycache__" not in p.parts
         and not any(part.startswith(".") for part in p.relative_to(COMPONENT).parts)
     )
-    if not files or MANIFEST not in files:
-        raise ValueError("empty or incomplete integration package")
+    license_file = ROOT / "LICENSE"
+    if not files or MANIFEST not in files or not license_file.is_file():
+        raise ValueError("integration package or original license incomplete")
+    # The source repository and downloadable ZIP share the original notice.
+    # Do not maintain a second copy of the license inside the component.
+    files = sorted([*files, license_file])
     output = io.BytesIO()
     with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
         for file in files:

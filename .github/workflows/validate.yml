@@ -32,23 +32,20 @@ jobs:
           # Native backup requirements come from the pinned installed HA package.
           python -m pip install --index-url https://pypi.org/simple $(python -c 'import homeassistant,json,pathlib; print(" ".join(json.loads((pathlib.Path(homeassistant.__file__).parent/"components/backup/manifest.json").read_text())["requirements"]))')
           python -c "from custom_components.robotix_multicharge import config_flow, plan_query, command_query, sensor, frontend, button, select, number, datetime, text, binary_sensor; assert hasattr(command_query.websocket_charge_command, '_ws_command'); assert hasattr(command_query.websocket_update_settings, '_ws_command'); assert hasattr(plan_query.websocket_get_plan, '_ws_command'); assert hasattr(button, '_SafeStopButton'); assert hasattr(sensor, '_ControllerLiveSensor'); assert hasattr(sensor, '_ChargerCurrentSensor'); assert hasattr(select, '_OwnedSelect'); assert hasattr(number, '_AssetNumber'); assert hasattr(number, '_SiteNumber'); assert hasattr(datetime, '_AssetDateTime'); assert hasattr(text, '_OwnerName'); assert hasattr(binary_sensor, '_ChargerBinary'); print('Native Home Assistant integration imports PASS')"
-      # Full Ready-PR qualification once; main keeps exact source validation.
-      # An authorized new version independently qualifies its shipped artifact
-      # in Publish HACS TEST. No publication or rollback gate is removed.
       - name: Verify actually packaged community HACS source and diagnostics on HA
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         run: python scripts/qa_hacs_artifact.py
       - name: Installed Home Assistant config entry and logical-device smoke
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         run: |
           python -m pip install --index-url https://pypi.org/simple pytest-homeassistant==2026.11.2
           # Initialize HA's httpx alias before third-party pytest plugin discovery.
           python -c 'import homeassistant; import pytest; raise SystemExit(pytest.main(["-q", "-rP", "-o", "asyncio_mode=auto", "tests/ha_runtime/test_native_integration.py"]))'
       - name: Real Chromium responsive user-journey proof
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+        if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         run: python scripts/qa_browser.py
       - name: Save visual TEST evidence
-        if: always() && (github.event_name == 'pull_request' && github.event.pull_request.draft == false)
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
         uses: actions/upload-artifact@v4
         with:
           name: multicharge-ux-browser
