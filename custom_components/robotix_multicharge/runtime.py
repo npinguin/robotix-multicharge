@@ -1607,7 +1607,8 @@ class MultiChargeRuntime:
     def live_state(self):
         """Near-real-time controller projection from native source and command evidence.
 
-        All counts are unknown if any required physical source is unavailable.
+        Complete-site counts are unknown if any required source is unavailable.
+        Separate observed subtotals retain the qualified subset and its coverage.
         Never count an unknown or unplugged charger as zero measured power.
         """
         cached = getattr(self, "_notification_live", None)
@@ -1617,8 +1618,13 @@ class MultiChargeRuntime:
         observations = self.observations.get("chargers", {})
         cables = [observations.get(c["id"], {}).get("connected") for c in chargers]
         powers = [observations.get(c["id"], {}).get("power_kw") for c in chargers]
-        cable_ok = all(item is not None and item.quality == "ok" for item in cables)
-        power_ok = all(item is not None and item.quality == "ok" for item in powers)
+        known_cables = [item for item in cables if item is not None and item.quality == "ok"]
+        known_powers = [item for item in powers if item is not None and item.quality == "ok"]
+        cable_ok = len(known_cables) == len(chargers)
+        power_ok = len(known_powers) == len(chargers)
+        connected = sum(item.value is True for item in known_cables)
+        charging = sum(item.value > 0.05 for item in known_powers)
+        power = round(sum(item.value for item in known_powers), 6)
         outcomes = self.executor.snapshot()
         actions = sorted(
             outcomes.values(),
@@ -1640,14 +1646,14 @@ class MultiChargeRuntime:
         return {
             "configured_chargers": len(chargers),
             "active_chargers": sum(charger_is_active(c) for c in chargers),
-            "connected_chargers": sum(int(e.value is True) for e in cables) if cable_ok else None,
-            "charging_chargers": sum(int(e.value > 0.05) for e in powers) if power_ok else None,
-            "actual_power_kw": round(sum(e.value for e in powers), 6) if power_ok else None,
-            "observed_power_subtotal_kw": (round(sum(e.value for e in powers if e is not None
-                                                       and e.quality == "ok"), 6)
-                                           if any(e is not None and e.quality == "ok" for e in powers)
-                                           else None),
-            "observed_power_chargers": sum(e is not None and e.quality == "ok" for e in powers),
+            "connected_chargers": connected if cable_ok else None,
+            "charging_chargers": charging if power_ok else None,
+            "actual_power_kw": power if power_ok else None,
+            "observed_connected_chargers": connected if known_cables else None,
+            "observed_connection_chargers": len(known_cables),
+            "observed_charging_chargers": charging if known_powers else None,
+            "observed_power_subtotal_kw": power if known_powers else None,
+            "observed_power_chargers": len(known_powers),
             "connection_quality": "ok" if cable_ok else "unknown",
             "power_quality": "ok" if power_ok else "unknown",
             "mode": self.configuration["controller"]["mode"],

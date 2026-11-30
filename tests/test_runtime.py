@@ -481,6 +481,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(live["connected_chargers"], 0)
         self.assertEqual(live["charging_chargers"], 0)
         self.assertEqual(live["actual_power_kw"], 0)
+        self.assertEqual(live["observed_connected_chargers"], 0)
+        self.assertEqual(live["observed_charging_chargers"], 0)
+        self.assertEqual(live["observed_connection_chargers"], 1)
         self.assertEqual(live["mode"], "Off")
         self.assertEqual(live["action_health"], "idle")
         self.assertIsNone(live["last_action"])
@@ -490,6 +493,8 @@ class RuntimeTests(unittest.TestCase):
         incomplete = rt.live_state()
         self.assertIsNone(incomplete["charging_chargers"])
         self.assertIsNone(incomplete["actual_power_kw"])
+        self.assertIsNone(incomplete["observed_charging_chargers"])
+        self.assertEqual(incomplete["observed_power_chargers"], 0)
         self.assertEqual(incomplete["power_quality"], "unknown")
         self.assertEqual(incomplete["connected_chargers"], 0)
 
@@ -525,6 +530,20 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(live["connected_chargers"])
         self.assertEqual(live["charging_chargers"], 1)
         self.assertEqual(live["actual_power_kw"], 2.3)
+        self.assertEqual(live["observed_connected_chargers"], 1)
+        self.assertEqual(live["observed_connection_chargers"], 1)
+        self.assertEqual(live["observed_charging_chargers"], 1)
+        self.assertEqual(live["observed_power_chargers"], 2)
+        data["sensor.power"].state = "unavailable"
+        data["binary_sensor.cable"].state = "off"
+        rt.refresh(NOW)
+        partial = rt.live_state()
+        self.assertIsNone(partial["connected_chargers"])
+        self.assertIsNone(partial["charging_chargers"])
+        self.assertEqual(partial["observed_connected_chargers"], 0)
+        self.assertEqual(partial["observed_charging_chargers"], 0)
+        self.assertEqual(partial["observed_power_chargers"], 1)
+        self.assertEqual(partial["observed_power_subtotal_kw"], 0)
 
     def test_rejected_settings_action_is_never_confirmed_by_matching_revision(self):
         cfg = sample()

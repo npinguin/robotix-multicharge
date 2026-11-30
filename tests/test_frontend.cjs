@@ -131,6 +131,18 @@ assert.deepEqual(financePlots[1].series[0].data.map(x=>x.y),[null,null,0.5]);
 assert.equal(financePlots[1].series[0].data[2].qualification,"Partial coverage");
 assert.deepEqual(financePlots[2].series[0].data.map(x=>x.y),[1,null,2]);
 assert.ok(content(financeGraph).includes("Hourly coverage differs"));
+const duplicateGraph=new Element("div");
+costDisplay._data.configuration.assets.push({id:"b",name:"Car",plan_color:"blue"});
+const partialEnergy={...chartRows["01"],expected_seconds:7200};
+const duplicateRange={finance_slices:[{key:"01"}],period_costs:{
+  controller:{site:{"01":partialEnergy}},asset:{a:{"01":partialEnergy},b:{"01":{...partialEnergy,expected_seconds:3600}}}
+},period_reconciliation:{}};
+costDisplay.financeChart(duplicateGraph,duplicateRange,{group:"asset",owner:""});
+const duplicatePlots=[];visit(duplicateGraph,n=>{if(n._mcSignature)duplicatePlots.push(JSON.parse(n._mcSignature));});
+assert.equal(duplicatePlots.length,2);
+assert.deepEqual(duplicatePlots[1].series.map(s=>s.name),["Car (a)","Car (b)"],"Equal display names must not merge distinct chart series");
+assert.equal(duplicatePlots[1].series[0].data[0].qualification,"Partial coverage");
+assert.equal(duplicatePlots[1].series[1].data[0].qualification,"");
 const liveProgress=new Element("div");
 costDisplay._data.active_sessions={drive:{asset_id:"a",started_at:"2026-11-30T01:00:00+01:00",actual_energy_kwh:0.5,elapsed_minutes:10,requested_kwh:2}};
 costDisplay.activeSessionDetails(liveProgress,{id:"drive"},"a");
@@ -2332,9 +2344,14 @@ async function main(){
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Partial coverage · 1.25 kW · 1 / 4"));
   assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"),"Partial evidence does not replace strict aggregate");
+  liveData.live={...liveData.live,observed_connected_chargers:1,observed_connection_chargers:2,observed_charging_chargers:0};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · Unknown · Partial coverage · 1 (2 / 4)"));
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown · Partial coverage · 0 (1 / 4)"));
   liveData.live={...liveData.live,observed_power_subtotal_kw:0,observed_power_chargers:0};
   liveCard.render();
   assert.ok(!content(liveCard.shadowRoot).includes("Partial coverage · 0.00 kW · 0 / 4"),"No coverage is not measured zero");
+  assert.ok(!content(liveCard.shadowRoot).includes("Partial coverage · 0 (0 / 4)"),"No coverage is not an observed zero count");
   liveData.live={active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:1.75};
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · 1"));

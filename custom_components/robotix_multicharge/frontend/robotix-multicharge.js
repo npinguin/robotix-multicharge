@@ -33,6 +33,13 @@ function mcTr(value){
   const raw=String(value);
   return MC_TEXT[mcLanguage]?.[raw]||raw;
 }
+function mcFinanceOwnerName(uid,configured,ids){
+  const name=configured.find(row=>row.id===uid)?.name||uid;
+  // Apex toggles by series name. Disambiguate collisions including retired IDs,
+  // not just currently configured names.
+  const duplicates=ids.filter(id=>(configured.find(row=>row.id===id)?.name||id)===name);
+  return duplicates.length>1?name+" ("+uid+")":name;
+}
 function mcOwnerColor(kind,id,configuration,palette){
   const rows=kind==="charger"?configuration?.chargers:configuration?.assets;
   const found=(rows||[]).find(x=>x.id===id);
@@ -2596,13 +2603,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     const count=value=>Number.isFinite(value)?String(value):mcTr("Unknown");
     const power=value=>Number.isFinite(value)?value.toFixed(2)+" kW":mcTr("Unknown");
     const active=aggregate.charging_chargers;
-    const connected=aggregate.connected_chargers;
-    const activated=aggregate.active_chargers;
     const metrics=mcEl("div","grid");
     for(const [key,value,source] of [
-      ["Managed chargers",count(activated)],
-      ["Connected chargers",count(connected)],
-      ["Charging now",count(active)],
       ["Actual power",power(aggregate.actual_power_kw)],
       [priceKind,priceLabel],
       ["Solar production",mcValue(sources.solar_power," kW"),sources.solar_power],
@@ -2648,23 +2650,31 @@ class RobotixMultiChargeCard extends HTMLElement {
     const primary=mcEl("div","grid site-metrics"),technical=mcEl("div"),live=mcEl("div","grid"),folds=mcEl("div");
     const cells=Array.from(metrics.children);
     const limit=c.controller?.max_power_kw;
-    if(Number.isFinite(limit))cells[3].append(mcEl("p","muted small",mcTr("Maximum group power")+" · "+limit.toFixed(2)+" kW"));
-    cells.slice(3,5).forEach(cell=>primary.append(cell));cells.slice(5).forEach(cell=>live.append(cell));
+    if(Number.isFinite(limit))cells[0].append(mcEl("p","muted small",mcTr("Maximum group power")+" · "+limit.toFixed(2)+" kW"));
+    cells.slice(0,2).forEach(cell=>primary.append(cell));cells.slice(2).forEach(cell=>live.append(cell));
     technical.append(live);
     site.append(mcEl("h3","",mcTr("Charging site")),primary);
-    this.financialSummary(primary,"controller","site",folds);
     const counts=mcEl("div","row site-counts");
-    for(const [name,field] of [["Managed chargers","active_chargers"],["Connected chargers","connected_chargers"],["Charging now","charging_chargers"]]){
+    for(const [name,field,observedField,coverageField] of [
+      ["Managed chargers","active_chargers"],
+      ["Connected chargers","connected_chargers","observed_connected_chargers","observed_connection_chargers"],
+      ["Charging now","charging_chargers","observed_charging_chargers","observed_power_chargers"]
+    ]){
       const label=mcEl("span","muted small");
       const renderCount=()=>{
-        const current=this._data.live?.[field];
+        const live=this._data.live||{},current=live[field],observed=live[observedField],known=live[coverageField],configured=live.configured_chargers;
         const limit=this._data.configuration?.controller?.max_parallel;
-        label.textContent=mcTr(name)+" · "+count(current)+(field==="charging_chargers"&&Number.isFinite(current)&&Number.isFinite(limit)?" / "+limit:"");
+        const partial=!Number.isFinite(current)&&Number.isInteger(observed)&&Number.isInteger(known)&&
+          Number.isInteger(configured)&&known>0&&known<configured&&observed>=0&&observed<=known;
+        label.textContent=mcTr(name)+" · "+count(current)+
+          (field==="charging_chargers"&&Number.isFinite(current)&&Number.isFinite(limit)?" / "+limit:"")+
+          (partial?" · "+mcTr("Partial coverage")+" · "+observed+" ("+known+" / "+configured+")":"");
       };
       counts.append(label);this.liveUpdate(renderCount);
     }
     site.append(counts);
     site.append(chips);
+    this.financialSummary(site,"controller","site",folds);
     site.append(...Array.from(folds.children));
     const ctl=c.controller||{};
     const configRows=mcEl("div","configuration-rows");
@@ -4246,7 +4256,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const resolveOwner=uid=>{
       const color=dimension==="controller"?"#478ab8":mcOwnerColor(dimension,uid,c,d.plan_palette);
       return {id:uid,label:dimension==="controller"?mcTr("Site total"):
-        configured.find(row=>row.id===uid)?.name||uid,
+        mcFinanceOwnerName(uid,configured,Object.keys(owners)),
         color:color.startsWith("var(")?"#757d87":color,
         rows:bins.map(bin=>owners[uid]?.[bin.key])};
     };
@@ -4265,12 +4275,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     const amount=row=>Number.isFinite(row?.cost??row?.covered_cost)&&/^[A-Z]{3}$/.test(row?.currency||"")&&row.basis?
       row.cost??row.covered_cost:null;
     const basisName=basis=>mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[basis]||basis);
-    const partial=(owner,row)=>owner.residual||row?.quality==="partial_coverage"||
-      row?.quality==="history_pending"||row?.quality==="mixed_price_basis_or_currency";
-    const points=(owner,pick)=>bins.map((bin,i)=>{
+    const energyPartial=(owner,row)=>owner.residual||row?.days_partial>0||
+      row?.days_available<row?.days_expected||row?.observed_seconds+0.001<row?.expected_seconds||
+      (dimension==="asset"&&row?.unattributed_energy_kwh>0.000001);
+    const costPartial=(owner,row)=>energyPartial(owner,row)||row?.cost==null||
+      row?.quality==="partial_coverage"||row?.quality==="history_pending"||row?.quality==="mixed_price_basis_or_currency";
+    const points=(owner,pick,partial)=>bins.map((bin,i)=>{
       const row=owner.rows[i],y=pick(row);
       return {x:bin.x,y:Number.isFinite(y)?y:null,
-        qualification:partial(owner,row)?mcTr("Partial coverage"):"",
+        qualification:Number.isFinite(y)&&partial(owner,row)?mcTr("Partial coverage"):"",
         start:bin.first,end:bin.last};
     });
     const panel=mcEl("section","finance-chart-panel");
@@ -4323,13 +4336,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     for(const [currency,bases] of signatures){
       const series=displayed.flatMap(owner=>[...bases].map(basis=>({
         name:owner.label+" · "+basisName(basis),color:owner.color,
-        data:points(owner,row=>row?.currency===currency&&row?.basis===basis?amount(row):null)
+        data:points(owner,row=>row?.currency===currency&&row?.basis===basis?amount(row):null,costPartial)
       })));
       anyCost=renderChart(mcTr("Charging cost")+" · "+currency,currency,series)||anyCost;
     }
     if(!anyCost)panel.append(mcEl("p","muted small",mcTr("Cost valuation unavailable")));
     if(!renderChart(mcTr("Consumption")+" · kWh","kWh",displayed.map(owner=>({
-        name:owner.label,color:owner.color,data:points(owner,row=>energy(owner,row))
+        name:owner.label,color:owner.color,data:points(owner,row=>energy(owner,row),energyPartial)
       }))))panel.append(mcEl("p","muted small",mcTr("No data")));
     container.append(panel);
   }
@@ -4372,13 +4385,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(view.group!=="total"){
       const owners=source.period_costs?.[view.group]||{};
       const configured=this._data.configuration?.[view.group==="asset"?"assets":"chargers"]||[];
-      const labelOf=uid=>configured.find(x=>x.id===uid)?.name||uid;
+      const labelOf=uid=>mcFinanceOwnerName(uid,configured,Object.keys(owners));
       const remaining=source.period_reconciliation?.[period]?.[view.group];
       const showRemaining=()=>{
-        if(!remaining||(remaining.energy_kwh===0&&remaining.covered_cost===0))return;
+        if(!remaining||![remaining.energy_kwh,remaining.covered_cost].some(v=>Number.isFinite(v)&&v!==0))return;
         const line=mcEl("div","finance-group-row");
         const label=remaining.quality==="unattributed_energy"?"Vehicle unknown / unreconciled":"Unreconciled";
-        const heading=view.group==="asset"&&remaining.energy_kwh>0?mcButton(mcTr(label),()=>{view.unattributed=true;view.owner="";this.render();},view.unattributed?"active":""):mcEl("span","",mcTr(label));
+        const heading=view.group==="asset"?mcButton(mcTr(label),()=>{view.unattributed=true;view.owner="";this.render();},view.unattributed?"active":""):mcEl("span","",mcTr(label));
         line.append(heading,mcEl("span","",Number.isFinite(remaining.energy_kwh)?remaining.energy_kwh.toFixed(3)+" kWh":"—"),mcEl("strong","",this.financeAmount(remaining)));
         container.append(line);
       };
