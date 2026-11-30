@@ -60,6 +60,8 @@ const MC_REASONS={
   BATTERY_CAPACITY_NOT_CONFIGURED:"Set battery capacity",CHARGE_EFFICIENCY_NOT_CONFIGURED:"Set charging efficiency",
   SOC_SOURCE_UNAVAILABLE:"Battery level unavailable",INSUFFICIENT_CAPACITY_OR_TIME:"Limited power",
   SOURCE_NOT_SELECTED:"No source",BINDING_CAPACITY_UNAVAILABLE:"No capacity",
+  SOURCE_STALE:"Data not up to date",SOURCE_UNAVAILABLE:"Unavailable",
+  SOURCE_MISSING:"No source",CHARGER_SOURCE_UNAVAILABLE:"Charger unavailable",
   PHASE_WIRING_UNVERIFIED:"Wiring unknown",NO_ASSIGNED_ASSET:"No vehicle",
   VARIABLE_CURRENT_CAPABILITY_UNVERIFIED:"Check charger current range and wiring",
   CHARGER_CAPABILITY_UNQUALIFIED:"Check charger setup",
@@ -100,6 +102,7 @@ function mcReason(value){
   }
   return mcTr("Unavailable");
 }
+for(const [locale,label] of Object.entries({nl:"Gegevens niet actueel",fr:"Données non actualisées",da:"Data ikke opdateret",nb:"Data ikke oppdatert",sv:"Data inte uppdaterade",de:"Daten nicht aktuell",es:"Datos sin actualizar"}))MC_TEXT[locale]["Data not up to date"]=label;
 for(const [locale,label] of Object.entries({nl:"Dagen met metingen",fr:"Jours avec mesures",da:"Dage med målinger",nb:"Dager med målinger",sv:"Dagar med mätningar",de:"Tage mit Messwerten",es:"Días con mediciones"}))MC_TEXT[locale]["Days with measurements"]=label;
 for(const [locale,label] of Object.entries({nl:"Integratie herstart",fr:"Redémarrage de l’intégration",da:"Integrationen genstarter",nb:"Integrasjonen starter på nytt",sv:"Integrationen startas om",de:"Integration wird neu gestartet",es:"Reinicio de la integración"}))MC_TEXT[locale]["Integration restarting"]=label;
 for(const [locale,label] of Object.entries({nl:"Wacht op voertuig",fr:"En attente du véhicule",da:"Venter på køretøj",nb:"Venter på kjøretøy",sv:"Väntar på fordon",de:"Wartet auf Fahrzeug",es:"Esperando al vehículo"}))MC_TEXT[locale]["Waiting for vehicle"]=label;
@@ -3242,7 +3245,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       indicator.setAttribute("data-control-mode",current?.control_owner!=="external"?control||"":"");
       indicator.setAttribute("data-operational-status",tone);
       const explanation=tone==="problem"?(projection?.reason?mcReason(projection.reason):mcTr("Connection unknown")):"";
-      indicator.textContent=mcTr(label)+(explanation&&this._detailLevel!=="Basic"?" · "+explanation:"");
+      indicator.textContent=mcTr(label)+(explanation?" · "+explanation:"");
       indicator.setAttribute("title",explanation||mcTr(label));
       indicator.setAttribute("aria-label",mcTr(label)+(explanation?" · "+explanation:""));
     });

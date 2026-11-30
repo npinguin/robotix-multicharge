@@ -1882,13 +1882,19 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_source_first_adjacent_lower_grant_reduces_without_restart(self):
         await self._exercise_seven_minute_regulation(False, source_first=True, lower_grant=True)
 
-    async def _exercise_seven_minute_regulation(self, finite, *, source_first=False, lower_grant=False):
+    async def test_source_first_continuation_across_twelve_quarters_and_midnight(self):
+        await self._exercise_seven_minute_regulation(False, source_first=True, long_run=True)
+
+    async def _exercise_seven_minute_regulation(self, finite, *, source_first=False,
+                                                lower_grant=False, long_run=False):
         from unittest.mock import patch
         from multicharge_physical_execution_test import execution, runtime
         real_datetime = datetime
         quarter = real_datetime.now(timezone.utc).replace(
             minute=0, second=0, microsecond=0,
         )
+        if long_run:
+            quarter = real_datetime(2026, 11, 26, 21, tzinfo=timezone.utc)
 
         class Clock(real_datetime):
             current = quarter+timedelta(seconds=2)
@@ -1908,7 +1914,7 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 rt.configuration["assets"][0].pop("requested_kwh")
                 rt.configuration["assets"][0]["requested_duration_minutes"] = 60
             else:
-                rt.configuration["assets"][0]["requested_kwh"] = 8
+                rt.configuration["assets"][0]["requested_kwh"] = 15 if long_run else 8
             charger = rt.configuration["chargers"][0]
             charger.update(kind="variable_current", rated_power_kw=3.6, voltage_v=230,
                            min_current_a=6, max_current_a=16, current_step_a=1,
@@ -1923,9 +1929,9 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 "kind": "binding_power_envelope", "authority": "binding",
                 "provider_id": "capacity", "revision": "1",
                 "issued_at": (quarter-timedelta(minutes=1)).isoformat(),
-                "valid_until": (quarter+timedelta(hours=2)).isoformat(),
+                "valid_until": (quarter+timedelta(hours=4 if long_run else 2)).isoformat(),
                 "intervals": [{"start": quarter.isoformat(),
-                               "end": (quarter+timedelta(hours=2)).isoformat(),
+                               "end": (quarter+timedelta(hours=4 if long_run else 2)).isoformat(),
                                "max_charging_kw": 2.3}],
             })
             states["sensor.capacity"] = envelope
@@ -1989,10 +1995,26 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 receipt = rt.executor._accepted_history[("evse", quarter+timedelta(minutes=30))].copy()
                 await tick(30, admit=True)
                 self.assertEqual(rt.executor._accepted_history[("evse", quarter+timedelta(minutes=30))], receipt)
+            if long_run:
+                for index in range(2, 13):
+                    minute = 15 * index
+                    states["sensor.meter"].state = str(5 + 0.6 * index)
+                    await tick(minute, renew=True)
+                    key = ("evse", quarter+timedelta(minutes=minute))
+                    receipt = rt.executor._accepted_history[key].copy()
+                    await tick(minute, admit=True)
+                    self.assertEqual(rt.executor._accepted_history[key], receipt)
+                    self.assertEqual(rt.executor._accepted["evse"]["end"],
+                                     quarter+timedelta(minutes=minute+15))
+                    self.assertEqual(rt.executor.session_snapshot()["evse"]["started_at"], started_at)
+                    self.assertEqual(states["switch.evse_control"].state, "on")
+                    self.assertEqual(sum(call[1] == "turn_on" for call in services.calls), 1)
+                    self.assertFalse(any(call[1] == "turn_off" for call in services.calls))
+                self.assertEqual(rt.executor.completed_sessions(), [])
             # Expiration without qualified renewal must not retain the old grant.
             if source_first:
                 envelope.state = "unavailable"
-                await tick(45 if lower_grant else 30, renew=True)
+                await tick(195 if long_run else 45 if lower_grant else 30, renew=True)
             else:
                 await tick(30)
             self.assertEqual(states["switch.evse_control"].state, "off")
