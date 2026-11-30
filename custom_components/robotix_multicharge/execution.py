@@ -3246,6 +3246,32 @@ class NativeSwitchExecutor:
             _LOGGER.error("Protective charger STOP not physically confirmed: %s %s",
                           uid, outcome["reason"])
 
+    def _pending_continuation_candidate(self, charger, at):
+        """Only an adjacent already-owned grant may survive peer readback.
+
+        Do not grant new authority here. The ordinary quarter admission
+        still confirms and persists the candidate after the peer command.
+        """
+        uid = charger["id"]
+        slot = self._grants.get(uid)
+        prior = self._accepted.get(uid)
+        session = self._sessions.get(uid)
+        if (slot is None or not prior or not session
+                or prior["end"] != slot.start or prior.get("_configuration") is None
+                or slot.asset_uid != session.get("asset_id")
+                or session.get("manual_mode") is not None
+                or uid in (self._paused | self._quarantine | self._stop_requested)
+                or not plan_authority_unchanged(
+                    prior["_configuration"], self.runtime.configuration,
+                    allow_adjustment_cadence=True, continuing_charger_id=uid,
+                ) or not self._grant_is_current(slot, at)):
+            return None
+        if charger["kind"] == "variable_current" and (
+                slot.current_a is None or session.get("target_current_a") is None
+                or session["target_current_a"] > slot.current_a+1e-6):
+            return None  # a required reduction must actually be confirmed
+        return slot
+
     def schedule_pending_protection(self, create_task, source_entity=None):
         """Use existing source events to dispatch STOP while reconcile awaits a command.
 
@@ -3283,7 +3309,8 @@ class NativeSwitchExecutor:
             if task is not None and not task.done():
                 continue
             charger = self.effective_charger(configured)
-            unsafe, limit_reason, reason = self._active_safety(charger, at)
+            candidate = self._pending_continuation_candidate(charger, at)
+            unsafe, limit_reason, reason = self._active_safety(charger, at, candidate_slot=candidate)
             if contradictory or unsafe or limit_reason is not None:
                 # Modulation cannot safely acquire the lock while another
                 # command awaits readback. Fall back to the same guarded STOP.
@@ -3530,7 +3557,11 @@ class NativeSwitchExecutor:
         # waiting; a same-charger pending writer must finish/cancel first.
         if action in ("stop", "pause") and not self._stopped:
             if stop_decision is not None:
-                self._capture_stop_context(charger_id, datetime.now(timezone.utc), stop_decision)
+                try:
+                    self._capture_stop_context(charger_id, datetime.now(timezone.utc), stop_decision)
+                except Exception:
+                    # An observational diagnostic must never delay or block STOP.
+                    _LOGGER.debug("Could not capture STOP context", exc_info=True)
             charger = next((c for c in self.runtime.configuration["chargers"]
                             if c["id"] == charger_id), None)
             if (charger is not None and charger_is_active(charger)

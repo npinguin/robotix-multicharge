@@ -1662,7 +1662,20 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             states["sensor.meter"].state = "7.1"
             original = rt.executor.session_snapshot()["evse_b"]["started_at"]
             rt.refresh(next_quarter)
-            await rt.executor.advance_plan(next_quarter)
+            # First peer pre-admission can be temporarily denied before
+            # the other native STOP/readback frees capacity. Its eligible
+            # adjacent candidate must survive that readback without a
+            # second writer, grace period or fabricated accepted receipt.
+            accept = rt.executor._accept_slot
+            deferred = []
+            def defer_once(charger, slot, revision):
+                if charger["id"] == "evse_b" and not deferred:
+                    deferred.append(charger["id"])
+                    return False
+                return accept(charger, slot, revision)
+            with patch.object(rt.executor, "_accept_slot", side_effect=defer_once):
+                await rt.executor.advance_plan(next_quarter)
+            self.assertEqual(deferred, ["evse_b"])
             await asyncio.sleep(0)
             await asyncio.gather(*rt.executor._source_stop_tasks.values())
             self.assertEqual(set(rt.executor.session_snapshot()), {"evse_b"})
