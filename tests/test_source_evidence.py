@@ -563,6 +563,31 @@ class EvidenceTests(unittest.TestCase):
             no_future, "sensor.only_now", "price", NOW,
         )[1], "INTERVAL_SEMANTICS_UNVERIFIED")
 
+    def test_native_reference_midnight_promotes_only_complete_dated_tomorrow(self):
+        zone = ZoneInfo("Europe/Brussels")
+        for local_at in (datetime(2026, 11, 30, 0, 0, 5, tzinfo=zone),
+                         datetime(2026, 10, 25, 0, 0, 5, tzinfo=zone)):
+            at = local_at.astimezone(timezone.utc)
+            yesterday = self._native_full_day(local_at.date()-timedelta(days=1), zone)
+            today = self._native_full_day(local_at.date(), zone)
+            provider = state("0.2", "EUR/kWh", observed=at-timedelta(seconds=10),
+                             today=yesterday, tomorrow=today, snapshot_stale=False)
+            h = hass({"sensor.price": provider})
+            details = {}
+            slots, quality = intervals(h, "sensor.price", "price", at,
+                                      coverage_details=details)
+            self.assertEqual(quality, "OK")
+            self.assertTrue(details["day_rollover"])
+            self.assertEqual(len(slots), len(today))
+            self.assertEqual(slots[0].start, at-timedelta(seconds=5))
+            self.assertGreater(slots[-1].end, at)
+            provider.attributes["tomorrow"] = today[:-1]
+            self.assertNotEqual(intervals(h, "sensor.price", "price", at)[1], "OK")
+            provider.attributes["tomorrow"] = today
+            provider.attributes["snapshot_stale"] = True
+            self.assertEqual(intervals(h, "sensor.price", "price", at)[1],
+                             "INTERVAL_SOURCE_STALE")
+
     def test_native_reference_today_survives_invalid_dst_tomorrow(self):
         zone = ZoneInfo("Europe/Brussels")
         for when, count in ((datetime(2026, 3, 28, 12, tzinfo=zone), 23),

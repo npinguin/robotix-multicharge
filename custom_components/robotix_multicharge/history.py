@@ -782,6 +782,14 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
             complete_power = bool(spans) and len(segments) == len(spans)
             metrics["power_coverage"]["observed_seconds"] = round(sum(
                 (right-left).total_seconds() for left, right, _ in segments), 3)
+            # Native recorded power duration is a projection of observed
+            # positive draw, not the switch-enabled/control intent duration.
+            # Missing spans remain unknown, never treated as zero.
+            if segments:
+                metrics["observed_draw_minutes"] = round(sum(
+                    (right-left).total_seconds() for left, right, power in segments
+                    if power > 0)/60, 3)
+                metrics["draw_duration_quality"] = "complete_power_history" if complete_power else "partial_power_history"
             if complete_power:
                 metrics["peak_power_kw"] = round(max(power for _, _, power in segments), 6)
                 measured = sum(power*(right-left).total_seconds()/3600 for left, right, power in segments)
