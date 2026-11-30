@@ -259,6 +259,7 @@ def compile_plan(
     indicative_only: bool = False,
     _constrained_first: bool = False,
     _economic_order: tuple[str, ...] = (),
+    _economic_current: bool = False,
     _recovery_ids: frozenset[str] = frozenset(),
 ) -> PlanAssessment:
     """Calculate one deterministic, bounded, non-actuating Controller proposal.
@@ -448,7 +449,16 @@ def compile_plan(
         # without conversion, where no declared phase/circuit constraint requires A.
         minimum_kw = minimum_planning_power(charger)
         recovery = uid in _recovery_ids and adjustable and not incomplete_current
-        conservative = (adjustable and not recovery and mode != "Force Charge"
+        # Only sustained observed draw at a qualified setpoint can raise
+        # the conservative energy forecast for the optional economic trial.
+        economic_draw = (_economic_current and adjustable and not recovery
+                         and not incomplete_current and not indicative_only
+                         and demand.remaining_grid_kwh is not None
+                         and demand.observed_session_draw_kw is not None
+                         and demand.observed_draw_setpoint_kw is not None
+                         and min(demand.observed_session_draw_kw,
+                                 demand.observed_draw_setpoint_kw) > minimum_kw+1e-6)
+        conservative = (adjustable and not recovery and not economic_draw and mode != "Force Charge"
                         and demand.remaining_grid_kwh is not None
                         and demand.remaining_budget_amount is None
                         and demand.remaining_duration_minutes is None)
@@ -566,6 +576,9 @@ def compile_plan(
                     )
                 if conservative:
                     current_cap = min(current_cap, minimum_kw / factor)
+                elif economic_draw:
+                    current_cap = min(current_cap, min(demand.observed_session_draw_kw,
+                                                      demand.observed_draw_setpoint_kw) / factor)
                 if current_cap + 1e-9 < first:
                     continue
                 current = round(first + floor((current_cap - first) / step + 1e-9) * step, 6)
@@ -733,6 +746,15 @@ def compile_plan(
             elif (demand.remaining_budget_amount is None
                     and delivered + 1e-9 >= demand.remaining_grid_kwh):
                 break
+            if economic_draw and not demand.continuous_charging:
+                # Last quarter: use the smallest verified grid step that
+                # covers the residual, instead of buying needless energy.
+                first, _, step, factor = grid
+                required_kw = max(0.0, demand.remaining_grid_kwh-delivered)*4
+                reduced = round(first + max(0, ceil(
+                    (required_kw/factor-first)/step-1e-9))*step, 6)
+                if reduced < current:
+                    current, power = reduced, round(reduced*factor, 6)
             chosen.append((slot, selected_mode, power, current))
             delivered += expected_power(power) / 4
         chosen.sort(key=lambda item: item[0])
@@ -886,7 +908,7 @@ def compile_plan(
     # order. Every alternative uses the same admission and allocation code;
     # deadlines stay hard constraints even when processing order changes.
     economic_compare = (mode in ("Economy", "Automatic") and not _recovery_ids
-                        and len(ranked) > 1
+                        and bool(ranked)
                         and all(value in ("COMPLETE", "NOT_REQUIRED") for value in coverage.values())
                         and all(d.minimum_priority_kwh == 0 and d.low_soc_priority_kwh == 0
                                 and d.low_price_trigger_per_kwh is None
@@ -906,6 +928,32 @@ def compile_plan(
             total += row.expected_power_kw / 4 * quote.effective_price_per_kwh
         return (total, next(iter(bases))) if len(bases) == 1 else None
 
+    requests = {d.charger_uid: d for d in ranked}
+
+    def equivalent_energy(current, alternative):
+        for uid, value in current.proposed_kwh.items():
+            candidate = alternative.proposed_kwh[uid]
+            demand = requests[uid]
+            if abs(candidate-value) < 1e-6:
+                continue
+            # A smaller rounding surplus is equivalent only for a completed
+            # finite energy target, never a duration or budget commitment.
+            if (demand.remaining_grid_kwh is None
+                    or current.coverage[uid] != "COMPLETE"
+                    or candidate+1e-5 < demand.remaining_grid_kwh
+                    or candidate > value+1e-6):
+                return False
+        return True
+
+    def run_count(candidate):
+        last = {}
+        runs = 0
+        for row in candidate.plan.slots:
+            if last.get(row.charger_uid) != row.start:
+                runs += 1
+            last[row.charger_uid] = row.end
+        return runs
+
     def compare_alternative(current, alternative):
         covered = {uid for uid, value in current.coverage.items() if value == "COMPLETE"}
         alternative_covered = {uid for uid, value in alternative.coverage.items()
@@ -916,13 +964,25 @@ def compile_plan(
             return alternative
         if (economic_compare and current.coverage == alternative.coverage
                 and current.proposed_kwh.keys() == alternative.proposed_kwh.keys()
-                and all(abs(value-alternative.proposed_kwh[uid]) < 1e-6
-                        for uid, value in current.proposed_kwh.items())):
+                and equivalent_energy(current, alternative)):
             original, proposed_cost = comparable_cost(current), comparable_cost(alternative)
             if (original is not None and proposed_cost is not None
-                    and original[1] == proposed_cost[1]
-                    and proposed_cost[0] < original[0]-1e-9):
-                return alternative
+                    and original[1] == proposed_cost[1]):
+                if proposed_cost[0] < original[0]-1e-9:
+                    return alternative
+                if (abs(proposed_cost[0]-original[0]) <= 1e-9
+                        and run_count(alternative) < run_count(current)):
+                    # No later completion merely to reduce starts.
+                    def ends(result):
+                        latest = dict.fromkeys(requests, begin)
+                        for row in result.plan.slots:
+                            latest[row.charger_uid] = max(latest[row.charger_uid], row.end)
+                        return latest
+
+                    original_ends = ends(current)
+                    if all(value <= original_ends[uid]
+                           for uid, value in ends(alternative).items()):
+                        return alternative
         return current
 
     if not _constrained_first and (economic_compare or
@@ -954,6 +1014,26 @@ def compile_plan(
                 site_time_zone=site_time_zone, indicative_only=indicative_only,
                 _constrained_first=True, _economic_order=signature,
                 _recovery_ids=_recovery_ids,
+            )
+            assessment = compare_alternative(assessment, alternative)
+        if (economic_compare and not indicative_only and any(
+                d.remaining_grid_kwh is not None and not d.continuous_charging
+                and d.observed_session_draw_kw is not None
+                and d.observed_draw_setpoint_kw is not None
+                and min(d.observed_session_draw_kw, d.observed_draw_setpoint_kw)
+                    > minimum_planning_power(chargers[d.charger_uid])+1e-6
+                and chargers[d.charger_uid].control_kind == "variable_current"
+                for d in ranked)):
+            # Bound work to one extra verified-draw trial, preserving every
+            # constraint and accepting it only at equivalent service quality.
+            alternative = compile_plan(
+                controller, chargers, demands, now, mode=mode, tariffs=tariffs,
+                solar=solar, binding=binding, horizon_hours=horizon_hours,
+                reserved_slots=reserved_slots, charging_windows=charging_windows,
+                site_time_zone=site_time_zone, indicative_only=False,
+                _constrained_first=True,
+                _economic_order=tuple(d.charger_uid for d in ranked),
+                _economic_current=True,
             )
             assessment = compare_alternative(assessment, alternative)
     # Reuse the same planner once for endangered energy deadlines. A higher

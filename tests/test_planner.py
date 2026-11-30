@@ -301,6 +301,36 @@ class PlannerTests(unittest.TestCase):
                                          tariffs={uid: prices for uid in chargers})
                 self.assertEqual(protected.plan.slots[0].charger_uid, "c0")
 
+    def test_economic_current_uses_qualified_draw_and_discrete_grid(self):
+        ctl = ChargeController(uid="home", name="Home", max_parallel=1,
+                               max_group_power_kw=3.6)
+        charger = Charger(uid="c0", name="Variable", controller_uid="home",
+                          control_kind="variable_current", rated_power_kw=3.6,
+                          phase_count=1, voltage_v=230, min_current_a=6,
+                          max_current_a=16, current_step_a=1)
+        quarter = timedelta(minutes=15)
+        prices = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, rate, "EUR")
+                       for i, rate in enumerate((0.10, 0.40)))
+        request = ChargeDemand("a0", "c0", 0.69, NOW+2*quarter,
+                               observed_session_draw_kw=2.76,
+                               observed_draw_setpoint_kw=2.76)
+        for mode in ("Automatic", "Economy"):
+            result = compile_plan(ctl, {"c0": charger}, [request], NOW,
+                                  mode=mode, tariffs={"c0": prices})
+            self.assertEqual(result.coverage["c0"], "COMPLETE")
+            self.assertEqual(len(result.plan.slots), 1)
+            slot = result.plan.slots[0]
+            self.assertEqual(slot.current_a, 12)
+            self.assertAlmostEqual(slot.expected_power_kw, 2.76)
+            self.assertEqual(slot.start, NOW)
+            # Without qualified higher draw evidence retain the conservative
+            # forecast and do not silently assert that reservation is draw.
+            unknown = compile_plan(ctl, {"c0": charger},
+                                   [demand(0, kwh=0.69, deadline=NOW+2*quarter)],
+                                   NOW, mode=mode, tariffs={"c0": prices})
+            self.assertEqual(len(unknown.plan.slots), 2)
+            self.assertTrue(all(row.expected_power_kw == 1.38 for row in unknown.plan.slots))
+
     def test_economy_alternative_uses_expected_draw_not_reserved_power(self):
         controller = ChargeController(uid="home", name="Home", max_parallel=1,
                                       max_group_power_kw=4)
