@@ -625,7 +625,8 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
             self.assertAlmostEqual(portion["average_power_kw"], 4/3, places=6)
             self.assertEqual(portion["peak_power_kw"], 2)
             self.assertEqual(portion["power_duration_minutes"], 15)
-            self.assertEqual(metric["power_coverage"], {"expected_seconds": 1800, "observed_seconds": 900})
+            self.assertEqual(metric["power_coverage"], {"expected_seconds": 1800,
+                                                        "observed_seconds": 900, "as_of": NOW.isoformat()})
             self.assertEqual(metric["observed_draw_minutes"], 10)
             self.assertEqual(metric["draw_duration_quality"], "partial_power_history")
             self.assertAlmostEqual(metric["estimated_covered_cost"], 0.1)

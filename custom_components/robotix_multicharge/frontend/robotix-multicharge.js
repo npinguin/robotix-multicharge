@@ -25,6 +25,8 @@ for(const [lang,label] of Object.entries({
   de:"Speichern erfordert Administratorrechte in Home Assistant",
   es:"Guardar requiere permisos de administrador de Home Assistant"
 }))if(MC_TEXT[lang])MC_TEXT[lang]["Save requires Home Assistant administrator permission"]=label;
+for(const [locale,entries] of Object.entries({"nl":{"Elapsed time":"Verstreken tijd","Observed draw time":"Waargenomen laadduur","Confirmed session coverage":"Dekking bevestigde sessies","History days missing":"Historische dagen ontbreken","Archive slices missing":"Archiefintervallen ontbreken","No monitored interval":"Geen gemonitorde periode","Missing measurements":"Metingen ontbreken","Missing tariffs":"Tarieven ontbreken","Unresolved vehicle attribution":"Voertuigtoewijzing onzeker","Session scope incomplete":"Sessiedekking onvolledig"},"fr":{"Elapsed time":"Temps écoulé","Observed draw time":"Durée de charge observée","Confirmed session coverage":"Couverture des sessions confirmées","History days missing":"Jours historiques manquants","Archive slices missing":"Intervalles archivés manquants","No monitored interval":"Aucune période surveillée","Missing measurements":"Mesures manquantes","Missing tariffs":"Tarifs manquants","Unresolved vehicle attribution":"Attribution au véhicule incertaine","Session scope incomplete":"Périmètre des sessions incomplet"},"de":{"Elapsed time":"Verstrichene Zeit","Observed draw time":"Beobachtete Ladedauer","Confirmed session coverage":"Abdeckung bestätigter Sitzungen","History days missing":"Historische Tage fehlen","Archive slices missing":"Archivintervalle fehlen","No monitored interval":"Kein überwachter Zeitraum","Missing measurements":"Messwerte fehlen","Missing tariffs":"Tarife fehlen","Unresolved vehicle attribution":"Fahrzeugzuordnung unklar","Session scope incomplete":"Sitzungsumfang unvollständig"},"es":{"Elapsed time":"Tiempo transcurrido","Observed draw time":"Tiempo de carga observado","Confirmed session coverage":"Cobertura de sesiones confirmadas","History days missing":"Faltan días históricos","Archive slices missing":"Faltan intervalos archivados","No monitored interval":"Sin periodo monitorizado","Missing measurements":"Faltan mediciones","Missing tariffs":"Faltan tarifas","Unresolved vehicle attribution":"Atribución al vehículo incierta","Session scope incomplete":"Alcance de sesiones incompleto"},"da":{"Elapsed time":"Forløbet tid","Observed draw time":"Observeret ladetid","Confirmed session coverage":"Dækning af bekræftede sessioner","History days missing":"Historiske dage mangler","Archive slices missing":"Arkivintervaller mangler","No monitored interval":"Ingen overvåget periode","Missing measurements":"Målinger mangler","Missing tariffs":"Tariffer mangler","Unresolved vehicle attribution":"Usikker køretøjstilknytning","Session scope incomplete":"Sessionsomfang ufuldstændigt"},"nb":{"Elapsed time":"Medgått tid","Observed draw time":"Observert ladetid","Confirmed session coverage":"Dekning av bekreftede økter","History days missing":"Historiske dager mangler","Archive slices missing":"Arkivintervaller mangler","No monitored interval":"Ingen overvåket periode","Missing measurements":"Målinger mangler","Missing tariffs":"Tariffer mangler","Unresolved vehicle attribution":"Usikker kjøretøytilordning","Session scope incomplete":"Øktomfang ufullstendig"},"sv":{"Elapsed time":"Förfluten tid","Observed draw time":"Observerad laddtid","Confirmed session coverage":"Täckning av bekräftade sessioner","History days missing":"Historiska dagar saknas","Archive slices missing":"Arkivintervall saknas","No monitored interval":"Ingen övervakad period","Missing measurements":"Mätvärden saknas","Missing tariffs":"Tariffer saknas","Unresolved vehicle attribution":"Osäker fordonstilldelning","Session scope incomplete":"Sessionsomfattning ofullständig"}}))
+  Object.assign(MC_TEXT[locale],entries);
 function mcTr(value){
   const raw=String(value);
   return MC_TEXT[mcLanguage]?.[raw]||raw;
@@ -1599,7 +1601,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     const prior=new Map([...(source.completed_sessions||[]),...(source.recent_completed_sessions||[])].map(r=>[key(r),r]));
     const fields=["estimated_variable_cost","estimated_variable_cost_currency","estimated_variable_cost_quality",
       "estimated_cost","estimated_cost_currency","estimated_cost_basis","estimated_covered_cost","estimated_covered_energy_kwh","estimated_variable_cost_energy_kwh","observed_energy_kwh",
-      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter","observed_portion"];
+      "elapsed_minutes","average_power_kw","peak_power_kw","energy_evidence","recovered_meter","observed_portion",
+      "power_coverage","observed_draw_minutes","draw_duration_quality"];
     for(const row of [...(target.completed_sessions||[]),...(target.recent_completed_sessions||[])]){
       const earlier=prior.get(key(row));
       if(earlier)for(const k of fields)if(earlier[k]!==undefined)row[k]=earlier[k];
@@ -3691,9 +3694,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     const financial=this._data.session_costs?.charger?.[charger.id]?.active;
     const portion=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id?
       financial.observed_portion:null;
-    const evidence=portion&&(!session.observed_portion||
-      String(portion.as_of)>String(session.observed_portion.as_of))?
-      {...session,observed_portion:portion}:session;
+    const matching=financial?.started_at===session.started_at&&financial?.asset_id===session.asset_id;
+    const evidence={...session};
+    if(portion&&(!session.observed_portion||
+      String(portion.as_of)>String(session.observed_portion.as_of)))evidence.observed_portion=portion;
+    if(matching&&financial.power_coverage&&(!session.power_coverage||
+      String(financial.power_coverage.as_of)>String(session.power_coverage.as_of))){
+      for(const key of ["power_coverage","observed_draw_minutes","draw_duration_quality","elapsed_minutes"])
+        if(financial[key]!==undefined)evidence[key]=financial[key];
+    }
     this.sessionMetrics(panel,evidence,false,true);
     if(!session.resident_override){
       const goal=session.requested_budget_amount!=null?session.requested_budget_amount+" "+session.requested_budget_currency:
@@ -3973,6 +3982,18 @@ class RobotixMultiChargeCard extends HTMLElement {
     // Partial monetary coverage is already in financeAmount.
     if(row?.days_partial>0||row?.days_available<row?.days_expected||(row?.cost!=null&&row?.expected_seconds>row?.observed_seconds+0.001)||(row?.cost==null&&row?.covered_cost==null))pieces.push(mcTr("Partial coverage"));
     if(Number.isFinite(row?.unpriced_energy_kwh)&&row.unpriced_energy_kwh>0)pieces.push(mcTr("Unpriced energy")+" "+row.unpriced_energy_kwh.toFixed(2)+" kWh");
+    if(detailed){
+      const scope=row?.confirmed_session_coverage;
+      if(scope&&scope.quality!=="unknown"&&scope.expected_seconds>0){
+        pieces.push(mcTr("Confirmed session coverage")+" "+
+          (scope.observed_seconds/60).toFixed(1)+"/"+(scope.expected_seconds/60).toFixed(1)+" min"+
+          (!scope.scope_complete?" · "+mcTr("Session scope incomplete"):""));
+      }
+      const reasons={HISTORY_DAYS_MISSING:"History days missing",ARCHIVE_SLICES_MISSING:"Archive slices missing",
+        NO_MONITORED_INTERVAL:"No monitored interval",PHYSICAL_OBSERVATION_GAPS:"Missing measurements",
+        TARIFF_COVERAGE_GAPS:"Missing tariffs",ASSET_ATTRIBUTION_UNRESOLVED:"Unresolved vehicle attribution"};
+      for(const reason of row?.coverage_reasons||[])if(reasons[reason])pieces.push(mcTr(reasons[reason]));
+    }
     if(row?.quality==="mixed_price_basis_or_currency")pieces.push(mcTr("Mixed price basis or currency"));
     if(row?.basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[row.basis]||row.basis));
     note.textContent=pieces.join(" · ")||mcTr("Unknown");
@@ -4267,7 +4288,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const recovered=observed?null:row.recovered_meter;
     const meter=observed?row.meter_energy_kwh:(row.actual_energy_kwh??recovered?.meter_energy_kwh);
     const derived=row.observed_energy_kwh;
-    const duration=observed?row.observed_duration_minutes:(row.duration_minutes??row.elapsed_minutes);
+    const duration=observed?row.observed_duration_minutes:(row.elapsed_minutes??row.duration_minutes);
     const avg=row.average_power_kw??(typeof meter==="number"&&duration>0?meter*60/duration:null);
     const portion=row.observed_portion;
     const partial=(label,value)=>mcTr(label)+(Number.isFinite(value)?" · "+mcTr("Partial coverage"):"");
@@ -4277,14 +4298,17 @@ class RobotixMultiChargeCard extends HTMLElement {
         partial("Measured energy",portion.energy_kwh):
         recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
         typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived??portion?.energy_kwh,"kWh")],
-      ["Duration",typeof duration==="number"&&duration>0&&duration<1?
+      [observed?"Duration":"Elapsed time",typeof duration==="number"&&duration>0&&duration<1?
         num(Math.max(1,Math.round(duration*60)),"s",0):num(duration,"min",1)],
       [avg==null?partial("Average power",portion?.average_power_kw):"Average power",num(avg??portion?.average_power_kw,"kW")],
       [row.peak_power_kw==null?partial("Peak power",portion?.peak_power_kw):"Peak power",num(row.peak_power_kw??portion?.peak_power_kw,"kW")],
       [typeof row.cost==="number"?"Verified energy cost":typeof row.estimated_variable_cost==="number"?"Indicative variable energy cost":"Estimated energy cost",
         num(row.cost??row.estimated_cost??row.estimated_variable_cost,
         row.currency??row.estimated_cost_currency??row.estimated_variable_cost_currency??"")]];
-    for(const [label,value] of (omitCost?metrics.slice(0,4):metrics)){
+    if(Number.isFinite(row.observed_draw_minutes))
+      metrics.splice(2,0,[row.draw_duration_quality==="partial_power_history"?
+        partial("Observed draw time",row.observed_draw_minutes):"Observed draw time",num(row.observed_draw_minutes,"min",1)]);
+    for(const [label,value] of (omitCost?metrics.slice(0,-1):metrics)){
       const cell=mcEl("div","goal-metric");cell.append(mcEl("span","muted small",mcTr(label)),mcEl("strong","",value));grid.append(cell);
     }
     container.append(grid);

@@ -180,10 +180,11 @@ function find(node,tag,label){
   const card=new Card();card._data={timezone:"UTC"};
   const root=document.createElement("div");
   card.sessionMetrics(root,{elapsed_minutes:30,actual_energy_kwh:null,
+    observed_draw_minutes:10,draw_duration_quality:"partial_power_history",
     observed_portion:{energy_kwh:0.333333,duration_minutes:15,average_power_kw:1.333333,
       peak_power_kw:2,power_duration_minutes:15}},false,true);
   const displayed=content(root);
-  for(const value of ["0.33 kWh","1.33 kW","2.00 kW","15.0 min","Partial coverage"])
+  for(const value of ["0.33 kWh","1.33 kW","2.00 kW","15.0 min","Partial coverage","Elapsed time","Observed draw time","10.0 min"])
     assert.ok(displayed.includes(value),value);
   const full=document.createElement("div");
   card.sessionMetrics(full,{elapsed_minutes:30,actual_energy_kwh:0.8,average_power_kw:1.6,

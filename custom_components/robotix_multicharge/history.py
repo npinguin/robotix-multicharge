@@ -749,7 +749,7 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
         # Elapsed time is not draw duration. Retain independently observed
         # power coverage even when the original receipt has measured kWh.
         metrics["power_coverage"] = {"expected_seconds": round((b-a).total_seconds(), 3),
-                                     "observed_seconds": 0.0}
+                                     "observed_seconds": 0.0, "as_of": b.isoformat()}
         energy = receipt.get("actual_energy_kwh")
         if type(energy) in (int, float) and isfinite(energy) and energy >= 0:
             metrics["average_power_kw"] = round(energy*60/duration, 6)
@@ -894,8 +894,10 @@ def session_financial_evidence(row, phase, observed_only=False):
             round(cost/energy, 6) if cost is not None
             and type(energy) in (int, float) and isfinite(energy) and energy > 0 else None),
     }
-    if row.get("observed_portion") is not None:
-        projection["observed_portion"] = row["observed_portion"]
+    for key in ("observed_portion", "power_coverage", "elapsed_minutes",
+                "observed_draw_minutes", "draw_duration_quality"):
+        if row.get(key) is not None:
+            projection[key] = row[key]
     return projection
 
 

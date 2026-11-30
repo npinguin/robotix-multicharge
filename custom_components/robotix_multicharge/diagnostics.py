@@ -274,6 +274,13 @@ def build_diagnostics(runtime, entry, captured_at=None):
                             if runtime._cost_snapshot_at else None),
             "snapshot_current": runtime._session_cost_identity == runtime._current_session_cost_identity(),
             "periods": _finance_evidence(runtime),
+            "sessions": {kind: {_alias(uid): {phase: {
+                key: row[key] for key in ("quality", "started_at", "ended_at",
+                    "cost", "covered_cost", "energy_kwh", "currency", "basis",
+                    "power_coverage", "elapsed_minutes", "observed_draw_minutes",
+                    "draw_duration_quality", "observed_portion") if key in row}
+                for phase, row in phases.items()} for uid, phases in owners.items()}
+                for kind, owners in runtime.session_costs.items()},
         },
         "finance_retention": {
             "pending_days": len(runtime._archive_pending),
