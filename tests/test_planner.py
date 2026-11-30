@@ -259,6 +259,48 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(len(unknown.plan.slots), 1)
         self.assertEqual(unknown.coverage["c1"], "INCOMPLETE")
 
+    def test_joint_cost_oracle_different_deadlines_automatic_and_economy(self):
+        from itertools import product
+
+        ctl = ChargeController(uid="home", name="Home", max_parallel=1,
+                               max_group_power_kw=3.6)
+        _, chargers = build(n=2, power=3)
+        chargers["c0"] = Charger(uid="c0", name="Small", controller_uid="home",
+                                 control_kind="on_off", rated_power_kw=2)
+        quarter = timedelta(minutes=15)
+        rates = (0.10, 0.30, 0.40)
+        prices = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, rate, "EUR")
+                       for i, rate in enumerate(rates))
+        requests = [demand(0, kwh=0.5, deadline=NOW+2*quarter),
+                    demand(1, kwh=0.75, deadline=NOW+3*quarter)]
+        # Independent exhaustive oracle: each quarter idle/A/B, exactly
+        # one physical charger at a time, both requested quantities delivered.
+        feasible = []
+        for assignment in product((None, "c0", "c1"), repeat=3):
+            if assignment.count("c0") != 1 or assignment.count("c1") != 1:
+                continue
+            if assignment[2] == "c0":
+                continue
+            feasible.append(sum(chargers[uid].rated_power_kw/4*rates[i]
+                                for i, uid in enumerate(assignment) if uid))
+        self.assertAlmostEqual(min(feasible), 0.225)
+        for mode in ("Automatic", "Economy"):
+            with self.subTest(mode=mode):
+                result = compile_plan(ctl, chargers, requests, NOW, mode=mode,
+                                      tariffs={uid: prices for uid in chargers})
+                self.assertEqual(result.coverage, {"c0": "COMPLETE", "c1": "COMPLETE"})
+                cost = sum(row.expected_power_kw/4*rates[(row.start-NOW)//quarter]
+                           for row in result.plan.slots)
+                self.assertAlmostEqual(cost, min(feasible))
+                self.assertEqual([row.charger_uid for row in result.plan.slots],
+                                 ["c1", "c0"])
+                # An explicitly higher priority retains its first access.
+                priority = [demand(0, kwh=0.5, priority=2, deadline=NOW+2*quarter),
+                            requests[1]]
+                protected = compile_plan(ctl, chargers, priority, NOW, mode=mode,
+                                         tariffs={uid: prices for uid in chargers})
+                self.assertEqual(protected.plan.slots[0].charger_uid, "c0")
+
     def test_economy_alternative_uses_expected_draw_not_reserved_power(self):
         controller = ChargeController(uid="home", name="Home", max_parallel=1,
                                       max_group_power_kw=4)
