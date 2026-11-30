@@ -6,19 +6,19 @@ The [approved functional baseline](FUNCTIONAL_SPECIFICATION.md#approved-function
 
 
 
-> **Functional authority:** [FUNCTIONAL_SPECIFICATION.md](FUNCTIONAL_SPECIFICATION.md) defines the permanent UC01–UC29, FLEX/FORECAST/UI-OWNER outcomes and user acceptance (following the same single-source principle as Multimedia). This document explains how the existing MultiCharge architecture implements them; repeated design examples below are technical guidance, not independent functional scope or a second backlog. Actual implementation/qualification evidence belongs to Issue #1 and the existing PR/release workflow.
+> **Functional authority:** [FUNCTIONAL_SPECIFICATION.md](FUNCTIONAL_SPECIFICATION.md) defines the permanent UC01–UC29, FLEX/FORECAST/UI-OWNER outcomes and user acceptance. This document explains how the existing MultiCharge architecture implements them; repeated design examples below are technical guidance, not independent functional scope or a second backlog. Actual implementation/qualification evidence belongs to Issue #1 and the existing PR/release workflow.
 
-The current [ownership and simplification contract](FUNCTIONAL_SPECIFICATION.md#current-ownership-and-simplification-contract-v0130) governs the v0.1.30 baseline; the approved v0.1.31 batch extends that contract. Existing implementation boundaries: `configuration.py` schema/defaults, `command_query.py` guarded Config Entry transaction and command adapter, `source_evidence.py` native observation qualification, `planner.py` proposal, `execution.py` admission/physical writer/session, `runtime.py` orchestration and read projections, `history.py` and `cost_archive.py` historical valuation and existing archive. Native HA entities and the bundled UI delegate to these owners; the frontend owns presentation and unsaved drafts, never electrical or financial truth. One-click default Start and transactional active-session adjustment are required changes, not claims of current runtime implementation.
+The current [ownership and simplification contract](FUNCTIONAL_SPECIFICATION.md#current-ownership-and-simplification-contract-v0130) governs the current baseline. Existing implementation boundaries: `configuration.py` schema/defaults, `command_query.py` guarded Config Entry transaction and command adapter, `source_evidence.py` native observation qualification, `planner.py` proposal, `execution.py` admission/physical writer/session, `runtime.py` orchestration and read projections, `history.py` and `cost_archive.py` historical valuation and existing archive. Native HA entities and the bundled UI delegate to these owners; the frontend owns presentation and unsaved drafts, never electrical or financial truth. One-click default Start and transactional active-session adjustment use the existing guarded command path. Physical acceptance remains separate.
 
-## Stabilization candidate v0.1.34
+## Historical valuation and safe continuation
 
 The existing historical valuation path retains separate site-wide and confirmed asset-session coverage. New additive session-scope evidence is archived with existing native cost statistics; legacy slices have unknown confirmed-session scope, not retroactively invented coverage. The runtime reuses identical day-tariff normalization within a historical query and skips meter-increment scanning for fully measured power spans. The executor retains one physical writer: a pending continuation candidate must satisfy the existing adjacent-grant and physical safety checks, and unconfirmed peer STOP cannot release capacity on stale evidence. Diagnostic context is bounded and pseudonymized; no new data owner, scheduler, ledger or external dependency.
 
-## Performance follow-up v0.1.35
+## Bounded work and diagnostics
 
 The existing Recorder request-local sample owner lazily indexes a full requested range once and clips exact subranges for all consumers. The confirmed physical ownership union accelerates subtraction of owned portions from externally observed runs; exclusive vehicle attribution still uses original receipts, not the union. No cache of fresh evidence across requests. Planner conversion and validity bounds are reused within a proposal; all reservations and goals remain unchanged. Runtime metrics distinguish queue wait, worker elapsed, startup, Store persistence and native readback. Existing native platform dispatch and safety/timeout behavior remain unchanged.
 
-## Charging Cost Optimization v0.1.36 (development)
+## Charging cost optimization
 
 The existing planner evaluates bounded alternative whole-site allocations using the same physical feasibility rules and qualified tariffs. Economic trials may vary processing order within equal priority; deadlines remain hard. Higher expected adjustable-current draw is limited to qualified observed draw/setpoint evidence. Automatic uses qualified export opportunity and shared solar at the site-quarter level, falling back to existing solar-first behavior if valuation is missing. No external battery/peak dispatch, second solver, writer or Store. Comparable modeled cost and baseline semantics are explicit; source/physical acceptance and exact-oracle gaps remain separate.
 
@@ -54,7 +54,7 @@ The original Home Assistant integrations keep ownership of the physical devices,
 
 **Expert:** the same canonical `controller/assets/chargers` configuration is prefilled in the native **Configure → Edit complete configuration (JSON/YAML)** and dashboard **Settings → Edit YAML** editors; both offer one direct Save to the **same** schema-validated Config Entry. No separate JSON file, Review wizard, imported shadow owner, parallel planner or physical charging action. File-owned imports retain their original ownership and cannot be overwritten from Configure; activation is handled by the ordinary Charger setting. Typed native HA Number/Select/Text/DateTime projections and in-dashboard owner controls stay available.
 
-Illustrative expert configuration (shape is under development; not yet qualified in HA):
+Illustrative expert configuration (site-specific values require validation):
 
 ```yaml
 # configuration.yaml
@@ -146,7 +146,7 @@ ChargeableAsset needs + Charger capabilities
 
 The configured power budget, circuit and charger limits are binding safety constraints, not soft suggestions. Missing or stale safety-critical capacity is never treated as unlimited. A verified on/off switch cannot be represented as variable-current control. A command acknowledgment is not proof of actual physical power change.
 
-**Durable Pause/Resume (development candidate):** the existing Charger executor
+**Durable Pause/Resume:** the existing Charger executor
 records a per-Charger user pause hold in its existing native HA control Store
 *before* attempting a physical STOP. The confirmed Pause response requires
 independent physical switch/power readback. A failed or uncertain STOP remains
@@ -163,13 +163,13 @@ restart, never restore a former active physical session. User journeys,
 provider failures, native permissions and real-hardware readback remain
 unqualified by source CI alone.
 
-**Expert JSON (development candidate):** direct human-readable Controller,
+**Expert JSON:** direct human-readable Controller,
 Charger and ChargingAsset objects are mapped to the same canonical validated
 Config Entry and HA source-import lifecycle. Only electrical bindings relevant to the chosen capability and configured limits are required. Imported JSON is still read-only from the native settings interface.
 
 The installed equipment and built-in charger protections remain authoritative. MultiCharge enforces its own configured limits and reports its own command results.
 
-## Current dev charging-calendar and finite-budget integration
+## Charging calendar and finite-budget integration
 
 The existing `ChargeableAsset` owns its **Ready By recurrence** and optional **allowed charging windows**; they are different constraints. `Specific days` with independent weekday clock values supersedes the resident-facing single-anchored Weekly option, preserving old settings via time-zone-aware migration. The Controller resolves next deadlines in site-local time, filters real UTC quarter slots against allowed windows and evaluates budget demand with source-qualified tariffs. All native daily preferences remain on the same logical HA Device and same validated Config Entry.
 
@@ -193,9 +193,9 @@ This document describes public implementation boundaries, not confidential proje
 
 ## Fixed six-tab UX — approved no-drift implementation specification
 
-**Visual reference:** owner-approved five-screen presentation in the 2026-11-22 conversation. It is the design acceptance target, not permission to create a new layout. Target **≥99% fidelity** to the approved appearance; it is NOT measured or achieved yet. Engineers without the earlier conversation use the explicit screen anatomy below, then capture the original illustrated reference before any quantified claim. Real screenshots, equal seeded data and owner review determine final acceptance.
+**Visual reference:** the approved screen anatomy below and current six-view functional specification are the design baseline. Preserve recognizable structure and functionality; changes require an observable user-task improvement. The original owner visual-fidelity objective (≥99%) is not verified; do not claim a percentage without the original reference and comparable real screenshots. Exact browser usability and field acceptance remain distinct.
 
-**Target: exactly six tabs in this order:** **Overview → Charging Plan → Chargeable Assets → Chargers → Finance & Consumption → Settings**. Owner decision 28 November supersedes the earlier five-tab restriction; the development candidate now implements six tabs, qualification remains separate. One self-contained bundled frontend, no alternative dashboard, redundant scheduler or external frontend dependency. Native HA devices/entities remain independently usable.
+**Exactly six tabs in this order:** **Overview → Charging Plan → Chargeable Assets → Chargers → Finance & Consumption → Settings**. The bundled frontend implements these six tabs; installed-site qualification remains separate. One self-contained bundled frontend, no alternative dashboard, redundant scheduler or external frontend dependency. Native HA devices/entities remain independently usable.
 
 | Tab | Visible screen anatomy in the approved order | Required interaction |
 | --- | --- | --- |

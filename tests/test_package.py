@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import io
 import json
 import re
 import sys
 import unittest
 from pathlib import Path
+from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "custom_components" / "robotix_multicharge"
@@ -71,10 +73,24 @@ class PackageTest(unittest.TestCase):
         # projects are the only repository references in its public documents.
         public_repositories = {"npinguin/robotix-multicharge",
                                "jonasbkarlsson/ev_smart_charging"}
-        for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
+        for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md")),
+                     ROOT / "release" / "TEST_REQUEST.json"]:
             source = path.read_text(encoding="utf8")
             for repo in re.findall(r"https://github[.]com/([\w.-]+/[\w.-]+)", source):
                 self.assertIn(repo, public_repositories, path.name)
+
+    def test_distribution_retains_original_and_vendor_license(self):
+        from scripts.dev import archive_bytes
+
+        content = archive_bytes()
+        self.assertEqual(content, archive_bytes())
+        with ZipFile(io.BytesIO(content)) as archive:
+            prefix = "custom_components/robotix_multicharge/"
+            vendor_notice = prefix + "frontend/vendor/apexcharts-license.js"
+            self.assertEqual(archive.read("LICENSE"), (ROOT / "LICENSE").read_bytes())
+            self.assertEqual(archive.read(vendor_notice), (ROOT / vendor_notice).read_bytes())
+            self.assertTrue(all(name == "LICENSE" or name.startswith(prefix)
+                                for name in archive.namelist()))
 
     def test_manifest_key_order_for_hassfest(self):
         text = (COMPONENT / "manifest.json").read_text(encoding="utf8")

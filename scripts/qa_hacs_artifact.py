@@ -484,7 +484,7 @@ def verify_rollback_checkpoint(candidate, manifest, work):
     with ZipFile(io.BytesIO(content)) as archive:
         names = archive.namelist()
         if (not names or len(names) != len(set(names))
-                or any(not name.startswith(PREFIX) or ".." in Path(name).parts
+                or any((name != "LICENSE" and not name.startswith(PREFIX)) or ".." in Path(name).parts
                        or name.endswith("/") for name in names)):
             raise ValueError("invalid rollback archive paths")
         if json.loads(archive.read(PREFIX + "manifest.json"))["version"] != tag[1:]:
@@ -598,12 +598,17 @@ def main() -> None:
     with ZipFile(io.BytesIO(content)) as archive:
         names = archive.namelist()
         if (not names or len(names) != len(set(names))
-                or any(not x.startswith(PREFIX) or x.endswith("/")
+                or any((x != "LICENSE" and not x.startswith(PREFIX)) or x.endswith("/")
                        or ".." in Path(x).parts or x.endswith((".pyc", ".pyo"))
                        for x in names)):
             raise ValueError("unexpected archive path or duplicate")
         if PREFIX + "manifest.json" not in names:
             raise ValueError("integration manifest missing")
+        if "LICENSE" not in names or archive.read("LICENSE") != (ROOT / "LICENSE").read_bytes():
+            raise ValueError("original MIT license missing or changed")
+        vendor_notice = PREFIX + "frontend/vendor/apexcharts-license.js"
+        if vendor_notice not in names or archive.read(vendor_notice) != (ROOT / vendor_notice).read_bytes():
+            raise ValueError("bundled ApexCharts license missing or changed")
         shipped = json.loads(archive.read(PREFIX + "manifest.json"))
         if shipped != manifest:
             raise ValueError("shipped metadata disagrees with source")

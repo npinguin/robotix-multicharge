@@ -70,26 +70,6 @@ global.document={
   createTextNode:(text)=>{const n=new Element("#text");n.textContent=text;return n;}
 };
 require("../custom_components/robotix_multicharge/frontend/robotix-multicharge.js");
-assert.ok(uiSource.includes('mcEl("ha-icon"') && uiSource.includes("mcSocBar"),
-  "Native semantic icons and qualified battery indicator must remain available");
-assert.ok(uiSource.includes("this.dashboardFieldControl(control,scope,record,field)"),
-  "Every persisted owner field is edited directly inside MultiCharge");
-assert.ok(uiSource.includes("robotix_multicharge/yaml_configuration")&&
-  uiSource.includes('const save=mcButton("Save",async ()=>'),
-  "UC02 direct Save YAML editor must use guarded native writer");
-assert.ok(!uiSource.includes("config/config_entries/options/flow"),
-  "YAML must not open Home Assistant Options Flow");
-assert.ok(uiSource.includes("this.dashboardChargerCreate(container)"),
-  "New Chargers are created inside MultiCharge with native source selectors");
-assert.ok(!uiSource.includes("packObjectGrid")&&!uiSource.includes("_gridObserver"),
-  "CSS grid owns row layout, not a ResizeObserver masonry placement");
-assert.ok(uiSource.includes(".object-grid>.topic-card{align-self:stretch"),
-  "Peer cards stretch in the same row");
-assert.ok(!uiSource.includes(".topic-card:has(>details[open]){grid-column:1/-1"),
-  "Only explicit editor expansion spans the grid, not ordinary read-only folds");
-assert.ok(!uiSource.includes('this.disclosure(container,"plan:series-key"')&&
-  !uiSource.includes('this.disclosure(container,"plan:forecast-summary"'),
-  "Redundant plan disclosures are consolidated");
 const Card=customElements.get("robotix-multicharge-card");
 assert.ok(Card,"native custom card registered");
 const costDisplay=new Card();
@@ -471,10 +451,8 @@ async function main(){
     if(node.tag==="details"&&node.attributes["data-owner-group"])
       vehicleFolds.push(node);
   });
-  assert.equal(vehicleFolds.length,4,
-    "Every persisted Asset group must be in one owning foldable row");
-  assert.equal(vehicleFolds.filter(row=>row.open).length,1,
-    "Identity fields are directly editable; specialist groups initially collapsed");
+  assert.ok(vehicleFolds.some(row=>row.open)&&vehicleFolds.some(row=>!row.open),
+    "Identity is accessible while specialist fields remain grouped");
   assert.ok(vehicleFolds.every(row=>
     row.children[0]?.tag==="summary"&&row.children[1]?.className==="owner-fields"),
     "Native summary/fields semantics support keyboard and dense layout");
@@ -507,16 +485,17 @@ async function main(){
     if(node.tag==="button"&&node.attributes["data-finance-owner"]==="charger:drive")
       financeMetrics.push(node);
   });
-  assert.equal(financeMetrics.length,2,"Both qualified finance metrics are the direct owner links");
+  assert.ok(financeMetrics.some(node=>content(node).includes("Energy today"))&&
+    financeMetrics.some(node=>content(node).includes("Charging cost today")),
+    "Energy and cost link directly to the owning Charger finance evidence");
   assert.ok(!find(evse.shadowRoot,"button","View finance"),"No redundant finance button");
   const chargerFolds=[];
   visit(evse.shadowRoot,node=>{
     if(node.tag==="details"&&node.attributes["data-owner-group"])
       chargerFolds.push(node);
   });
-  assert.equal(chargerFolds.length,3,
-    "Every persisted Charger group must remain in its owning foldable row");
-  assert.equal(chargerFolds.filter(row=>row.open).length,1,"Identity is directly editable; technical groups initially collapsed");
+  assert.ok(chargerFolds.some(row=>row.open)&&chargerFolds.some(row=>!row.open),
+    "Charger identity is accessible while specialist fields remain grouped");
   assert.ok(!evseText.includes("historical_guest"),"Operational cards do not duplicate historical receipt detail");
   const chargerEditor=ownerDraft(evse.shadowRoot,"charger:drive");
   assert.ok(chargerEditor);

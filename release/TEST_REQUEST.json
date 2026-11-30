@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.38",
+  "expected_tag": "v0.1.39",
   "precompile": false,
-  "qualification_scope": "Owner-authorized HACS TEST (PR #46, Issue #1): complete six-view UX cleanup batch. Responsive equal-height owner cards, meaningful operational status and direct guarded charging controls, visible active sessions and standalone chargers, reduced disclosures and lazy inactive plan charts, qualified partial controller counts/power on existing native ownership, finance consumption/cost graphs across today/month/year/custom and owner groups with preserved coverage, currency and session evidence; explicit staged date filters and owner draft Save/Cancel. Preserve settings, stable device/entity IDs, Recorder history, receipts, planner and physical executor. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates.",
-  "limitations": "HACS TEST only, not STABLE or Wessels site acceptance. Physical EVSE/provider, actual site Recorder performance and finance reconciliation, Safari/iPad and endurance acceptance remain separately tracked; PARITY05/11 remain open. No site mapping or writer transfer by this release. Native backup with v0.1.37 required for rollback; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Owner continuation GO within the scoped consolidation release (PR #47, Issue #1, 2026-11-30): standalone product/interface/requirement documentation and public boundary cleanup, original MIT and bundled vendor license verification in deterministic source package, lean equivalent user-task qualification with actual responsive viewports, keyboard interaction, complete civil-period finance fixtures, and preserved native permissions, settings, identity, history, planner, executor and exact artifact/upgrade/rollback gates. No new runtime behavior or dependency. HACS TEST only.",
+  "limitations": "Not STABLE or physical site acceptance. Physical EVSE/provider, actual site Recorder performance and finance reconciliation, Safari/iPad and endurance acceptance, independent installed consumer acceptance and PARITY05/11 remain separately tracked. No site mapping or writer transfer by this release. Native backup with v0.1.38 required for rollback; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.37",
-    "source_sha": "a9c90480b99da491f1073a687056c84f06195ea9",
-    "artifact": "robotix_multicharge-0.1.37.zip",
-    "sha256": "8c35508aa676d32c0fb75489f612531595dbb15b1f241d4021ec9b8dca1379c4",
+    "tag": "v0.1.38",
+    "source_sha": "a784a0edb74ccf1b983e95f409cfade343f235b1",
+    "artifact": "robotix_multicharge-0.1.38.zip",
+    "sha256": "d2e1a3acc3a3f2a5f259cd98aaf300c55a24a2740c67509cdb3d7a0128dd658a",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }

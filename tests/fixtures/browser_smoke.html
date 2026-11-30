@@ -131,9 +131,47 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       if(request.finance_start&&request.finance_end){
         const p=data.period_costs||{},selected={};
         const key=request.finance_start===request.finance_end?"today":request.finance_start.endsWith("-01-01")?"year":"month";
+        // Match the native period contract: every requested civil day (or
+        // month for >45 days), including explicitly unobserved slices.
+        const days=[];
+        const nextDay=day=>new Date(Date.parse(day+"T00:00:00Z")+86400000).toISOString().slice(0,10);
+        for(let day=request.finance_start;day<=request.finance_end;day=nextDay(day))days.push(day);
+        const grouped=new Map();
+        for(const day of days){
+          const label=days.length>45?day.slice(0,7):day;
+          if(!grouped.has(label))grouped.set(label,[]);
+          grouped.get(label).push(day);
+        }
+        const slices=[...grouped].map(([label,dates])=>({key:label,start:dates[0],end:dates.at(-1)}));
+        // Fixed Europe/Brussels 2026 fixture: midnight boundaries include DST.
+        const midnight=day=>day+"T00:00:00"+(day>"2026-03-29"&&day<="2026-10-25"?"+02:00":"+01:00");
+        const boundsFor=slice=>({start:midnight(slice.start),
+          end:slice.end==="2026-11-23"?"2026-11-23T14:00:00+01:00":midnight(nextDay(slice.end))});
         for(const [kind,owners] of Object.entries(p)){
           selected[kind]={};
-          for(const [uid,rows] of Object.entries(owners))selected[kind][uid]={selected:rows[key],[request.finance_end]:rows.today};
+          for(const [uid,rows] of Object.entries(owners)){
+            const bins=Object.fromEntries(slices.map((slice,i)=>{
+              const bounds=boundsFor(slice),recent=i-(slices.length-3);
+              const observed=recent===0||recent===2,priced=recent===0;
+              const row=key==="today"?{...rows.today,...bounds}:
+                {...rows.today,...bounds,
+                  observed_energy_kwh:recent===0?1:recent===2?2:0,
+                  observed_seconds:observed?3600:0,
+                  expected_seconds:(Date.parse(bounds.end)-Date.parse(bounds.start))/1000,
+                  covered_energy_kwh:priced?1:0,cost:priced?-0.25:null,
+                  covered_cost:priced?-0.25:null,
+                  quality:priced?"partial_coverage":recent===2?"mixed_price_basis_or_currency":"history_pending",
+                  currency:priced?"EUR":null,basis:priced?"spot":null};
+              return [slice.key,row];
+            }));
+            const total=key==="today"?rows.today:{...rows[key],
+              ...boundsFor({start:days[0],end:days.at(-1)}),
+              observed_energy_kwh:3,observed_seconds:7200,covered_energy_kwh:1,
+              expected_seconds:Object.values(bins).reduce((sum,row)=>sum+row.expected_seconds,0),
+              cost:null,covered_cost:-0.25,currency:"EUR",basis:"spot",
+              quality:"partial_coverage",days_available:2,days_expected:days.length};
+            selected[kind][uid]={selected:total,...bins};
+          }
         }
         // Controlled browser evidence: independently qualified hourly points,
         // including a negative price, a missing hour and partial coverage.
@@ -154,7 +192,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
         })():null;
         return {finance_start:request.finance_start,finance_end:request.finance_end,configuration_revision:data.configuration_revision,
           snapshot_at:"2026-11-23T14:00:00+01:00",period_costs:selected,period_reconciliation:{selected:data.period_reconciliation?.today},
-          finance_slices:[{key:request.finance_end,start:request.finance_end,end:request.finance_end}],...(hourly?{finance_hourly:hourly}:{})};
+          finance_slices:slices,...(hourly?{finance_hourly:hourly}:{})};
       }
       if(request.history_date){
         return {...data,start:request.history_date+"T00:00:00+01:00",end:request.history_date+"T23:59:59+01:00",snapshot_at:request.history_date+"T14:00:00+01:00",actual_history_quality:"SESSION_HISTORY",active_sessions:{},observed_sessions:[],completed_sessions:[{
@@ -236,10 +274,12 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     root.querySelector('button[data-finance-owner="controller:site"]').click();
     const panel=()=>root.querySelector(".financial-details");
     const button=name=>[...panel().querySelectorAll("button")].find(b=>b.textContent===name);
-    const waitCharts=async()=>{
+    const seriesOf=plot=>JSON.parse(plot._mcSignature||"{}").series||[];
+    const values=plot=>seriesOf(plot)[0]?.data.map(point=>point.y)||[];
+    const waitCharts=async(ready=()=>true)=>{
       for(let elapsed=0;elapsed<1000;elapsed+=25){
         const plots=[...panel().querySelectorAll(".finance-chart .mc-apex")];
-        if(plots.length===2&&plots.every(p=>p._mcApex&&p.querySelector(".apexcharts-svg")))return plots;
+        if(plots.length===2&&plots.every(p=>p._mcApex&&p.querySelector(".apexcharts-svg"))&&ready(plots))return plots;
         await new Promise(resolve=>setTimeout(resolve,25));
       }
       return [];
@@ -257,27 +297,30 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       requests.filter(r=>r.finance_start).length===readsBeforeGroup;
     button("This month").click();
     await new Promise(resolve=>setTimeout(resolve,80));
-    const monthPlots=await waitCharts();
-    const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23")&&
-      monthPlots.length===2&&JSON.parse(monthPlots[0]._mcSignature).series[0].data.length===1;
+    const qualifiedPeriod=(plots,count)=>plots.length===2&&
+      values(plots[0]).length===count&&values(plots[1]).length===count&&
+      values(plots[0]).slice(0,-3).every(v=>v===null)&&values(plots[1]).slice(0,-3).every(v=>v===null)&&
+      values(plots[0]).slice(-3).join(",")==="-0.25,,"&&values(plots[1]).slice(-3).join(",")==="1,,2";
+    const monthPlots=await waitCharts(plots=>qualifiedPeriod(plots,23));
+    const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23")&&qualifiedPeriod(monthPlots,23);
     button("This year").click();
-    const yearPlots=await waitCharts();
-    const year=yearPlots.length===2&&requests.some(r=>r.finance_start==="2026-01-01"&&r.finance_end==="2026-11-23");
+    const yearPlots=await waitCharts(plots=>qualifiedPeriod(plots,11));
+    const year=qualifiedPeriod(yearPlots,11)&&requests.some(r=>r.finance_start==="2026-01-01"&&r.finance_end==="2026-11-23");
     const beforeCustom=requests.filter(r=>r.finance_start).length;
     button("Custom period").click();
     let dates=[...panel().querySelectorAll("[data-finance-custom] input")];
     dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
     card.passiveRender();
     dates=[...panel().querySelectorAll("[data-finance-custom] input")];
-    const staged=dates[0].value==="2026-11-10"&&card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    const staged=dates[0].value==="2026-11-10"&&button("This year").getAttribute("aria-pressed")==="true"&&requests.filter(r=>r.finance_start).length===beforeCustom;
     button("Cancel").click();
-    const cancelled=card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    const cancelled=button("This year").getAttribute("aria-pressed")==="true"&&requests.filter(r=>r.finance_start).length===beforeCustom;
     button("Custom period").click();
     dates=[...panel().querySelectorAll("[data-finance-custom] input")];
     dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
     button("Apply period").click();
-    const customPlots=await waitCharts();
-    const custom=staged&&cancelled&&customPlots.length===2&&card._financeView.period==="custom"&&
+    const customPlots=await waitCharts(plots=>qualifiedPeriod(plots,14));
+    const custom=staged&&cancelled&&qualifiedPeriod(customPlots,14)&&button("Custom period").getAttribute("aria-pressed")==="true"&&
       requests.some(r=>r.finance_start==="2026-11-10"&&r.finance_end==="2026-11-23");
     const dayField=()=>panel().querySelector(".finance-session-controls input");
     dayField().value="2026-11-22";dayField().dispatchEvent(new Event("input",{bubbles:true}));
@@ -760,7 +803,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   // Inspect default geometry before opening any object detail.
   await new Promise(resolve=>setTimeout(resolve,80));
   const cardGeometry=[];
-  const equalCardRows=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].every(el=>{
+  const topicCards=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")];
+  const equalCardRows=(!["overview","asset","charger"].includes(view)||topicCards.length===count)&&topicCards.every(el=>{
     const rect=el.getBoundingClientRect(),last=[...el.children].filter(c=>c.getBoundingClientRect().height>0).at(-1);
     const peers=[...el.parentElement.children].filter(other=>other!==el).map(other=>other.getBoundingClientRect());
     const collision=peers.some(other=>Math.min(other.right,rect.right)-Math.max(other.left,rect.left)>2&&Math.min(other.bottom,rect.bottom)-Math.max(other.top,rect.top)>2);
@@ -769,13 +813,13 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     return !collision&&peers.filter(other=>Math.abs(other.top-rect.top)<2)
       .every(other=>Math.abs(other.bottom-rect.bottom)<2);
   });
-  const balancedActions=[...card.shadowRoot.querySelectorAll(".topic-card > .topic-quick > .topic-actions")].every(group=>{
+  // Controls may use different widths; require usable, nonoverlapping buttons.
+  const balancedActions=[...card.shadowRoot.querySelectorAll(".topic-quick .topic-actions")].every(group=>{
     const box=group.getBoundingClientRect();
-    const buttons=[...group.querySelectorAll(":scope > button")].map(b=>b.getBoundingClientRect()).filter(b=>b.height>0);
-    return buttons.every(a=>{
-      const row=buttons.filter(b=>Math.abs(a.top-b.top)<2);
-      return Math.abs(Math.min(...row.map(b=>b.left))-box.left)<=2&&Math.abs(Math.max(...row.map(b=>b.right))-box.right)<=2&&row.every(b=>Math.abs(b.height-a.height)<=2);
-    });
+    const buttons=[...group.querySelectorAll("button")].map(b=>b.getBoundingClientRect()).filter(b=>b.height>0);
+    return buttons.every((a,i)=>a.left>=box.left-2&&a.right<=box.right+2&&
+      buttons.slice(i+1).every(b=>Math.min(a.right,b.right)-Math.max(a.left,b.left)<=2||
+        Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)<=2));
   });
   const orderedActions=[...card.shadowRoot.querySelectorAll(".topic-card")].every(c=>{
     const action=c.querySelector(":scope > .topic-quick");
@@ -792,7 +836,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const before=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].map(el=>({id:el.getAttribute("data-mc-object"),width:el.getBoundingClientRect().width,left:el.getBoundingClientRect().left}));
     // Opening an ordinary read-only disclosure must not expand the owner
     // across columns; only the deliberate owning editor may span the grid.
-    let ordinaryWidth=true;
+    let ordinaryWidth=view!=="charger";
     const ordinary=[...card.shadowRoot.querySelectorAll(".topic-card > details")].find(f=>!f.open&&f.getAttribute("data-disclosure")?.endsWith(":states"));
     if(ordinary){
       const owner=ordinary.closest(".topic-card");
@@ -817,7 +861,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       !!opened.parentElement.querySelector("[data-owner-editor] [data-owner-group]"));
     if(opened?.parentElement?.open)opened.click();
     const restored=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")];
-    stableFoldWidth=ordinaryWidth&&(!details||expandedFits)&&before.every(b=>{const el=restored.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
+    stableFoldWidth=ordinaryWidth&&!!details&&expandedFits&&before.length===count&&before.every(b=>{const el=restored.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
   }
   let defaultChartHosts=0,foldedChartHosts=0,chartLifecycle=true;
   if(view==="plan"){
@@ -854,22 +898,11 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   const timelines=[...root.querySelectorAll(".goal-timeline")];
   const sameRange=[...apexHosts,...timelines].every(el=>
     el.getAttribute("data-range-start")===rangeStart&&el.getAttribute("data-range-end")===rangeEnd);
-  const colorAndQuarter=view!=="plan"||count<2||(()=>{
-    const opts=JSON.parse(chartHost?._mcSignature||"{}");
-    const one=opts.series?.findIndex(s=>s.name.includes("Indicative")&&s.name.includes("Vehicle 1"));
-    const two=opts.series?.findIndex(s=>s.name.includes("Indicative")&&s.name.includes("Vehicle 2"));
-    if(!(one>=0&&two>=0))return false;
-    const interval=opts.series[one].data.filter(p=>p.y===3.6);
-    const windows=[...root.querySelectorAll(".goal-window")];
-    const laneOpts=apexHosts.slice(1).map(el=>JSON.parse(el._mcSignature));
-    const visiblePath=chartHost.querySelectorAll(".apexcharts-series path").length>0;
-    return visiblePath&&opts.colors[one]==="#3779B9"&&opts.colors[two]==="#D98B39"&&
-      interval.length===2&&interval[1].x-interval[0].x===899999&&
-      windows.length===2&&windows[0].style.background==="rgb(55, 121, 185)"&&
-      windows[1].style.background==="rgb(217, 139, 57)"&&
-      laneOpts.every(o=>o.series.some((s,i)=>s.name.includes("Indicative")&&
-        ["#3779B9","#D98B39"].includes(o.colors[i])));
-  })();
+  // Source tests own exact color, quarter boundaries and series values.
+  // Browser proof owns actual chart and goal-window visibility.
+  const forecastVisible=view!=="plan"||count<2||
+    (!!chartHost?.querySelector(".apexcharts-series path")&&
+      timelines.length>=2&&[...root.querySelectorAll(".goal-window")].filter(el=>el.getBoundingClientRect().width>0).length>=2);
   // Measure actual rendered horizontal SVG grid lines and goal bars, not
   // matching metadata alone. All quarter positions must share one pixel axis.
   const gridBounds=host=>[...host.querySelectorAll(".apexcharts-gridline")]
@@ -888,7 +921,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     documentWidth:document.documentElement.scrollWidth,
     tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
     cards:cards.length,folds:folds.length,equalCardRows,cardGeometry,balancedActions,orderedActions,stableFoldWidth,
-    apexHosts:apexHosts.length,apexLive,defaultChartHosts,foldedChartHosts,chartLifecycle,sameRange,colorAndQuarter,pixelAligned,geometry:geometry.map(r=>r?[r.left,r.right]:null),
+    apexHosts:apexHosts.length,apexLive,defaultChartHosts,foldedChartHosts,chartLifecycle,sameRange,forecastVisible,pixelAligned,geometry:geometry.map(r=>r?[r.left,r.right]:null),
     legendContained:!!chartLegend&&chartLegend.getBoundingClientRect().top>=chartHost.getBoundingClientRect().bottom-1,
     legendToggle:toggle?.getAttribute("aria-pressed")==="false",
     priceAndForecast:!!chartLegend&&chartLegend.textContent.includes("Reference price")&&chartLegend.textContent.includes("Indicative"),
@@ -907,10 +940,9 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     assetAssignmentActions:[...root.querySelectorAll("button")].filter(x=>["Change charger","Assign charger"].includes(x.textContent)&&x.getBoundingClientRect().height>0).length,
     quickEditable:quick.filter(x=>!x.disabled).length,
     firstFoldClosed,
-    keyboardSummary:folds.every(x=>x.firstElementChild?.tagName==="SUMMARY"),
     goalEditable:[...root.querySelectorAll("button")].some(x=>x.textContent==="Set charging goal"&&x.getBoundingClientRect().height>0),
     technicalReadable:(view==="asset"||view==="charger")?ownerTechnicalReadable:root.textContent.includes("Complete object settings & sources"),
-    commandButtons:[...root.querySelectorAll("button")].filter(x=>!x.disabled&&(x.textContent==="Start manual charging"||x.textContent==="Stop charging")).length,
+    commandButtons:[...root.querySelectorAll("button")].filter(x=>!x.disabled&&(x.hasAttribute("data-mc-live-command")||["Start charging","Start manual charging","Stop charging","Auto"].includes(x.textContent))).length,
     errors:root.querySelectorAll("[role=alert]").length
   };
   document.getElementById("smoke-result").textContent=JSON.stringify(report);

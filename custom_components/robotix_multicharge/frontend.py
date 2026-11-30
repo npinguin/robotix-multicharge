@@ -90,7 +90,7 @@ def reconcile_frontend(hass, entry=None):
 
 
 async def register_sidebar_panel(hass, entry):
-    """Publish the existing five-view frontend as a native HA sidebar panel.
+    """Publish the existing six-view frontend as a native HA sidebar panel.
 
     The panel is a view onto one canonical runtime, not a second dashboard
     storage or a new charging writer. It is readable by all signed-in users.

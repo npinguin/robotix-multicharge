@@ -12,7 +12,7 @@
   const width=Number(params.get("width")||390);
   const frame=document.createElement("iframe");
   frame.style.width=width+"px";
-  frame.style.height="900px";
+  frame.style.height=({390:844,1024:768,1600:900}[width]||900)+"px";
   frame.setAttribute("title","MultiCharge genuine responsive viewport");
   params.delete("width");
   frame.src="browser_smoke.html?"+params.toString();
@@ -20,7 +20,13 @@
   const poll=setInterval(()=>{
     try{
       const value=frame.contentDocument?.getElementById("smoke-result")?.textContent;
-      if(value){clearInterval(poll);document.getElementById("smoke-result").textContent=value;}
+      if(value){
+        clearInterval(poll);
+        const report=JSON.parse(value);
+        report.viewportHeight=frame.contentWindow.innerHeight;
+        report.dark=frame.contentWindow.matchMedia("(prefers-color-scheme: dark)").matches;
+        document.getElementById("smoke-result").textContent=JSON.stringify(report);
+      }
     }catch(error){clearInterval(poll);document.getElementById("smoke-result").textContent=JSON.stringify({fatal:String(error)});}
   },70);
 })();
