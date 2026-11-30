@@ -191,6 +191,19 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         sources["sensor.grid_meter"].last_updated = datetime.now(timezone.utc)
         self.assertAlmostEqual(rt.native_surplus_power(
             datetime.now(timezone.utc))[0], 1.6)
+        # Import consumes part or all of the owned charging allowance.
+        # With 1.6 kW owned draw and 1 kW net import only 0.6 kW of the
+        # draw is supported by the reconstructed surplus.
+        for direction, sign in (("import_positive", 1), ("export_positive", -1)):
+            ctl["grid_power_direction"] = direction
+            for watts, expected in ((1000, 0.6), (1600, 0.0), (5171, 0.0)):
+                with self.subTest(direction=direction, watts=watts):
+                    sources["sensor.grid_meter"].state = str(sign * watts)
+                    now = datetime.now(timezone.utc)
+                    sources["sensor.grid_meter"].last_updated = now
+                    measured, quality = rt.native_surplus_power(now)
+                    self.assertEqual(quality, "OK")
+                    self.assertAlmostEqual(measured, expected)
         # A stale owned meter cannot be added back or treated as free kW.
         sources["sensor.actual_power"].last_updated = (
             datetime.now(timezone.utc) - timedelta(minutes=5)
@@ -1882,13 +1895,19 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_source_first_adjacent_lower_grant_reduces_without_restart(self):
         await self._exercise_seven_minute_regulation(False, source_first=True, lower_grant=True)
 
-    async def _exercise_seven_minute_regulation(self, finite, *, source_first=False, lower_grant=False):
+    async def test_source_first_continuation_across_twelve_quarters_and_midnight(self):
+        await self._exercise_seven_minute_regulation(False, source_first=True, long_run=True)
+
+    async def _exercise_seven_minute_regulation(self, finite, *, source_first=False,
+                                                lower_grant=False, long_run=False):
         from unittest.mock import patch
         from multicharge_physical_execution_test import execution, runtime
         real_datetime = datetime
         quarter = real_datetime.now(timezone.utc).replace(
             minute=0, second=0, microsecond=0,
         )
+        if long_run:
+            quarter = real_datetime(2026, 11, 26, 21, tzinfo=timezone.utc)
 
         class Clock(real_datetime):
             current = quarter+timedelta(seconds=2)
@@ -1908,7 +1927,7 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 rt.configuration["assets"][0].pop("requested_kwh")
                 rt.configuration["assets"][0]["requested_duration_minutes"] = 60
             else:
-                rt.configuration["assets"][0]["requested_kwh"] = 8
+                rt.configuration["assets"][0]["requested_kwh"] = 15 if long_run else 8
             charger = rt.configuration["chargers"][0]
             charger.update(kind="variable_current", rated_power_kw=3.6, voltage_v=230,
                            min_current_a=6, max_current_a=16, current_step_a=1,
@@ -1923,9 +1942,9 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 "kind": "binding_power_envelope", "authority": "binding",
                 "provider_id": "capacity", "revision": "1",
                 "issued_at": (quarter-timedelta(minutes=1)).isoformat(),
-                "valid_until": (quarter+timedelta(hours=2)).isoformat(),
+                "valid_until": (quarter+timedelta(hours=4 if long_run else 2)).isoformat(),
                 "intervals": [{"start": quarter.isoformat(),
-                               "end": (quarter+timedelta(hours=2)).isoformat(),
+                               "end": (quarter+timedelta(hours=4 if long_run else 2)).isoformat(),
                                "max_charging_kw": 2.3}],
             })
             states["sensor.capacity"] = envelope
@@ -1989,10 +2008,26 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 receipt = rt.executor._accepted_history[("evse", quarter+timedelta(minutes=30))].copy()
                 await tick(30, admit=True)
                 self.assertEqual(rt.executor._accepted_history[("evse", quarter+timedelta(minutes=30))], receipt)
+            if long_run:
+                for index in range(2, 13):
+                    minute = 15 * index
+                    states["sensor.meter"].state = str(5 + 0.6 * index)
+                    await tick(minute, renew=True)
+                    key = ("evse", quarter+timedelta(minutes=minute))
+                    receipt = rt.executor._accepted_history[key].copy()
+                    await tick(minute, admit=True)
+                    self.assertEqual(rt.executor._accepted_history[key], receipt)
+                    self.assertEqual(rt.executor._accepted["evse"]["end"],
+                                     quarter+timedelta(minutes=minute+15))
+                    self.assertEqual(rt.executor.session_snapshot()["evse"]["started_at"], started_at)
+                    self.assertEqual(states["switch.evse_control"].state, "on")
+                    self.assertEqual(sum(call[1] == "turn_on" for call in services.calls), 1)
+                    self.assertFalse(any(call[1] == "turn_off" for call in services.calls))
+                self.assertEqual(rt.executor.completed_sessions(), [])
             # Expiration without qualified renewal must not retain the old grant.
             if source_first:
                 envelope.state = "unavailable"
-                await tick(45 if lower_grant else 30, renew=True)
+                await tick(195 if long_run else 45 if lower_grant else 30, renew=True)
             else:
                 await tick(30)
             self.assertEqual(states["switch.evse_control"].state, "off")
@@ -4360,6 +4395,47 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         outcome = await rt.executor.execute("evse", "start")
         self.assertEqual(outcome["status"], "confirmed")
         self.assertEqual(services.calls[0][1], "turn_on")
+
+    async def test_unreadable_managed_peer_reserves_full_capacity_or_fails_closed(self):
+        rt, sources, services = rig()
+        rt.configuration["controller"]["max_parallel"] = 2
+        rt.configuration["chargers"].append({
+            "id": "other", "name": "Other", "kind": "on_off",
+            "rated_power_kw": 1.5, "power_entity": "sensor.other_power",
+            "control_entity": "switch.other", "control_owner": "multicharge",
+        })
+        sources["switch.other"] = state("unavailable")
+        sources["sensor.other_power"] = state(0, "W")
+        ex = rt.executor
+        charger = rt.configuration["chargers"][0]
+
+        def budget():
+            return ex._physical_budget(charger, datetime.now(timezone.utc), 2, None)
+
+        # The unreadable peer uses a full 1.5 kW and one parallel slot,
+        # even though its currently observed independent draw is zero.
+        self.assertIsNone(budget())
+        rt.configuration["controller"]["max_power_kw"] = 3
+        self.assertEqual(budget(), "SITE_CAPACITY_EXCEEDED")
+        rt.configuration["controller"]["max_power_kw"] = 4
+        rt.configuration["controller"]["max_parallel"] = 1
+        self.assertEqual(budget(), "MAX_PARALLEL_REACHED")
+        rt.configuration["controller"]["max_parallel"] = 2
+        sources["sensor.other_power"].state = "2500"
+        self.assertEqual(budget(), "SITE_CAPACITY_EXCEEDED")
+        sources["sensor.other_power"].state = "0"
+        sources["sensor.other_power"].last_updated -= timedelta(hours=1)
+        self.assertEqual(budget(), "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN")
+        sources["sensor.other_power"].last_updated = datetime.now(timezone.utc)
+        ex._stop_pending.add("other")
+        self.assertEqual(budget(), "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN")
+        ex._stop_pending.clear()
+        rt.configuration["controller"]["phase_limits_a"] = {"L1": 16}
+        self.assertEqual(budget(), "OTHER_CHARGER_CURRENT_UNAVAILABLE")
+        rt.configuration["controller"].pop("phase_limits_a")
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+        self.assertEqual(sources["switch.other"].state, "unavailable")
 
     async def test_unconfirmed_peer_stop_cannot_release_capacity_from_stale_power(self):
         rt, sources, services = rig()

@@ -160,6 +160,34 @@ class EvidenceTests(unittest.TestCase):
         self.assertIsNone(number(obj, "sensor.missing", "soc", NOW).value)
         self.assertIsNone(number(obj, "sensor.unknown", "soc", NOW).value)
 
+    def test_old_explicit_unavailable_is_not_a_stale_usable_report(self):
+        old = NOW - timedelta(hours=5)
+        for value in ("unknown", "unavailable"):
+            with self.subTest(value=value):
+                source = hass({
+                    "sensor.power": state(value, "W", observed=old),
+                    "sensor.cable": state(
+                        value, observed=old, source_type="native_charger_status",
+                        source_entity_id="sensor.native_connector",
+                        raw_status="Available",
+                    ),
+                    "sensor.native_connector": state("Available"),
+                })
+                for result in (
+                    number(source, "sensor.power", "power", NOW),
+                    live_power(source, "sensor.power", NOW),
+                    connection(source, "sensor.cable", NOW),
+                ):
+                    self.assertEqual(result.quality, "unavailable")
+                    self.assertEqual(result.reason, "SOURCE_UNAVAILABLE")
+                    self.assertEqual(result.observed_at, old)
+                    self.assertIsNone(result.value)
+        # An actually fresh zero, not merely a reachable entity, restores evidence.
+        source.states.get("sensor.power").state = "0"
+        self.assertEqual(number(source, "sensor.power", "power", NOW).quality, "stale")
+        source.states.get("sensor.power").last_reported = NOW
+        self.assertEqual(number(source, "sensor.power", "power", NOW).value, 0)
+
     def test_repeated_unchanged_native_reports_preserve_freshness(self):
         cable = state("on", observed=NOW - timedelta(hours=4))
         meter = state("150", "W", observed=NOW - timedelta(hours=4))

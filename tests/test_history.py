@@ -426,6 +426,17 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
                                                       (), first, first+timedelta(hours=24))
             self.assertEqual(normalize.call_count, 1)
         self.assertEqual(len(result), 24)
+        # Later duplicate snapshots cannot add an interval, but an out-of-order
+        # earlier report may qualify intervals already ended in the first one.
+        later = SimpleNamespace(state="0.2", attributes=dict(attrs),
+                                last_updated=first+timedelta(hours=2))
+        ordered = [states[0], later, later]
+        reversed_order = [later, states[0], later]
+        for samples in (ordered, reversed_order):
+            deduplicated = mod._historical_reference_quotes(
+                context, {"price": samples}, "price", (), first, first+timedelta(hours=24),
+            )
+            self.assertEqual(set(deduplicated), set(result))
         changed = {**attrs, "today": [{**row, "all_in": 0.3} for row in quotes]}
         states.append(SimpleNamespace(state="0.3", attributes=changed,
                                       last_updated=first+timedelta(minutes=11)))
@@ -647,6 +658,31 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         period = mod.civil_period_costs({"2026-11-22": (first, NOW)}, {"2026-11-22": idle})
         self.assertEqual(period["controller"]["site"]["today"]["cost"], 0)
         self.assertIsNone(period["controller"]["site"]["today"]["average_price_per_kwh"])
+
+    def test_checked_days_do_not_imply_observed_or_complete_days(self):
+        first = NOW.replace(hour=0, minute=0)
+        days = {f"2026-11-{20+i}": (first+timedelta(days=i), first+timedelta(days=i+1))
+                for i in range(4)}
+        available = {}
+        for day, seconds in zip(days, (0, 3600, 86400)):
+            bucket = mod._cost_bucket()
+            bucket.update(expected_seconds=86400, observed_seconds=seconds)
+            available[day] = {"controller": {"site": bucket},
+                              "charger": {"drive": bucket}, "asset": {}}
+        selected = mod.civil_period_costs(days, available, {"selected": list(days)})
+        for row in (selected["controller"]["site"]["selected"],
+                    selected["charger"]["drive"]["selected"]):
+            self.assertEqual(row["days_available"], 3)
+            self.assertEqual(row["days_expected"], 4)
+            self.assertEqual(row["days_with_observations"], 2)
+            self.assertEqual(row["days_with_full_observations"], 1)
+            self.assertEqual(row["observed_energy_kwh"], 0)
+            self.assertIsNone(row["cost"])
+        incomplete = mod.civil_period_costs(
+            days, available, {"selected": list(days)}, incomplete_days={"2026-11-22"},
+        )["controller"]["site"]["selected"]
+        self.assertEqual(incomplete["days_with_observations"], 2)
+        self.assertEqual(incomplete["days_with_full_observations"], 0)
 
     def test_selected_finance_range_uses_same_day_aggregation(self):
         at = datetime(2026, 11, 28, 12, tzinfo=timezone.utc)

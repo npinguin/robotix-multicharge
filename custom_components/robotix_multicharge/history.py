@@ -697,6 +697,7 @@ def _historical_reference_quotes(hass, historical, entity, current, first, last)
     unique = {}
     previous_key = None
     previous_result = None
+    previous_stamp = None
     for state in historical.get(entity, ()):
         try:
             stamp = state.last_updated
@@ -708,9 +709,15 @@ def _historical_reference_quotes(hass, historical, entity, current, first, last)
             key = _day_tariff_snapshot_key(hass, state, stamp)
             if key is not None and key == previous_key:
                 quotes, quality = previous_result
+                # A later identical day-list report cannot add a quote: all
+                # its eligible interval ends were already covered by the
+                # earlier report. Preserve reversed/out-of-order evidence.
+                if stamp >= previous_stamp:
+                    continue
+                previous_stamp = stamp
             else:
                 quotes, quality = intervals_from_state(hass, state, "price", stamp)
-                previous_key, previous_result = key, (quotes, quality)
+                previous_key, previous_result, previous_stamp = key, (quotes, quality), stamp
             if quality != "OK":
                 continue
         except (AttributeError, TypeError, ValueError, OverflowError, KeyError):
@@ -1653,6 +1660,7 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=(),
             for period, keys in periods.items():
                 bucket = _cost_bucket()
                 present = 0
+                observed_days = full_observation_days = 0
                 for day in keys:
                     if day not in available:
                         continue
@@ -1665,6 +1673,16 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=(),
                         bucket["expected_seconds"] += site["expected_seconds"]
                         bucket["observed_seconds"] += site["observed_seconds"]
                         bucket["unattributed_energy_kwh"] += site["unattributed_energy_kwh"]
+                    # "Checked" means a projected day exists, even if its
+                    # Recorder evidence is empty. Keep the two distinct.
+                    coverage = daily if daily is not None else (
+                        available[day]["controller"]["site"] if kind == "asset" else None
+                    )
+                    if coverage is not None and coverage["observed_seconds"] > 0:
+                        observed_days += 1
+                        if (day not in incomplete_days and coverage["expected_seconds"] > 0
+                                and abs(coverage["expected_seconds"]-coverage["observed_seconds"]) < 0.001):
+                            full_observation_days += 1
                 values = bucket["valuations"]
                 # Idle days have zero monetary impact and cannot make a
                 # charged period mixed merely because their quote basis differs.
@@ -1708,6 +1726,8 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=(),
                     "end": days[keys[-1]][1].isoformat(),
                     "days_available": present, "days_expected": len(keys),
                     "days_partial": partial_days,
+                    "days_with_observations": observed_days,
+                    "days_with_full_observations": full_observation_days,
                     "cost": round(covered_cost, 6) if complete and covered_cost is not None else None,
                     "covered_cost": round(covered_cost, 6) if covered_cost is not None else None,
                     "covered_energy_kwh": round(covered_energy, 6) if covered_energy is not None else None,

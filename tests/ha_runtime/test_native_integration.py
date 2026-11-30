@@ -2400,6 +2400,13 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
                       "power_entity": f"sensor.scale_power_{i}"}
                      for i in range(count)],
     })
+    if count == 4:
+        cfg["controller"].update(solar_source_kind="direct_surplus",
+                                 grid_power_direction="import_positive",
+                                 grid_power_entity="sensor.scale_grid",
+                                 solar_surplus_entity="sensor.scale_surplus")
+        hass.states.async_set("sensor.scale_grid", "0", {"unit_of_measurement": "W"})
+        hass.states.async_set("sensor.scale_surplus", "0", {"unit_of_measurement": "W"})
     hass.states.async_set("sensor.scale_home", "1000", {"unit_of_measurement": "W"})
     for i in range(count):
         hass.states.async_set(f"switch.scale_{i}", "off")
@@ -2439,6 +2446,35 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
                    for entity in owner_ids)
         assert runtime.executor.snapshot() == {}
     assert max(samples) <= 2000, (count, samples)
+    if count == 4:
+        # A partial site does not suppress valid owner measurements and
+        # never publishes the subtotal as a complete native sensor state.
+        hass.states.async_set("sensor.scale_power_0", "3500", {"unit_of_measurement": "W"})
+        hass.states.async_set("sensor.scale_power_3", "unavailable", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        live = runtime.live_state()
+        assert live["actual_power_kw"] is None
+        assert live["observed_power_subtotal_kw"] == 3.5
+        assert live["observed_power_chargers"] == 3
+        assert live["observed_charging_chargers"] == 1
+        assert hass.states.get(aggregate).state == "unknown"
+        assert float(hass.states.get(owner_ids[0]).state) == pytest.approx(3.5)
+        assert runtime.observations["chargers"]["drive_3"]["power_kw"].quality == "unavailable"
+        hass.states.async_set("sensor.scale_power_3", "0", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert float(hass.states.get(aggregate).state) == pytest.approx(3.5)
+        # Native grid reports are display-only in explicitly selected
+        # direct-surplus mode; no full replan for unrelated meter changes.
+        before = runtime.performance_snapshot()
+        assessment = runtime.assessment
+        hass.states.async_set("sensor.scale_grid", "5171", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        after = runtime.performance_snapshot()
+        assert runtime.assessment is assessment
+        assert runtime.observations["sources"]["grid_power"]["value"] == pytest.approx(5.171)
+        assert after["full_refresh"]["count"] == before["full_refresh"]["count"]
+        assert after["display_refresh"]["count"] == before.get("display_refresh", {}).get("count", 0) + 1
+        assert runtime.executor.snapshot() == {}
     metrics = runtime.performance_snapshot()
     for stage in ("configuration_validation", "runtime_init", "store_restore",
                   "binding_checkpoint", "initial_refresh", "platforms", "frontend", "supervision"):
@@ -2841,13 +2877,15 @@ def test_dashboard_structural_config_rejects_unsafe_field_updates():
 async def test_native_manual_presence_and_oem_report_freshness(hass: HomeAssistant, freezer):
     """Native HA report and state-transition timestamps have distinct meanings."""
     from datetime import datetime, timedelta, timezone
-    from custom_components.robotix_multicharge.source_evidence import connection, soc_with_health
+    from custom_components.robotix_multicharge.source_evidence import connection, number, soc_with_health
 
     first = datetime(2026, 11, 29, 8, tzinfo=timezone.utc)
     freezer.move_to(first)
     hass.states.async_set("sensor.manual_presence", "manual_confirmed")
     hass.states.async_set("sensor.vehicle_soc", "77", {"unit_of_measurement": "%"})
     hass.states.async_set("binary_sensor.vehicle_data_stale", "off")
+    hass.states.async_set("sensor.stable_power", "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.offline_power", "unavailable", {"unit_of_measurement": "W"})
     assert connection(hass, "sensor.manual_presence", first).reason == "USER_CONFIRMED_CONNECTION"
     later = first+timedelta(hours=3)
     freezer.move_to(later)
@@ -2856,6 +2894,12 @@ async def test_native_manual_presence_and_oem_report_freshness(hass: HomeAssista
     assert hass.states.get("sensor.manual_presence").last_changed == first
     assert hass.states.get("sensor.manual_presence").last_reported == later
     assert connection(hass, "sensor.manual_presence", later).quality == "stale"
+    assert number(hass, "sensor.stable_power", "power", later).quality == "stale"
+    assert number(hass, "sensor.offline_power", "power", later).quality == "unavailable"
+    hass.states.async_set("sensor.stable_power", "0", {"unit_of_measurement": "W"})
+    assert hass.states.get("sensor.stable_power").last_changed == first
+    assert hass.states.get("sensor.stable_power").last_reported == later
+    assert number(hass, "sensor.stable_power", "power", later).value == 0
     assert soc_with_health(hass, "sensor.vehicle_soc",
                            "binary_sensor.vehicle_data_stale", later).quality == "stale"
     hass.states.async_set("sensor.vehicle_soc", "77", {"unit_of_measurement": "%"})

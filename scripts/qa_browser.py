@@ -194,7 +194,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if view == "overview":
         if (not row["siteFirst"] or not row["siteDetailsLocal"] or not row["overviewGrid"] or row["quickSelectors"] != 0
                 or row["assetAssignmentActions"] != (count if role == "admin" else 0)
-                or not row["navigationReset"] or not row["financeCompact"] or not row["visibleSafety"]):
+                or not row["navigationReset"] or not row["financeCompact"] or not row["visibleSafety"]
+                or not row["runtimeEvidence"]):
             raise AssertionError(f"{label}: site-first asset assignment hierarchy lost: {row}")
     if view == "charger":
         if row["quickSelectors"] != 0 or row["assignmentEdits"] != (count if role == "admin" else 0):

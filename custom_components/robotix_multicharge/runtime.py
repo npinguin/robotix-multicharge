@@ -75,9 +75,16 @@ def _display_power(hass, entity, at, *, signed=False):
 
 
 def display_only_power_sources(configuration):
-    """PV/home meters are display-only unless also selected in another role."""
+    """Only unaliased meters outside the selected control role skip planning."""
     ctl = configuration["controller"]
     display_fields = ("solar_power_entity", "home_power_entity")
+    solar_kind = ctl.get("solar_source_kind")
+    # Keep legacy/implicit selection conservative. For explicit Solar
+    # selection the unused native meter is strictly a display source.
+    if solar_kind in ("none", "intervals", "direct_surplus"):
+        display_fields += ("grid_power_entity",)
+    if solar_kind in ("none", "intervals", "grid_export"):
+        display_fields += ("solar_surplus_entity",)
     display = {ctl.get(field) for field in display_fields}
     other = {value for row in (ctl, *configuration["assets"], *configuration["chargers"])
              for key, value in row.items()
@@ -600,7 +607,10 @@ class MultiChargeRuntime:
             -source.value if ctl.get("grid_power_direction") == "import_positive"
             else source.value
         )
-        available = max(0.0, exported)
+        # Reconstruct the signed grid balance before owned charging. Clamp
+        # only after adding back actual owned draw: existing grid import
+        # reduces surplus, rather than disappearing from the budget.
+        available = exported
         for charger in self.configuration["chargers"]:
             if (not charger_is_active(charger)):
                 continue
@@ -620,7 +630,7 @@ class MultiChargeRuntime:
             if measured.quality != "ok":
                 return None, "OWNED_CHARGER_POWER_UNKNOWN"
             available += measured.value
-        return round(available, 6), "OK"
+        return round(max(0.0, available), 6), "OK"
 
     def defer_control_store_read(self, store):
         """Keep the original Store untouched until a transient read succeeds."""
@@ -851,6 +861,10 @@ class MultiChargeRuntime:
         return {
             "solar_power": _display_power(self.hass, setting.get("solar_power_entity"), at),
             "home_power": _display_power(self.hass, setting.get("home_power_entity"), at),
+            "grid_power": _display_power(self.hass, setting.get("grid_power_entity"), at, signed=True),
+            "surplus_power": _evidence(live_power(
+                self.hass, setting.get("solar_surplus_entity"), at,
+            )),
         }
 
     def refresh_display_power(self, at=None):
@@ -1279,10 +1293,6 @@ class MultiChargeRuntime:
             "binding_quality": binding_quality,
             "current_price": current_price,
             **self._display_power_observations(at),
-            "grid_power": _display_power(self.hass, setting.get("grid_power_entity"), at, signed=True),
-            "surplus_power": _evidence(live_power(
-                self.hass, setting.get("solar_surplus_entity"), at,
-            )),
             "available_solar_kw": (
                 {"quality": solar_quality, "value": instant
                  if solar_kind in ("grid_export", "direct_surplus") else None}
@@ -1574,7 +1584,8 @@ class MultiChargeRuntime:
                     return {"status": "problem", "reason": problem_reason}
                 if draw and activity == "charging":
                     return {"status": "charging", "reason": None}
-                if reached and not physical_draw:
+                if (reached and not problem and connected is True
+                        and measured is not None and not physical_draw):
                     return {"status": "ready", "reason": "TARGET_MET"}
                 if problem:
                     return {"status": "problem", "reason": problem_reason}

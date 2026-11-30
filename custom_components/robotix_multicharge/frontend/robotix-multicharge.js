@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.39";
+const MC_FRONTEND_VERSION="0.1.40";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -60,6 +60,8 @@ const MC_REASONS={
   BATTERY_CAPACITY_NOT_CONFIGURED:"Set battery capacity",CHARGE_EFFICIENCY_NOT_CONFIGURED:"Set charging efficiency",
   SOC_SOURCE_UNAVAILABLE:"Battery level unavailable",INSUFFICIENT_CAPACITY_OR_TIME:"Limited power",
   SOURCE_NOT_SELECTED:"No source",BINDING_CAPACITY_UNAVAILABLE:"No capacity",
+  SOURCE_STALE:"Data not up to date",SOURCE_UNAVAILABLE:"Unavailable",
+  SOURCE_MISSING:"No source",CHARGER_SOURCE_UNAVAILABLE:"Charger unavailable",
   PHASE_WIRING_UNVERIFIED:"Wiring unknown",NO_ASSIGNED_ASSET:"No vehicle",
   VARIABLE_CURRENT_CAPABILITY_UNVERIFIED:"Check charger current range and wiring",
   CHARGER_CAPABILITY_UNQUALIFIED:"Check charger setup",
@@ -100,6 +102,8 @@ function mcReason(value){
   }
   return mcTr("Unavailable");
 }
+for(const [locale,label] of Object.entries({nl:"Gegevens niet actueel",fr:"Données non actualisées",da:"Data ikke opdateret",nb:"Data ikke oppdatert",sv:"Data inte uppdaterade",de:"Daten nicht aktuell",es:"Datos sin actualizar"}))MC_TEXT[locale]["Data not up to date"]=label;
+for(const [locale,label] of Object.entries({nl:"Dagen met metingen",fr:"Jours avec mesures",da:"Dage med målinger",nb:"Dager med målinger",sv:"Dagar med mätningar",de:"Tage mit Messwerten",es:"Días con mediciones"}))MC_TEXT[locale]["Days with measurements"]=label;
 for(const [locale,label] of Object.entries({nl:"Integratie herstart",fr:"Redémarrage de l’intégration",da:"Integrationen genstarter",nb:"Integrasjonen starter på nytt",sv:"Integrationen startas om",de:"Integration wird neu gestartet",es:"Reinicio de la integración"}))MC_TEXT[locale]["Integration restarting"]=label;
 for(const [locale,label] of Object.entries({nl:"Wacht op voertuig",fr:"En attente du véhicule",da:"Venter på køretøj",nb:"Venter på kjøretøy",sv:"Väntar på fordon",de:"Wartet auf Fahrzeug",es:"Esperando al vehículo"}))MC_TEXT[locale]["Waiting for vehicle"]=label;
 const MC_TABS = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Finance & Consumption", "Settings"];
@@ -476,12 +480,18 @@ function mcMetric(label,value,qualification="",tone="",action=null){
   if(qualification)cell.append(mcEl("p","muted small",mcTr(qualification)));
   return cell;
 }
+function mcObservationMissing(observation){
+  if(observation?.reason==="SOURCE_NOT_SELECTED")return mcTr("Not configured");
+  if(observation?.quality==="stale")return mcTr("Data not up to date");
+  if(observation?.quality==="unavailable")return mcTr("Unavailable");
+  return mcTr("Unknown");
+}
 function mcPowerValue(observation){
   return observation?.quality==="ok"&&Number.isFinite(observation.value)
-    ?observation.value.toFixed(2)+" kW":mcTr("Unknown");
+    ?observation.value.toFixed(2)+" kW":mcObservationMissing(observation);
 }
 function mcValue(observation, suffix) {
-  if (!observation || observation.quality !== "ok" || observation.value === null || observation.value === undefined) return mcTr("Unknown");
+  if (!observation || observation.quality !== "ok" || observation.value === null || observation.value === undefined) return mcObservationMissing(observation);
   if (typeof observation.value === "boolean") return mcTr(observation.value ? "Connected" : "Disconnected");
   return String(observation.value) + (suffix || "");
 }
@@ -2610,7 +2620,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       ["Solar production",mcValue(sources.solar_power," kW"),sources.solar_power],
       ["Home consumption",mcValue(sources.home_power," kW"),sources.home_power],
       ["Grid power",mcValue(sources.grid_power," kW"),sources.grid_power]
-    ]){const tone=value==="Unknown"||value==="Unavailable"?"quiet":
+    ]){const tone=(source&&source.quality!=="ok")||value==="Unknown"||value==="Unavailable"?"quiet":
         key==="Solar production"?"solar":key==="Actual power"&&active>0?"good":"";
       const el=mcMetric(key,value,"",tone);
       if(key==="Actual power"){
@@ -2620,20 +2630,26 @@ class RobotixMultiChargeCard extends HTMLElement {
         el.append(coverage);
         this.liveUpdate(()=>{
           const live=this._data.live||{};
-          display.textContent=power(live.actual_power_kw);
           const partial=!Number.isFinite(live.actual_power_kw)&&
             Number.isFinite(live.observed_power_subtotal_kw)&&
             Number.isInteger(live.observed_power_chargers)&&live.observed_power_chargers>0&&
-            Number.isInteger(live.configured_chargers)&&live.observed_power_chargers<=live.configured_chargers;
+            Number.isInteger(live.configured_chargers)&&live.observed_power_chargers<live.configured_chargers;
+          // Show the existing qualified subtotal, not a fabricated complete
+          // site total. Never use it to authorize a physical command.
+          display.textContent=power(partial?live.observed_power_subtotal_kw:live.actual_power_kw);
           coverage.hidden=!partial;
-          coverage.textContent=partial?mcTr("Partial coverage")+" · "+
-            power(live.observed_power_subtotal_kw)+" · "+
+          coverage.textContent=partial?mcTr("Partial coverage"):"";
+          const explanation=partial?mcTr("Partial coverage")+" · "+
             live.observed_power_chargers+" / "+live.configured_chargers:"";
+          el.setAttribute("title",explanation);
+          display.setAttribute("aria-label",display.textContent+(explanation?" · "+explanation:""));
         });
       }
       if(source&&source.quality!=="ok"){
         const last=source.last_reported_value;
-        el.append(mcEl("p","muted small",typeof last==="number"?mcTr("Last reported")+" "+last+" kW · "+mcReason(source.reason):mcReason(source.reason)));
+        const explanation=mcReason(source.reason);
+        el.setAttribute("title",explanation);
+        if(typeof last==="number")el.append(mcEl("p","muted small",mcTr("Last reported")+" "+last+" kW"));
       }
       metrics.append(el);
     }
@@ -2666,9 +2682,12 @@ class RobotixMultiChargeCard extends HTMLElement {
         const limit=this._data.configuration?.controller?.max_parallel;
         const partial=!Number.isFinite(current)&&Number.isInteger(observed)&&Number.isInteger(known)&&
           Number.isInteger(configured)&&known>0&&known<configured&&observed>=0&&observed<=known;
-        label.textContent=mcTr(name)+" · "+count(current)+
+        label.textContent=mcTr(name)+" · "+count(partial?observed:current)+
           (field==="charging_chargers"&&Number.isFinite(current)&&Number.isFinite(limit)?" / "+limit:"")+
-          (partial?" · "+mcTr("Partial coverage")+" · "+observed+" ("+known+" / "+configured+")":"");
+          (partial?" · "+mcTr("Partial coverage"):"");
+        const explanation=partial?mcTr("Partial coverage")+" · "+known+" / "+configured:"";
+        label.setAttribute("title",explanation);
+        label.setAttribute("aria-label",label.textContent+(partial?" ("+known+" / "+configured+")":""));
       };
       counts.append(label);this.liveUpdate(renderCount);
     }
@@ -2723,12 +2742,34 @@ class RobotixMultiChargeCard extends HTMLElement {
       for(const charger of standalone)cards.append(this.overviewChargerCard(charger));
       container.append(cards);
     }
-    const next=mcEl("div","card");next.append(mcEl("h3","","Next action"));
-    const nextSlot=(d.slots||[]).filter(slot=>Number.isFinite(slot.proposed_power_kw)&&slot.proposed_power_kw>0&&Date.parse(slot.end)>Date.now()).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
-    const nextCharger=chargers.find(ch=>ch.id===nextSlot?.charger_id);
-    const normalIdle=new Set(["USER_PAUSED","DISCONNECTED","NO_ASSIGNED_ASSET","TARGET_MET","CHARGER_INACTIVE"]);
-    const hasBlocker=chargers.some(ch=>d.charger_states?.[ch.id]?.operational_status?.status==="problem")||Object.entries(d.reasons||{}).some(([uid,reason])=>reason!=="PROPOSED"&&!normalIdle.has(reason)&&chargers.some(ch=>ch.id===uid&&ch.asset));
-    next.append(mcEl("p","",!chargers.length?"Configure a charger to begin":d.status==="unavailable"&&hasBlocker?"Not ready":nextSlot&&d.status!=="unavailable"?mcTr("Next planned session")+" · "+(nextCharger?.name||nextSlot.charger_id)+" · "+mcTime(nextSlot.start,d.timezone):"No active plan"));
+    const next=mcEl("div","card");next.setAttribute("data-mc-next-action","");next.append(mcEl("h3","","Next action"));
+    const nextHeadline=mcEl("div");next.append(nextHeadline);
+    this.liveUpdate(()=>{
+      const current=this._data,currentChargers=current.configuration?.chargers||[],currentAssets=current.configuration?.assets||[];
+      const now=Date.now();
+      const drawing=currentChargers.filter(ch=>current.charger_states?.[ch.id]?.operational_status?.status==="charging");
+      const nextSlot=(current.slots||[]).filter(slot=>Number.isFinite(slot.proposed_power_kw)&&slot.proposed_power_kw>0&&Date.parse(slot.end)>now&&
+        !drawing.some(ch=>ch.id===slot.charger_id)&&!current.active_sessions?.[slot.charger_id]).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
+      const nextCharger=currentChargers.find(ch=>ch.id===nextSlot?.charger_id);
+      const nextText=nextSlot&&current.status!=="unavailable"?mcTr("Next planned session")+" · "+(nextCharger?.name||nextSlot.charger_id)+" · "+mcTime(nextSlot.start,current.timezone):null;
+      if(drawing.length){
+        const headlines=drawing.map(ch=>{
+          const state=current.charger_states[ch.id];
+          const asset=state.asset_operational_status?.status==="charging"?currentAssets.find(a=>a.id===ch.asset):null;
+          const goal=current.goal_assessments?.[ch.id];
+          const finish=asset&&goal?.asset_id===asset.id&&!goal.conditional&&
+            ["planned","achievable"].includes(goal.status)&&Date.parse(goal.planned_finish_at)>now
+            ?" · "+mcTr("Planned finish")+" "+mcTime(goal.planned_finish_at,current.timezone):"";
+          return mcEl("p","",mcTr("Charging")+" · "+(asset?.name||ch.name)+finish);
+        });
+        if(nextText)headlines.push(mcEl("p","small",nextText));
+        nextHeadline.replaceChildren(...headlines);
+        return;
+      }
+      const normalIdle=new Set(["USER_PAUSED","DISCONNECTED","NO_ASSIGNED_ASSET","TARGET_MET","CHARGER_INACTIVE"]);
+      const hasBlocker=currentChargers.some(ch=>current.charger_states?.[ch.id]?.operational_status?.status==="problem")||Object.entries(current.reasons||{}).some(([uid,reason])=>reason!=="PROPOSED"&&!normalIdle.has(reason)&&currentChargers.some(ch=>ch.id===uid&&ch.asset));
+      nextHeadline.replaceChildren(mcEl("p","",!currentChargers.length?"Configure a charger to begin":current.status==="unavailable"&&hasBlocker?"Not ready":nextText||"No active plan"));
+    });
     if(!chargers.length&&this.canEditSettings())
       next.append(mcButton(mcTr("Add charger"),()=>{
         this._tab="Chargers";this._createCharger=true;this.render();
@@ -3210,7 +3251,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         state?.charging_session==="stopped"||state?.charging_session==="paused"?"Not charging":"Idle";
       const power=this._data.observations?.chargers?.[current?.id]?.power_kw;
       const knownZero=power?.quality==="ok"&&Number.isFinite(power.value)&&power.value<=0.05;
-      const label=({problem:"Problem",charging:"Charging",ready:knownZero?"Not charging":"Unknown",idle:knownZero&&idleLabel==="Idle"?"Not charging":idleLabel}[tone]||"Unknown");
+      const label=({problem:"Problem",charging:"Charging",ready:knownZero?"Ready":"Unknown",idle:knownZero&&idleLabel==="Idle"?"Not charging":idleLabel}[tone]||"Unknown");
       indicator.className="operational-indicator "+(tone==="ready"?"idle":tone);
       if(label==="Connection unknown"||label==="Unknown")indicator.className="operational-indicator unknown";
       indicator.setAttribute("data-control-mode",current?.control_owner!=="external"?control||"":"");
@@ -3218,6 +3259,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const explanation=tone==="problem"?(projection?.reason?mcReason(projection.reason):mcTr("Connection unknown")):"";
       indicator.textContent=mcTr(label)+(explanation?" · "+explanation:"");
       indicator.setAttribute("title",explanation||mcTr(label));
+      indicator.setAttribute("aria-label",mcTr(label)+(explanation?" · "+explanation:""));
     });
     return indicator;
   }
@@ -3247,6 +3289,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const current=this.liveCharger(charger,assetId);
       const power=this._data.observations?.chargers?.[current?.id]?.power_kw;
       value.textContent=mcPowerValue(power);
+      value.setAttribute("title",power?.quality==="ok"?"":mcReason(power?.reason));
       const attributed=this._data.observations?.assets?.[assetId]?.effective_power_kw;
       attribution.hidden=assetId===null||power?.quality!=="ok"||!(power.value>0)||attributed?.quality==="ok";
       attribution.textContent=attribution.hidden?"":mcTr("Effective charging power")+" · "+mcTr("Unknown");
@@ -4082,6 +4125,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     const detailed=!onSelect||selected||this._detailLevel==="Expert";
     if(detailed&&Number.isFinite(row?.covered_energy_kwh))pieces.push(mcTr("Priced energy")+" "+row.covered_energy_kwh.toFixed(2)+" kWh");
     if(detailed&&row?.days_expected>0)pieces.push(row.days_available+"/"+row.days_expected+" "+mcTr("Days checked"));
+    if(this._detailLevel==="Expert"&&row?.days_expected>0&&Number.isInteger(row.days_with_observations))
+      pieces.push(row.days_with_observations+"/"+row.days_expected+" "+mcTr("Days with measurements"));
     // Partial monetary coverage is already in financeAmount.
     if(row?.days_partial>0||row?.days_available<row?.days_expected||(row?.cost!=null&&row?.expected_seconds>row?.observed_seconds+0.001)||(row?.cost==null&&row?.covered_cost==null))pieces.push(mcTr("Partial coverage"));
     if(Number.isFinite(row?.unpriced_energy_kwh)&&row.unpriced_energy_kwh>0)pieces.push(mcTr("Unpriced energy")+" "+row.unpriced_energy_kwh.toFixed(2)+" kWh");

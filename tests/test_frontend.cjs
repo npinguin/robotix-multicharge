@@ -2285,7 +2285,7 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(liveCard.shadowRoot.children,beforeNodes,"Confirmed STOP must not replace owner editor");
   assert.equal(liveName.value,"Unsaved vehicle name");
-  assert.ok(content(liveCard.shadowRoot).includes("0.00 kW")&&content(liveCard.shadowRoot).includes("Not charging"));
+  assert.ok(content(liveCard.shadowRoot).includes("0.00 kW")&&content(liveCard.shadowRoot).includes("Ready"));
   assert.ok(content(liveCard.shadowRoot).includes("Automatic paused"));
   let activeProgress=false;visit(liveCard.shadowRoot,node=>{if(node.getAttribute("data-active-session")==="drive")activeProgress=true;});
   assert.equal(activeProgress,false,"Confirmed STOP clears live progress during draft");
@@ -2331,20 +2331,53 @@ async function main(){
   assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"));
   liveData.live={active_chargers:1,connected_chargers:null,charging_chargers:null,actual_power_kw:null,observed_power_subtotal_kw:1.25,observed_power_chargers:1,configured_chargers:4};
   liveCard.render();
-  assert.ok(content(liveCard.shadowRoot).includes("Partial coverage · 1.25 kW · 1 / 4"));
+  assert.ok(content(liveCard.shadowRoot).includes("1.25 kW")&&content(liveCard.shadowRoot).includes("Partial coverage"));
+  let partialPower;
+  visit(liveCard.shadowRoot,node=>{if(node.attributes["data-observed-power"]==="")partialPower=node;});
+  assert.ok(partialPower&&!partialPower.hidden&&partialPower.textContent==="Partial coverage");
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"));
   assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"),"Partial evidence does not replace strict aggregate");
   liveData.live={...liveData.live,observed_connected_chargers:1,observed_connection_chargers:2,observed_charging_chargers:0};
   liveCard.render();
-  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · Unknown · Partial coverage · 1 (2 / 4)"));
-  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown · Partial coverage · 0 (1 / 4)"));
+  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · 1 · Partial coverage"));
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · 0 · Partial coverage"));
+  let qualifiedCount=false;
+  visit(liveCard.shadowRoot,node=>{if(node.getAttribute("title")==="Partial coverage · 1 / 4")qualifiedCount=true;});
+  assert.ok(qualifiedCount,"Coverage denominator remains discoverable");
   liveData.live={...liveData.live,observed_power_subtotal_kw:0,observed_power_chargers:0};
   liveCard.render();
-  assert.ok(!content(liveCard.shadowRoot).includes("Partial coverage · 0.00 kW · 0 / 4"),"No coverage is not measured zero");
-  assert.ok(!content(liveCard.shadowRoot).includes("Partial coverage · 0 (0 / 4)"),"No coverage is not an observed zero count");
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"),"No coverage is not an observed zero count");
+  let hiddenPartialPower;
+  visit(liveCard.shadowRoot,node=>{if(node.attributes["data-observed-power"]==="")hiddenPartialPower=node;});
+  assert.ok(hiddenPartialPower?.hidden,"No coverage is not measured zero");
   liveData.live={active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:1.75};
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · 1"));
   assert.ok(content(liveCard.shadowRoot).includes("1.75 kW"),"Overview renders the authoritative Controller aggregate, not a sum of charger observations");
+  // A continuation proposal is not the next resident action during measured draw.
+  const nextNow=Date.now();
+  liveData.configuration.chargers[0].asset="car";
+  liveData.charger_states.drive.operational_status={status:"charging"};
+  liveData.charger_states.drive.asset_operational_status={status:"charging"};
+  liveData.goal_assessments={drive:{asset_id:"car",status:"planned",conditional:false,
+    planned_finish_at:new Date(nextNow+3600000).toISOString()}};
+  liveData.slots=[{charger_id:"drive",asset_id:"car",proposed_power_kw:1.75,
+    start:new Date(nextNow+900000).toISOString(),end:new Date(nextNow+1800000).toISOString()}];
+  liveData.status="proposed";
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Charging · "+liveData.configuration.assets[0].name+" · Planned finish"));
+  assert.ok(!content(liveCard.shadowRoot).includes("Next planned session ·"),"Active draw takes precedence over a future quarter");
+  liveData.charger_states.drive.operational_status={status:"idle"};
+  liveData.charger_states.drive.asset_operational_status={status:"idle"};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Next planned session ·"),"A proposal alone does not establish charging");
+  // A stale observation is not a measured zero or a generic offline state.
+  liveData.observations.chargers.drive.power_kw={quality:"stale",value:null,reason:"SOURCE_STALE"};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Data not up to date"));
+  liveData.observations.chargers.drive.power_kw={quality:"unavailable",value:null,reason:"SOURCE_UNAVAILABLE"};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Unavailable"));
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});
