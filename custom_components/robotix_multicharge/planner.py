@@ -208,6 +208,7 @@ class PlanAssessment:
     proposed_kwh: Mapping[str, float]
     coverage: Mapping[str, str]
     strategy: Mapping[str, str]
+    economics: Mapping[str, object] | None = None
 
 
 def missing_current_conversion(charger: Charger) -> bool:
@@ -250,6 +251,7 @@ def compile_plan(
     *,
     mode: str = "Ready By",
     tariffs: Mapping[str, Sequence[PriceSlot]] | None = None,
+    export_tariffs: Sequence[PriceSlot] | None = None,
     solar: Sequence[PowerLimitSlot] | None = None,
     binding: PowerEnvelope | None = None,
     horizon_hours: int = 48,
@@ -310,6 +312,7 @@ def compile_plan(
 
     binding_index = indexed(binding.slots) if binding is not None else {}
     solar_index = indexed(solar or ())
+    export_index = indexed(export_tariffs) if export_tariffs else {}
     binding_start = _utc(binding.issued_at) if binding is not None else None
     binding_end = _utc(binding.valid_until) if binding is not None else None
     grids = {}
@@ -342,6 +345,23 @@ def compile_plan(
             if owner.circuit_id:
                 circuits = used_circuit_a.setdefault(start, {})
                 circuits[owner.circuit_id] = circuits.get(owner.circuit_id, 0.0) + current
+    reserved_kw = dict(used_kw)
+
+    def marginal_rate(stamp, power, already_reserved, quote):
+        """Expected incremental kWh value; never a physical reservation."""
+        if quote is None:
+            return None
+        source = solar_index.get(stamp) if mode == "Automatic" else None
+        solar_kw = min(power, max(0.0, source.max_charging_kw-already_reserved)) if source else 0.0
+        if solar_kw <= 1e-9:
+            return quote.effective_price_per_kwh, 0.0
+        export = export_index.get(stamp)
+        if export is None or (export.currency, export.basis) != (quote.currency, quote.basis):
+            return None
+        blended = (solar_kw*export.effective_price_per_kwh
+                   + (power-solar_kw)*quote.effective_price_per_kwh)/power
+        return blended, solar_kw
+
     def priority_deadline(demand):
         return (-demand.priority, _utc(demand.ready_by) if demand.ready_by
                 else datetime.max.replace(tzinfo=timezone.utc))
@@ -452,7 +472,7 @@ def compile_plan(
         # Only sustained observed draw at a qualified setpoint can raise
         # the conservative energy forecast for the optional economic trial.
         economic_draw = (_economic_current and adjustable and not recovery
-                         and not incomplete_current and not indicative_only
+                         and not demand.continuous_charging and not incomplete_current and not indicative_only
                          and demand.remaining_grid_kwh is not None
                          and demand.observed_session_draw_kw is not None
                          and demand.observed_draw_setpoint_kw is not None
@@ -508,6 +528,7 @@ def compile_plan(
 
         tariff_index = indexed((tariffs or {}).get(uid, ()))
         possible = []
+        economic_rates = {}
         blocked_price = set()
         low_price_eligible = set()
         missing_price = False
@@ -626,7 +647,16 @@ def compile_plan(
                     and used_kw.get(slot, 0.0) + power
                     <= available_solar.max_charging_kw + 1e-9
                 )
-                if rate is not None and rate < 0:
+                valuation = (marginal_rate(slot, expected_power(power),
+                                           used_kw.get(slot, 0.0), tariff)
+                             if export_index and demand.remaining_budget_amount is None else None)
+                if valuation is not None:
+                    marginal, _ = valuation
+                    economic_rates[slot] = marginal
+                    key = (-1 if marginal < 0 else 1, marginal)
+                    chosen_strategy = ("solar" if solar_covers else
+                                       "negative_tariff" if rate < 0 else "economy")
+                elif rate is not None and rate < 0:
                     key, chosen_strategy = (-1, rate), "negative_tariff"
                 elif solar_covers:
                     key, chosen_strategy = (0, 0.0), "solar"
@@ -673,7 +703,7 @@ def compile_plan(
                     segment.append(item)
                     energy += expected_power(power) / 4
                     minutes += 15
-                    cost += (rate if rate is not None else 0) * expected_power(power) / 4
+                    cost += economic_rates.get(stamp, rate if rate is not None else 0) * expected_power(power) / 4
                     priority += item[0][0]
                     reached = (
                         minutes >= demand.remaining_duration_minutes
@@ -915,19 +945,27 @@ def compile_plan(
                                 and d.remaining_budget_amount is None for d in ranked))
 
     def comparable_cost(candidate):
-        total, bases = 0.0, set()
+        total, bases, solar_energy = 0.0, set(), 0.0
+        occupied = dict(reserved_kw)
         for row in candidate.plan.slots:
-            # An unvalued solar opportunity or missing quote cannot
-            # participate in a monetary comparison.
-            if row.strategy in ("solar", "ready_by_fallback", "deadline_recovery"):
-                return None
             quote = indexed((tariffs or {}).get(row.charger_uid, ())).get(row.start)
-            if quote is None:
+            if row.strategy == "solar" and mode != "Automatic":
+                # Explicit Solar mode requires a qualified export valuation;
+                # never price that energy as imported electricity.
                 return None
+            value = marginal_rate(row.start, row.expected_power_kw,
+                                  occupied.get(row.start, 0.0), quote)
+            if value is None:
+                return None
+            rate, solar_kw = value
+            occupied[row.start] = occupied.get(row.start, 0.0) + row.power_kw
             bases.add((quote.currency, quote.basis))
-            total += row.expected_power_kw / 4 * quote.effective_price_per_kwh
-        return (total, next(iter(bases))) if len(bases) == 1 else None
+            total += row.expected_power_kw / 4 * rate
+            solar_energy += solar_kw / 4
+        return (total, next(iter(bases)), solar_energy) if len(bases) == 1 else None
 
+    baseline = assessment
+    trials = 1
     requests = {d.charger_uid: d for d in ranked}
 
     def equivalent_energy(current, alternative):
@@ -1007,9 +1045,10 @@ def compile_plan(
             if signature in evaluated:
                 continue
             evaluated.add(signature)
+            trials += 1
             alternative = compile_plan(
                 controller, chargers, demands, now, mode=mode, tariffs=tariffs,
-                solar=solar, binding=binding, horizon_hours=horizon_hours,
+                solar=solar, export_tariffs=export_tariffs, binding=binding, horizon_hours=horizon_hours,
                 reserved_slots=reserved_slots, charging_windows=charging_windows,
                 site_time_zone=site_time_zone, indicative_only=indicative_only,
                 _constrained_first=True, _economic_order=signature,
@@ -1026,9 +1065,10 @@ def compile_plan(
                 for d in ranked)):
             # Bound work to one extra verified-draw trial, preserving every
             # constraint and accepting it only at equivalent service quality.
+            trials += 1
             alternative = compile_plan(
                 controller, chargers, demands, now, mode=mode, tariffs=tariffs,
-                solar=solar, binding=binding, horizon_hours=horizon_hours,
+                solar=solar, export_tariffs=export_tariffs, binding=binding, horizon_hours=horizon_hours,
                 reserved_slots=reserved_slots, charging_windows=charging_windows,
                 site_time_zone=site_time_zone, indicative_only=False,
                 _constrained_first=True,
@@ -1054,7 +1094,7 @@ def compile_plan(
         if endangered:
             candidate = compile_plan(
                 controller, chargers, demands, now, mode=mode, tariffs=tariffs,
-                solar=solar, binding=binding, horizon_hours=horizon_hours,
+                solar=solar, export_tariffs=export_tariffs, binding=binding, horizon_hours=horizon_hours,
                 reserved_slots=reserved_slots, charging_windows=charging_windows,
                 site_time_zone=site_time_zone, indicative_only=False,
                 _recovery_ids=endangered,
@@ -1066,5 +1106,28 @@ def compile_plan(
                             if assessment.coverage.get(uid) != "COMPLETE")
                     and any(candidate.proposed_kwh.get(uid, 0) >
                             assessment.proposed_kwh.get(uid, 0) + 1e-6 for uid in endangered)):
-                return candidate
-    return assessment
+                assessment = candidate
+                trials += 1
+
+    final_cost = comparable_cost(assessment)
+    original_cost = comparable_cost(baseline) if assessment is not baseline else final_cost
+    equivalent = (assessment.coverage == baseline.coverage
+                  and assessment.proposed_kwh.keys() == baseline.proposed_kwh.keys()
+                  and equivalent_energy(baseline, assessment))
+    comparable = (equivalent and final_cost is not None and original_cost is not None
+                  and final_cost[1] == original_cost[1])
+    return replace(assessment, economics={
+        "quality": "qualified_estimate" if final_cost is not None else "unavailable",
+        "scope": "modeled_energy_only",
+        "expected_energy_kwh": round(sum(row.expected_power_kw/4 for row in assessment.plan.slots), 6),
+        "estimated_cost": round(final_cost[0], 6) if final_cost is not None else None,
+        "currency": final_cost[1][0] if final_cost is not None else None,
+        "price_basis": final_cost[1][1] if final_cost is not None else None,
+        "modeled_solar_kwh": round(final_cost[2], 6) if final_cost is not None and mode == "Automatic" else None,
+        "baseline_cost": round(original_cost[0], 6) if comparable else None,
+        "baseline_comparable": comparable,
+        "estimated_saving": round(original_cost[0]-final_cost[0], 6) if comparable else None,
+        "candidate_count": trials,
+        "planned_runs": run_count(assessment),
+        "baseline_runs": run_count(baseline),
+    })

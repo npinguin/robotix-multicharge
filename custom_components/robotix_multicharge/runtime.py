@@ -1159,6 +1159,13 @@ class MultiChargeRuntime:
         native_export_price, export_currency = live_price(
             self.hass, setting.get("export_price_entity"), at,
         )
+        export_tariffs, export_tariff_quality = (), "NOT_SELECTED"
+        if setting.get("export_price_entity") and setting["mode"] == "Automatic":
+            export_tariffs, export_tariff_quality = intervals(
+                self.hass, setting["export_price_entity"], "price", at,
+            )
+            if export_tariff_quality != "OK":
+                export_tariffs = ()
         # A separately selected import-price entity owns the current reading.
         # Forecast data must not impersonate it, including when it is unavailable.
         live_source = setting.get("current_price_entity")
@@ -1178,6 +1185,8 @@ class MultiChargeRuntime:
             "tariff_coverage_until": tariff[-1].end.isoformat() if tariff else None,
             "tariff_slot_count": len(tariff),
             "tariff_tomorrow_quality": tariff_coverage.get("tomorrow_quality"),
+            "export_tariff_quality": export_tariff_quality,
+            "export_tariff_slot_count": len(export_tariffs),
             "binding_quality": binding_quality,
             "current_price": current_price,
             **self._display_power_observations(at),
@@ -1214,6 +1223,7 @@ class MultiChargeRuntime:
             self.assessment = compile_plan(
                 controller, chargers, demands, at, mode=setting["mode"],
                 tariffs={uid: tariff for uid in chargers}, solar=solar,
+                export_tariffs=export_tariffs,
                 binding=external_binding,
                 reserved_slots=manual_reservations,
                 charging_windows=active_windows, site_time_zone=site_zone,
@@ -1229,6 +1239,7 @@ class MultiChargeRuntime:
                     controller, chargers, indicative_demands, at,
                     mode=setting["mode"],
                     tariffs={uid: tariff for uid in chargers}, solar=solar,
+                export_tariffs=export_tariffs,
                     binding=external_binding,
                     reserved_slots=(*manual_reservations, *self.assessment.plan.slots),
                     charging_windows=active_windows, site_time_zone=site_zone,

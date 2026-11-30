@@ -331,6 +331,34 @@ class PlannerTests(unittest.TestCase):
             self.assertEqual(len(unknown.plan.slots), 2)
             self.assertTrue(all(row.expected_power_kw == 1.38 for row in unknown.plan.slots))
 
+    def test_automatic_solar_opportunity_and_partial_import_cost(self):
+        ctl, chargers = build(n=1, power=4, limit=4)
+        quarter = timedelta(minutes=15)
+        prices = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, value, "EUR")
+                       for i, value in enumerate((0.20, 0.04)))
+        export = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, 0.08, "EUR")
+                       for i in range(2))
+        solar = (PowerLimitSlot(NOW, NOW+quarter, 4),)
+        request = [demand(0, kwh=1, deadline=NOW+2*quarter)]
+        result = compile_plan(ctl, chargers, request, NOW, mode="Automatic",
+                              tariffs={"c0": prices}, solar=solar, export_tariffs=export)
+        self.assertEqual(result.plan.slots[0].start, NOW+quarter)
+        self.assertEqual(result.economics["estimated_cost"], 0.04)
+        self.assertEqual(result.economics["modeled_solar_kwh"], 0.0)
+        # Current-only/missing export: preserve qualified solar-first behavior,
+        # but do not report a fictitious zero economic opportunity cost.
+        fallback = compile_plan(ctl, chargers, request, NOW, mode="Automatic",
+                                tariffs={"c0": prices}, solar=solar)
+        self.assertEqual(fallback.plan.slots[0].start, NOW)
+        self.assertIsNone(fallback.economics["estimated_cost"])
+        # Half solar, half imported at .20 => .14 for one kWh.
+        partial = compile_plan(ctl, chargers, request, NOW, mode="Automatic",
+                               tariffs={"c0": prices[:1]},
+                               solar=(PowerLimitSlot(NOW, NOW+quarter, 2),),
+                               export_tariffs=export)
+        self.assertEqual(partial.economics["estimated_cost"], 0.14)
+        self.assertEqual(partial.economics["modeled_solar_kwh"], 0.5)
+
     def test_economy_alternative_uses_expected_draw_not_reserved_power(self):
         controller = ChargeController(uid="home", name="Home", max_parallel=1,
                                       max_group_power_kw=4)

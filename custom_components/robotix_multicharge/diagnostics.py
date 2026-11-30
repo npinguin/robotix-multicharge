@@ -221,6 +221,8 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "coverage": _by_id(planning.coverage) if planning else {},
             "shortfall_kwh": _by_id(planning.shortfall_kwh) if planning else {},
             "proposed_kwh": _by_id(planning.proposed_kwh) if planning else {},
+            "economics": planning.economics if planning else None,
+            "forecast_economics": forecast.economics if forecast else None,
         },
         "connection_identity": {
             _alias(c["id"]): {
