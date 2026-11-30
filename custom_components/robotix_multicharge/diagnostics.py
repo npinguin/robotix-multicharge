@@ -22,13 +22,14 @@ def _alias(value):
     return "ref-" + sha256(str(value).encode("utf-8")).hexdigest()[:12]
 
 
-def _evidence(item):
+def _evidence(item, when):
     if item is None:
         return {"value": None, "quality": "unknown", "reason": "NOT_OBSERVED",
-                "observed_at": None}
+                "observed_at": None, "age_seconds": None}
     at = item.observed_at
     return {"value": item.value, "quality": item.quality, "reason": item.reason,
-            "observed_at": at.isoformat() if at is not None else None}
+            "observed_at": at.isoformat() if at is not None else None,
+            "age_seconds": round((when-at).total_seconds(), 3) if at is not None else None}
 
 
 def _by_id(rows):
@@ -182,10 +183,10 @@ def build_diagnostics(runtime, entry, captured_at=None):
             },
             "chargers": {
                 _alias(uid): {
-                    **{key: _evidence(readings.get(key))
+                    **{key: _evidence(readings.get(key), when)
                        for key in ("connected", "power_kw", "session")},
                     "energy_meter": _evidence(number(
-                        runtime.hass, effective[uid].get("energy_entity"), "energy", when)),
+                        runtime.hass, effective[uid].get("energy_entity"), "energy", when), when),
                     "energy_meter_metadata": _meter_metadata(
                         runtime.hass, effective[uid].get("energy_entity")),
                 }
@@ -193,8 +194,8 @@ def build_diagnostics(runtime, entry, captured_at=None):
             },
             "assets": {
                 _alias(uid): {
-                    "soc": _evidence(readings.get("soc")),
-                    "effective_power_kw": _evidence(readings.get("effective_power_kw")),
+                    "soc": _evidence(readings.get("soc"), when),
+                    "effective_power_kw": _evidence(readings.get("effective_power_kw"), when),
                     "power_charger": _alias(readings.get("power_charger_id")),
                 } for uid, readings in obs.get("assets", {}).items()
             },
@@ -285,6 +286,14 @@ def build_diagnostics(runtime, entry, captured_at=None):
                     "draw_duration_quality", "observed_portion") if key in row}
                 for phase, row in phases.items()} for uid, phases in owners.items()}
                 for kind, owners in runtime.session_costs.items()},
+        },
+        "historical_source_epochs": {
+            kind: {_alias(uid): [{"start": row["start"], "entity": _alias(row["entity"])}
+                                  for row in epochs[-20:]]
+                   for uid, epochs in bindings.items()}
+            for kind, bindings in (("power", runtime.power_bindings),
+                                   ("energy", runtime.energy_bindings),
+                                   ("tariff", runtime.tariff_bindings))
         },
         "finance_retention": {
             "pending_days": len(runtime._archive_pending),
