@@ -214,6 +214,79 @@ print(json.dumps(report, sort_keys=True))
 """
 
 
+# Same synthetic dense native Recorder samples against both immutable
+# artifacts. This measures projection work, not live database or EVSE latency.
+HISTORY_BENCHMARK = r"""
+import asyncio
+import hashlib
+import json
+import resource
+from datetime import datetime, timedelta, timezone
+from time import perf_counter, process_time
+from types import SimpleNamespace
+from custom_components.robotix_multicharge.contracts import PriceSlot
+from custom_components.robotix_multicharge.history import read_actual_history
+
+first = datetime(2026, 11, 26, tzinfo=timezone.utc)
+last = first+timedelta(hours=48)
+cfg = {"chargers": [], "assets": []}
+raw = {}
+receipts = []
+for i in range(4):
+    uid, asset, source = f"c{i}", f"a{i}", f"sensor.power_{i}"
+    cfg["chargers"].append({"id": uid, "power_entity": source})
+    cfg["assets"].append({"id": asset})
+    rows = []
+    for n in range(48*240):
+        value = "unavailable" if n % 509 == 0 else str(1000+(n%7)*250 if n%240 < 120 else 0)
+        rows.append(SimpleNamespace(state=value, last_updated=first+timedelta(seconds=n*15),
+                                    attributes={"unit_of_measurement": "W"}))
+    raw[source] = rows
+    for hour in range(48):
+        # Include unowned draw, overlapping claims and partially observed runs.
+        a = first+timedelta(hours=hour, minutes=5)
+        b = a+timedelta(minutes=15)
+        receipts.append({"charger_id": uid, "asset_id": asset, "started_at": a.isoformat(),
+                         "ended_at": b.isoformat(), "physical_stop_confirmed": True,
+                         "actual_energy_kwh": None})
+        if hour % 11 == 0:
+            receipts.append({**receipts[-1], "started_at": (a+timedelta(minutes=2)).isoformat()})
+prices = tuple(PriceSlot(first+timedelta(minutes=15*i),
+                        first+timedelta(minutes=15*(i+1)), (i%31-3)/100, "EUR")
+               for i in range(192))
+hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}, time_zone="UTC"),
+                       async_add_executor_job=asyncio.to_thread)
+async def samples(a, b, entities):
+    return {uid: raw[uid] for uid in entities}
+def canonical(value):
+    if isinstance(value, dict):
+        return {str(key): canonical(row) for key, row in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [canonical(row) for row in value]
+    return value
+async def run():
+    elapsed = []
+    cpu = []
+    signatures = []
+    for _ in range(3):
+        t, c = perf_counter(), process_time()
+        result = await read_actual_history(hass, cfg, first, last, as_of=last,
+            session_receipts=receipts, price_slots=prices, include_valuations=True,
+            include_observed_sessions=True, read_samples=samples,
+            financial_days={"first": (first, first+timedelta(hours=24)),
+                            "second": (first+timedelta(hours=24), last)})
+        elapsed.append((perf_counter()-t)*1000)
+        cpu.append((process_time()-c)*1000)
+        signatures.append(hashlib.sha256(json.dumps(canonical(result), sort_keys=True).encode()).hexdigest())
+    assert len(set(signatures)) == 1
+    return {"rows": sum(map(len, raw.values())), "receipts": len(receipts),
+            "median_wall_ms": round(sorted(elapsed)[1], 3), "median_cpu_ms": round(sorted(cpu)[1], 3),
+            "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+            "signature": signatures[0]}
+print(json.dumps(asyncio.run(run()), sort_keys=True))
+"""
+
+
 def verify_rollback_checkpoint(candidate, manifest, work):
     request = json.loads((ROOT / "release/TEST_REQUEST.json").read_text())
     rollback = request["rollback_evidence"]
@@ -246,6 +319,13 @@ def verify_rollback_checkpoint(candidate, manifest, work):
         assert measured[count]["signature"] == baseline[count]["signature"], count
         print("MC_EXACT_ARTIFACT_PLAN", count, "predecessor", tag, baseline[count],
               "candidate", manifest["version"], measured[count])
+    prior_history = json.loads(subprocess.check_output(
+        [sys.executable, "-c", HISTORY_BENCHMARK], cwd=prior, text=True))
+    current_history = json.loads(subprocess.check_output(
+        [sys.executable, "-c", HISTORY_BENCHMARK], cwd=candidate, text=True))
+    assert prior_history["signature"] == current_history["signature"], "History projection parity"
+    print("MC_EXACT_ARTIFACT_HISTORY", "predecessor", tag, prior_history,
+          "candidate", manifest["version"], current_history)
     # Compare exact bundled frontends with the same bounded existing fixture.
     from qa_browser import compare_frontend_metrics
     compare_frontend_metrics(prior, candidate, work, tag, "v" + manifest["version"])
