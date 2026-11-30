@@ -210,6 +210,15 @@ function find(node,tag,label){
   const zero=document.createElement("div");
   card.sessionMetrics(zero,{elapsed_minutes:13,actual_energy_kwh:0,energy_quality:"measured"},false,true);
   assert.ok(content(zero).includes("0.00 kWh"));
+  const split=document.createElement("div");
+  card.sessionMetrics(split,{actual_energy_kwh:0.144,observed_energy_kwh:0.156618,
+    financial:{session_energy_kwh:0.144,session_energy_quality:"measured_receipt",
+      priced_energy_kwh:0.156618,energy_comparison:"different_energy_basis"}},false,true);
+  assert.ok(content(split).includes("0.144 kWh")&&!content(split).includes("0.157 kWh"));
+  const invalid=document.createElement("div");
+  card.sessionMetrics(invalid,{actual_energy_kwh:5,energy_quality:"unknown",
+    financial:{session_energy_kwh:null,session_energy_quality:"unknown",priced_energy_kwh:null}},false,true);
+  assert.ok(content(invalid).includes("Unknown")&&!content(invalid).includes("5.00 kWh"));
   const missing=document.createElement("div");
   card.sessionMetrics(missing,{elapsed_minutes:30,estimated_covered_energy_kwh:0.3},false,true);
   assert.ok(content(missing).includes("Unknown")&&!content(missing).includes("0.30 kWh"));

@@ -206,6 +206,15 @@ for(const [locale,terms] of Object.entries({"nl":["Indicatieve variabele energie
   MC_TEXT[locale]["Indicative variable energy cost"]=terms[0];
   MC_TEXT[locale]["Power-derived estimate, not a bill"]=terms[1];
 }
+for(const [locale,label] of Object.entries({
+  nl:"Verschillende energiebases; de prijsberekening vervangt de meterstand niet.",
+  fr:"Bases énergétiques différentes ; la valorisation ne remplace pas le compteur.",
+  de:"Unterschiedliche Energiegrundlagen; die Bewertung ersetzt den Zählerwert nicht.",
+  es:"Bases energéticas diferentes; la valoración no sustituye la lectura del contador.",
+  da:"Forskelligt energigrundlag; prisberegningen erstatter ikke måleraflæsningen.",
+  nb:"Ulikt energigrunnlag; prisberegningen erstatter ikke måleravlesningen.",
+  sv:"Olika energiunderlag; prisberäkningen ersätter inte mätarvärdet."
+}))MC_TEXT[locale]["Different energy bases; valuation does not replace meter evidence."]=label;
 for(const [locale,labels] of Object.entries({nl:["Gemiddelde uit energiemeter","Gemeten gemiddelden · aanvaarde/voorgestelde setpoints · afzonderlijke prijsschaal"],fr:["Moyenne issue du compteur","Moyennes mesurées · consignes acceptées/proposées · échelle de prix distincte"],de:["Zählerbasierter Mittelwert","Gemessene Mittelwerte · akzeptierte/vorgeschlagene Sollwerte · separate Preisskala"],es:["Media del contador","Medias medidas · consignas aceptadas/propuestas · escala de precios independiente"],da:["Målerbaseret gennemsnit","Målte gennemsnit · accepterede/foreslåede setpunkter · særskilt prisskala"],nb:["Målerbasert gjennomsnitt","Målte gjennomsnitt · aksepterte/foreslåtte settpunkter · separat prisskala"],sv:["Mätarbaserat medelvärde","Uppmätta medelvärden · accepterade/föreslagna börvärden · separat prisskala"]})){
   MC_TEXT[locale]["Meter-derived average"]=labels[0];
   MC_TEXT[locale]["Measured averages · accepted/proposed setpoints · independently scaled price"]=labels[1];
@@ -4105,13 +4114,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       const valuation=row.financial;
       if(valuation){
         mcPair(detail,"Charging cost",this.formatCost(valuation));
-        mcPair(detail,"Priced energy",Number.isFinite(valuation.priced_energy_kwh??(valuation.covered_cost!=null?valuation.energy_kwh:null))?(valuation.priced_energy_kwh??valuation.energy_kwh).toFixed(3)+" kWh":mcTr("Unknown"));
+        const priced=valuation.priced_energy_kwh===undefined?
+          (valuation.covered_cost!=null?valuation.energy_kwh:null):valuation.priced_energy_kwh;
+        mcPair(detail,"Priced energy",Number.isFinite(priced)?priced.toFixed(3)+" kWh":mcTr("Unknown"));
         mcPair(detail,"Average charging price",Number.isFinite(valuation.average_price_per_kwh)&&valuation.currency?valuation.average_price_per_kwh.toFixed(4)+" "+valuation.currency+"/kWh":mcTr("Unknown"));
         mcPair(detail,"Valuation quality",mcReason(valuation.quality));
         if(valuation.energy_comparison==="different_energy_basis")
-          detail.append(mcEl("p","muted small",mcTr("Measured energy")+": "+
-            valuation.session_energy_kwh.toFixed(3)+" kWh · "+mcTr("Priced energy")+": "+
-            valuation.priced_energy_kwh.toFixed(3)+" kWh · "+mcTr("Power-derived estimate, not a bill")));
+          detail.append(mcEl("p","muted small",mcTr("Different energy bases; valuation does not replace meter evidence.")));
       }
       const contribution=kind==="asset"||kind==="controller"&&owner&&group==="asset"?row.asset_day_contribution:row.day_contribution;
       if(contribution)this.financePeriodRow(detail,"Contribution on selected date",contribution);
@@ -4318,8 +4327,13 @@ class RobotixMultiChargeCard extends HTMLElement {
   sessionMetrics(container,row,observed,omitCost=false){
     const num=(v,unit,dec=2)=>typeof v==="number"&&Number.isFinite(v)?v.toFixed(dec)+" "+unit:mcTr("Unknown");
     const recovered=observed?null:row.recovered_meter;
-    const meter=observed?row.meter_energy_kwh:(row.actual_energy_kwh??recovered?.meter_energy_kwh);
-    const derived=row.observed_energy_kwh;
+    const physical=row.financial;
+    const hasPhysical=physical?.session_energy_kwh!==undefined;
+    const physicalQuality=physical?.session_energy_quality;
+    const measured=["measured_receipt","receipt_reported","recovered_meter","observed_native_meter"].includes(physicalQuality);
+    const meter=hasPhysical?(measured?physical.session_energy_kwh:null):
+      (observed?row.meter_energy_kwh:(row.actual_energy_kwh??recovered?.meter_energy_kwh));
+    const derived=hasPhysical?(!measured?physical.session_energy_kwh:null):row.observed_energy_kwh;
     const duration=observed?row.observed_duration_minutes:(row.elapsed_minutes??row.duration_minutes);
     const avg=row.average_power_kw??(typeof meter==="number"&&duration>0?meter*60/duration:null);
     const portion=row.observed_portion;
@@ -4328,8 +4342,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     const metrics=[
       [meter==null&&derived==null&&Number.isFinite(portion?.energy_kwh)?
         partial("Measured energy",portion.energy_kwh):
-        recovered&&row.actual_energy_kwh==null?"Recovered meter energy":
-        typeof meter!=="number"&&typeof derived==="number"&&row.energy_evidence!=="reconciled_native_meter"?"Power-derived energy":"Measured energy",num(meter??derived??portion?.energy_kwh,"kWh")],
+        physicalQuality==="recovered_meter"||(!hasPhysical&&recovered&&row.actual_energy_kwh==null)?"Recovered meter energy":
+        typeof meter!=="number"&&typeof derived==="number"&&
+        (hasPhysical?physicalQuality!=="reconciled_native_meter":row.energy_evidence!=="reconciled_native_meter")?"Power-derived energy":"Measured energy",
+        num(meter??derived??portion?.energy_kwh,"kWh",physical?.energy_comparison==="different_energy_basis"?3:2)],
       [observed?"Duration":"Elapsed time",typeof duration==="number"&&duration>0&&duration<1?
         num(Math.max(1,Math.round(duration*60)),"s",0):num(duration,"min",1)],
       [avg==null?partial("Average power",portion?.average_power_kw):"Average power",num(avg??portion?.average_power_kw,"kW")],
