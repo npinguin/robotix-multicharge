@@ -3540,6 +3540,14 @@ class NativeSwitchExecutor:
                             active_regulation, completion, stop_decision):
         """Perform one native action; success requires fresh independent readback."""
         started = perf_counter()
+        readback_started = None
+
+        def record_readback():
+            nonlocal readback_started
+            if readback_started is not None:
+                self.runtime._record_performance("command_" + action + "_readback_wait", readback_started)
+                readback_started = None
+
         resident_start = action == "manual_start"
         resident_adjust = action == "manual_adjust"
         adjusted_session = None
@@ -3591,6 +3599,7 @@ class NativeSwitchExecutor:
             charger = next((c for c in cfg["chargers"] if c["id"] == charger_id), None)
             recovered_session = None
             def result(status, reason, **extras):
+                record_readback()
                 recorded = self._publish(charger_id, request_id, action, status,
                                          reason, at, recovered_session=recovered_session,
                                          completion=completion, stop_decision=stop_decision if action in ("stop", "pause") else None, **extras)
@@ -3833,6 +3842,7 @@ class NativeSwitchExecutor:
                         return result("execution_unknown",
                                       "NATIVE_CURRENT_SERVICE_EXCEPTION:" + type(exc).__name__,
                                       service_sent=True)
+                    readback_started = perf_counter()
                     deadline = asyncio.get_running_loop().time() + readback_seconds
                     while True:
                         now = datetime.now(timezone.utc)
@@ -3851,11 +3861,13 @@ class NativeSwitchExecutor:
                                                           plan_slot=effective_slot,
                                                           reserve_minima=active_regulation))
                         if issue:
+                            record_readback()
                             protective = await self._protective_stop(charger, context)
                             return result("execution_unknown", issue
                                           + (";PROTECTIVE_STOP_SENT" if protective
                                              else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
                         if self._current_confirmed(charger, current_a, at):
+                            record_readback()
                             confirmed_at = datetime.now(timezone.utc)
                             if effective_slot is not None and (
                                     confirmed_at >= effective_slot.end
@@ -3900,11 +3912,13 @@ class NativeSwitchExecutor:
                                     datetime.now(timezone.utc)).value, service_sent=True)
                             return out
                         if asyncio.get_running_loop().time() >= deadline:
+                            record_readback()
                             await self._protective_stop(charger, context)
                             return result("execution_unknown", "CURRENT_READBACK_TIMEOUT;PROTECTIVE_STOP_SENT",
                                           service_sent=True)
                         await asyncio.sleep(0.25)
                 except asyncio.CancelledError:
+                    record_readback()
                     protective = await self._protective_stop(charger, context)
                     result("execution_unknown", "CURRENT_COMMAND_CANCELLED"
                            + (";PROTECTIVE_STOP_SENT" if protective
@@ -4073,6 +4087,7 @@ class NativeSwitchExecutor:
                 self._publish(charger_id, request_id, action,
                               "accepted_unconfirmed", "AWAITING_PHYSICAL_READBACK",
                               at, service_sent=True)
+                readback_started = perf_counter()
                 deadline = asyncio.get_running_loop().time() + readback_seconds
                 while True:
                     if action == "start":
@@ -4088,6 +4103,7 @@ class NativeSwitchExecutor:
                             if identity is None or identity["connected_at"] != plug_epoch:
                                 issue = "CURRENT_PLUG_CHANGED_DURING_START"
                         if issue is not None:
+                            record_readback()
                             protective = await self._protective_stop(charger, context)
                             return result("execution_unknown", issue
                                           + (";PROTECTIVE_STOP_SENT" if protective
@@ -4109,6 +4125,7 @@ class NativeSwitchExecutor:
                             and not self._current_confirmed(charger, current_a, at)):
                         observed = None
                     if observed is not None:
+                        record_readback()
                         if action == "start":
                             reason = self._start_session(
                                 charger, observed, manual_request, command_at=command_at,
@@ -4145,6 +4162,7 @@ class NativeSwitchExecutor:
                         return outcome
                     remaining = deadline - asyncio.get_running_loop().time()
                     if remaining <= 0:
+                        record_readback()
                         _LOGGER.error("Native charge %s not confirmed for %s",
                                       action, charger_id)
                         protective = (await self._protective_stop(charger, context)
@@ -4157,6 +4175,7 @@ class NativeSwitchExecutor:
                     try:
                         await asyncio.sleep(min(0.5, remaining))
                     except asyncio.CancelledError:
+                        record_readback()
                         if action == "start":
                             await self._protective_stop(charger, context)
                         result("execution_unknown", "COMMAND_CANCELLED_AWAITING_READBACK",

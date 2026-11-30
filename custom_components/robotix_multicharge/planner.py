@@ -308,6 +308,9 @@ def compile_plan(
 
     binding_index = indexed(binding.slots) if binding is not None else {}
     solar_index = indexed(solar or ())
+    binding_start = _utc(binding.issued_at) if binding is not None else None
+    binding_end = _utc(binding.valid_until) if binding is not None else None
+    grids = {}
     group_cap = controller.max_group_power_kw
     if group_cap is None:
         group_cap = sum(row.rated_power_kw for row in chargers.values())
@@ -431,7 +434,7 @@ def compile_plan(
         # fictitious fractional on/off switch. Unknown wiring remains unavailable.
         adjustable = charger.control_kind == "variable_current"
         incomplete_current = missing_current_conversion(charger)
-        grid = charger.operating_grid()
+        grid = grids[uid] = charger.operating_grid()
         if adjustable and not incomplete_current and grid is None:
             reasons[uid] = "INSUFFICIENT_CAPACITY_OR_TIME"
             shortfall[uid] = demand.remaining_grid_kwh
@@ -497,9 +500,10 @@ def compile_plan(
         missing_solar = False
         missing_binding = False
         outside_window = False
+        earliest = _utc(demand.not_before) if demand.not_before is not None else None
+        window = (charging_windows or {}).get(uid)
         for slot in intervals:
             finish = slot + QUARTER
-            window = (charging_windows or {}).get(uid)
             if window:
                 if not site_time_zone:
                     raise ValueError("charging window requires site time zone")
@@ -507,15 +511,14 @@ def compile_plan(
                     outside_window = True
                     continue
             if (finish > deadline or
-                    demand.not_before is not None and slot < _utc(demand.not_before)):
+                    earliest is not None and slot < earliest):
 
                 continue
             # An unselected site ceiling is not an invented electrical limit.
             # Each charger rating, parallelism and selected binding still apply.
             cap = group_cap
             if binding is not None:
-                if (_utc(binding.issued_at) > slot
-                        or _utc(binding.valid_until) < finish):
+                if (binding_start > slot or binding_end < finish):
                     missing_binding = True
                     continue
                 bound = binding_index.get(slot)
@@ -797,14 +800,14 @@ def compile_plan(
         demand, method = selected
         charger = chargers[row.charger_uid]
         stamp, finish = row.start, row.end
-        grid = charger.operating_grid()
+        grid = grids[row.charger_uid]
         if grid is None:
             continue
         first, last, step, factor = grid
         cap = group_cap
         if binding is not None:
             bound = binding_index.get(stamp)
-            if bound is None or _utc(binding.issued_at) > stamp or _utc(binding.valid_until) < finish:
+            if bound is None or binding_start > stamp or binding_end < finish:
                 continue
             cap = min(cap, bound.max_charging_kw)
         if mode == "Solar" or method == "solar":

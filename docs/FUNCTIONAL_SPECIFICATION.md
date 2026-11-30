@@ -1,5 +1,10 @@
 # Robotix MultiCharge — functionele productspecificatie en use-casecontract
 
+## Performance follow-up batch — 30 November 2026 (v0.1.35)
+
+Owner continuation, Issue #1, immutable v0.1.34. UC07/09/12/15/17/21/22/23/26/29 unchanged except additive diagnostic evidence. Reuse request-local indexed native history for all projections, avoid repeated scans of confirmed owner intervals, retain exact sample expiry, gaps, ambiguous attribution, original receipts and read-only query semantics. Reuse planner invariant inputs within a single calculation; preserve exact schedule, tariff, deadline, priority and physical reservations. Distinguish history executor queue from worker elapsed and native Recorder wait, setup initialization/refresh/dispatch, command confirmation wait and Store persistence; bounded diagnostics only. Actual Recorder and startup/provider latency are field measurements, not promises of a speedup. No new Store, cache of live evidence, scheduler, writer or dependency. Source parity tests compare dense, overlapping and boundary fixtures against original semantics; exact HA/browser/upgrade/rollback qualification remains mandatory. No change to supported devices or site settings.
+
+
 ## Approved stabilization and optimization batch — 30 November 2026
 
 Owner GO, Issue #1, published v0.1.33 baseline. UC07/09/12/13/14/15/16/17/21/22/23/26/29 and existing parity/UX apply. One batch, not a partial release.

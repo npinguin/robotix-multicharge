@@ -173,6 +173,60 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
                          first, first+timedelta(minutes=1)),
                          [(first, first+timedelta(minutes=1), 7.0)])
 
+    def test_request_span_index_matches_direct_ranges_and_builds_once(self):
+        from unittest.mock import patch
+        start = NOW-timedelta(hours=3)
+        data = [recorded(start+timedelta(seconds=i*19), (i%5)*500)
+                for i in range(420)]
+        data.extend([recorded(start+timedelta(minutes=12), "unavailable"),
+                     recorded(start+timedelta(seconds=19), 999)])
+        indexed = mod._RecorderSamples(data, (start, NOW))
+        intervals = [(start+timedelta(seconds=i*121), start+timedelta(seconds=i*121+777))
+                     for i in range(60)]
+        expected = [mod._power_spans(data, a, b) for a, b in intervals]
+        with patch.object(mod, "_build_power_spans", wraps=mod._build_power_spans) as build:
+            self.assertEqual([mod._power_spans(indexed, a, b) for a, b in intervals], expected)
+            self.assertEqual(build.call_count, 1)
+        self.assertEqual(mod._power_spans(indexed, start-timedelta(minutes=1), NOW),
+                         mod._power_spans(data, start-timedelta(minutes=1), NOW))
+
+    def test_owned_run_index_preserves_original_subtraction_and_boundary_flags(self):
+        from random import Random
+        rng = Random(42)
+        first = NOW-timedelta(minutes=60)
+        segments = [(first+timedelta(minutes=i), first+timedelta(minutes=i+1), 1+i%3)
+                    for i in range(60)]
+        run = {"segments": segments, "start_known": True, "end_known": True, "ongoing": False}
+        for _ in range(40):
+            owned = []
+            for _ in range(20):
+                left = first+timedelta(seconds=rng.randrange(-120, 3600))
+                owned.append((left, left+timedelta(seconds=rng.randrange(1, 300))))
+            expected = []
+            for start, end, power in segments:
+                pieces = [(start, end)]
+                for left, right in owned:
+                    clipped = []
+                    for a, b in pieces:
+                        if left >= b or right <= a:
+                            clipped.append((a, b))
+                        else:
+                            if a < left:
+                                clipped.append((a, left))
+                            if right < b:
+                                clipped.append((right, b))
+                    pieces = clipped
+                for a, b in pieces:
+                    if expected and expected[-1][-1][1] == a:
+                        expected[-1].append((a, b, power))
+                    else:
+                        expected.append([(a, b, power)])
+            result = mod._unowned_run_parts(run, mod._owned_run_index(owned))
+            self.assertEqual([row["segments"] for row in result], expected)
+            for row in result:
+                self.assertEqual(row["start_known"], row["segments"][0][0] == first)
+                self.assertEqual(row["end_known"], row["segments"][-1][1] == NOW)
+
     def test_indexed_meter_delta_preserves_duplicate_and_reset_rejection(self):
         first = NOW-timedelta(minutes=15)
         power = [recorded(first, "0"), recorded(NOW, "0")]

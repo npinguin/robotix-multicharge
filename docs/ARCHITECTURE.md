@@ -14,6 +14,10 @@ The current [ownership and simplification contract](FUNCTIONAL_SPECIFICATION.md#
 
 The existing historical valuation path retains separate site-wide and confirmed asset-session coverage. New additive session-scope evidence is archived with existing native cost statistics; legacy slices have unknown confirmed-session scope, not retroactively invented coverage. The runtime reuses identical day-tariff normalization within a historical query and skips meter-increment scanning for fully measured power spans. The executor retains one physical writer: a pending continuation candidate must satisfy the existing adjacent-grant and physical safety checks, and unconfirmed peer STOP cannot release capacity on stale evidence. Diagnostic context is bounded and pseudonymized; no new data owner, scheduler, ledger or external dependency.
 
+## Performance follow-up v0.1.35
+
+The existing Recorder request-local sample owner lazily indexes a full requested range once and clips exact subranges for all consumers. The confirmed physical ownership union accelerates subtraction of owned portions from externally observed runs; exclusive vehicle attribution still uses original receipts, not the union. No cache of fresh evidence across requests. Planner conversion and validity bounds are reused within a proposal; all reservations and goals remain unchanged. Runtime metrics distinguish queue wait, worker elapsed, startup, Store persistence and native readback. Existing native platform dispatch and safety/timeout behavior remain unchanged.
+
 ## Purpose and ownership
 
 Robotix MultiCharge is an independent Home Assistant integration for coordinating electrical charging. It starts with cars but can support other rechargeable mobility assets when their real charging capabilities are known.

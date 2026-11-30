@@ -143,7 +143,10 @@ class MultiChargeRuntime:
         return started
 
     def _record_performance(self, operation, started):
-        elapsed_ms = (perf_counter() - started) * 1000
+        self._record_duration(operation, perf_counter() - started)
+
+    def _record_duration(self, operation, elapsed_seconds):
+        elapsed_ms = elapsed_seconds * 1000
         count, samples = self._performance.get(operation, (0, None))
         if samples is None:
             samples = deque(maxlen=256)
@@ -226,7 +229,8 @@ class MultiChargeRuntime:
         try:
             return await read_actual_history(self.hass, configuration, start, end,
                                              read_samples=self._read_recorder_samples,
-                                             record_performance=self._record_performance, **kwargs)
+                                             record_performance=self._record_performance,
+                                             record_duration=self._record_duration, **kwargs)
         finally:
             self._record_performance("history_projection", started)
 
@@ -612,13 +616,16 @@ class MultiChargeRuntime:
     async def persist_control_state(self, *, settings_action=None):
         if self._control_store is None:
             return True  # isolated developer tests, never a production HA fallback
+        started = perf_counter()
         try:
             async with self._save_lock:
+                self._record_performance("control_store_lock_wait", started)
                 # A STOP is still physically available after failed restore.
                 # Neither that STOP nor an unrelated settings audit may
                 # replace the only recoverable original control evidence.
                 if self._control_restore_failed or self._control_read_failed:
                     return False
+                write_started = perf_counter()
                 await self._control_store.async_save({
                     **self.executor.export_state(),
                     "settings_action": (settings_action if settings_action is not None
@@ -631,12 +638,15 @@ class MultiChargeRuntime:
                         else pending_archive_snapshot(self._archive_pending)
                     ),
                 })
+                self._record_performance("control_store_write", write_started)
             return True
         except (OSError, ValueError, RuntimeError):
             self._control_write_failed = True
             self._control_retry_at = monotonic() + 60
             _LOGGER.exception("Failed to persist charging control evidence")
             return False
+        finally:
+            self._record_performance("control_store_persist", started)
 
     async def retry_control_persistence(self):
         """Retry a transient write, never replace an unreadable original Store."""
