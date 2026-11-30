@@ -898,22 +898,11 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   const timelines=[...root.querySelectorAll(".goal-timeline")];
   const sameRange=[...apexHosts,...timelines].every(el=>
     el.getAttribute("data-range-start")===rangeStart&&el.getAttribute("data-range-end")===rangeEnd);
-  const colorAndQuarter=view!=="plan"||count<2||(()=>{
-    const opts=JSON.parse(chartHost?._mcSignature||"{}");
-    const one=opts.series?.findIndex(s=>s.name.includes("Indicative")&&s.name.includes("Vehicle 1"));
-    const two=opts.series?.findIndex(s=>s.name.includes("Indicative")&&s.name.includes("Vehicle 2"));
-    if(!(one>=0&&two>=0))return false;
-    const interval=opts.series[one].data.filter(p=>p.y===3.6);
-    const windows=[...root.querySelectorAll(".goal-window")];
-    const laneOpts=apexHosts.slice(1).map(el=>JSON.parse(el._mcSignature));
-    const visiblePath=chartHost.querySelectorAll(".apexcharts-series path").length>0;
-    return visiblePath&&opts.colors[one]==="#3779B9"&&opts.colors[two]==="#D98B39"&&
-      interval.length===2&&interval[1].x-interval[0].x===899999&&
-      windows.length===2&&windows[0].style.background==="rgb(55, 121, 185)"&&
-      windows[1].style.background==="rgb(217, 139, 57)"&&
-      laneOpts.every(o=>o.series.some((s,i)=>s.name.includes("Indicative")&&
-        ["#3779B9","#D98B39"].includes(o.colors[i])));
-  })();
+  // Source tests own exact color, quarter boundaries and series values.
+  // Browser proof owns actual chart and goal-window visibility.
+  const forecastVisible=view!=="plan"||count<2||
+    (!!chartHost?.querySelector(".apexcharts-series path")&&
+      timelines.length>=2&&[...root.querySelectorAll(".goal-window")].filter(el=>el.getBoundingClientRect().width>0).length>=2);
   // Measure actual rendered horizontal SVG grid lines and goal bars, not
   // matching metadata alone. All quarter positions must share one pixel axis.
   const gridBounds=host=>[...host.querySelectorAll(".apexcharts-gridline")]
@@ -932,7 +921,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     documentWidth:document.documentElement.scrollWidth,
     tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
     cards:cards.length,folds:folds.length,equalCardRows,cardGeometry,balancedActions,orderedActions,stableFoldWidth,
-    apexHosts:apexHosts.length,apexLive,defaultChartHosts,foldedChartHosts,chartLifecycle,sameRange,colorAndQuarter,pixelAligned,geometry:geometry.map(r=>r?[r.left,r.right]:null),
+    apexHosts:apexHosts.length,apexLive,defaultChartHosts,foldedChartHosts,chartLifecycle,sameRange,forecastVisible,pixelAligned,geometry:geometry.map(r=>r?[r.left,r.right]:null),
     legendContained:!!chartLegend&&chartLegend.getBoundingClientRect().top>=chartHost.getBoundingClientRect().bottom-1,
     legendToggle:toggle?.getAttribute("aria-pressed")==="false",
     priceAndForecast:!!chartLegend&&chartLegend.textContent.includes("Reference price")&&chartLegend.textContent.includes("Indicative"),

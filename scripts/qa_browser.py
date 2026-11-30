@@ -100,8 +100,10 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         raise AssertionError(f"{label}: tab UX drift: {row['tabs']}")
     if row["documentWidth"] > row["viewport"] + 3:
         raise AssertionError(f"{label}: horizontal page overflow: {row}")
-    if row["viewport"] != size:
-        raise AssertionError(f"{label}: requested width not actually honored: {row}")
+    if (row["viewport"], row["viewportHeight"]) != (size, {390: 844, 1024: 768, 1600: 900}[size]):
+        raise AssertionError(f"{label}: requested viewport not actually honored: {row}")
+    if row["dark"] != dark:
+        raise AssertionError(f"{label}: requested color scheme not actually honored: {row}")
     if metrics_tag:
         if row["apexHosts"] < 1 or row["apexLive"] != row["apexHosts"]:
             raise AssertionError(f"{label}: measured chart hosts did not render: {row}")
@@ -207,7 +209,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: all source-qualified local ApexCharts must render: {row}")
         if row.get("apexErrors"):
             raise AssertionError(f"{label}: a real browser ApexCharts error occurred: {row}")
-        if not all(row.get(key) for key in ("legendContained", "legendToggle", "priceAndForecast", "sameRange", "colorAndQuarter", "pixelAligned")):
+        if not all(row.get(key) for key in ("legendContained", "legendToggle", "priceAndForecast", "sameRange", "forecastVisible", "pixelAligned")):
             raise AssertionError(f"{label}: price/forecast legend layout or interaction lost: {row}")
     if row["commandButtons"]:
         raise AssertionError(f"{label}: uncommissioned external Charger shows physical writes")
