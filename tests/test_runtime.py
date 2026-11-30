@@ -1127,7 +1127,9 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(thread != loop_thread for thread in parser_threads))
         self.assertAlmostEqual(daily["day"]["controller"]["site"]["observed_energy_kwh"], 0.5)
         metrics = rt.performance_snapshot()
-        for name in ("recorder_query", "history_tariff_projection", "history_day_projection", "history_projection"):
+        for name in ("recorder_query", "history_tariff_projection", "history_day_projection", "history_projection",
+                     "history_tariff_projection_queue", "history_tariff_projection_worker",
+                     "history_day_projection_queue", "history_day_projection_worker"):
             self.assertEqual(metrics[name]["count"], 1)
 
     async def test_civil_timezone_change_invalidates_cached_days_not_pending_utc_writes(self):

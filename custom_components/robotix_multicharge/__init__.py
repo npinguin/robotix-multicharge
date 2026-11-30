@@ -198,12 +198,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             and not hass.data.get(f"{DOMAIN}_source_present", False)):
         _LOGGER.error("MultiCharge expert source missing; previous settings are NOT resumed")
         return False
+    validation_started = perf_counter()
     try:
         cfg = effective_configuration(entry)
     except (ValueError, KeyError) as exc:
         _LOGGER.error("MultiCharge configuration rejected: %s", exc)
         return False
+    validation_elapsed = perf_counter() - validation_started
+    initialization_started = perf_counter()
     runtime = MultiChargeRuntime(hass, cfg)
+    runtime._record_duration("setup_configuration_validation", validation_elapsed)
+    runtime._record_performance("setup_runtime_init", initialization_started)
     runtime.statistics_namespace = entry.entry_id
     store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_control")
     store_started = perf_counter()
@@ -225,12 +230,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     previous_bindings = saved.get("power_bindings") if isinstance(saved, dict) else None
     previous_energy = saved.get("energy_bindings") if isinstance(saved, dict) else None
     previous_tariffs = saved.get("tariff_bindings") if isinstance(saved, dict) else None
+    binding_started = perf_counter()
     if runtime.executor._persistence_verified and (
             previous_bindings != runtime.power_bindings or previous_energy != runtime.energy_bindings
             or previous_tariffs != runtime.tariff_bindings):
         if not await runtime.persist_control_state():
             runtime.executor._persistence_verified = False
+    runtime._record_performance("setup_binding_checkpoint", binding_started)
+    refresh_started = perf_counter()
     runtime.refresh()
+    runtime._record_performance("setup_initial_refresh", refresh_started)
 
     pending = None
     dirty = False

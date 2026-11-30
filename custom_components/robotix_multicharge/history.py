@@ -1740,7 +1740,7 @@ async def read_actual_history(hass, configuration, start, end, *,
                               tariff_entity=None, energy_bindings=None, tariff_bindings=None,
                               financial_days=None, as_of=None, include_quarters=True,
                               read_samples=None, include_retired_chargers=False, include_session_partition=False,
-                              record_performance=None):
+                              record_performance=None, record_duration=None):
     """Query native Recorder once; background finance need not build graph rows."""
     now = as_of or datetime.now(timezone.utc)
     first, last = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
@@ -1777,11 +1777,25 @@ async def read_actual_history(hass, configuration, start, end, *,
 
     async def project(operation, function, *args):
         started = perf_counter()
+        timings = []
+
+        def work():
+            entered = perf_counter()
+            try:
+                return function(*args)
+            finally:
+                timings.append((entered-started, perf_counter()-entered))
+
         try:
-            return await hass.async_add_executor_job(function, *args)
+            return await hass.async_add_executor_job(work)
         finally:
             if record_performance is not None:
                 record_performance(operation, started)
+            # Record on the event loop, not from worker threads.
+            if record_duration is not None and timings:
+                queue, elapsed = timings[0]
+                record_duration(operation + "_queue", queue)
+                record_duration(operation + "_worker", elapsed)
 
     async def reply(rows, quality, historical=None):
         if not include_valuations and not include_observed_sessions and financial_days is None:
