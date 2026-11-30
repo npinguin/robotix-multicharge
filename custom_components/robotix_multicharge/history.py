@@ -117,8 +117,14 @@ class _RecorderSamples:
     for the quarter, civil-day, receipt and observed-run projections.
     """
 
-    def __init__(self, states):
+    def __init__(self, states, bounds=None):
         self.states = states
+        self.bounds = bounds
+
+    @cached_property
+    def span_index(self):
+        spans = _build_power_spans(self, *self.bounds)
+        return spans, [a for a, _, _ in spans]
 
     def __iter__(self):
         return iter(self.states)
@@ -550,23 +556,38 @@ def _bound_session_meter(historical, bindings, energy_bindings, uid, start, end,
     return evidence
 
 
-def _unowned_run_parts(run, owned):
-    """Retain external portions without counting any owned receipt twice."""
+def _owned_run_index(owned):
+    """Union of physical ownership intervals, never an asset attribution."""
+    merged = []
+    for left, right in sorted(owned):
+        if left >= right:
+            continue
+        if merged and left <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(right, merged[-1][1]))
+        else:
+            merged.append((left, right))
+    return merged, [b for _, b in merged]
+
+
+def _unowned_run_parts(run, owned_index):
+    """Subtract only overlapping union intervals, preserving run boundaries."""
     original = run["segments"]
+    owned, ends = owned_index
     remaining = []
     for start, end, power in original:
-        pieces = [(start, end)]
-        for left, right in owned:
-            clipped = []
-            for a, b in pieces:
-                if left >= b or right <= a:
-                    clipped.append((a, b))
-                else:
-                    if a < left:
-                        clipped.append((a, left))
-                    if right < b:
-                        clipped.append((right, b))
-            pieces = clipped
+        pieces = []
+        cursor = start
+        for i in range(bisect_right(ends, start), len(owned)):
+            left, right = owned[i]
+            if left >= end:
+                break
+            if cursor < left:
+                pieces.append((cursor, left))
+            cursor = max(cursor, right)
+            if cursor >= end:
+                break
+        if cursor < end:
+            pieces.append((cursor, end))
         for a, b in pieces:
             if remaining and remaining[-1][-1][1] == a:
                 remaining[-1].append((a, b, power))
@@ -594,18 +615,17 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
     energy_bindings = energy_bindings or {}
     power_claims = _source_claims(bindings, first-MAX_OBSERVATION_AGE, now)
     meter_claims = _source_claims(energy_bindings, first-MAX_OBSERVATION_AGE, now)
+    ownership = {}
+    for receipt in (*receipts, *active_sessions.values()):
+        try:
+            a = datetime.fromisoformat(receipt["started_at"])
+            b = datetime.fromisoformat(receipt["ended_at"]) if receipt.get("ended_at") else now
+            if a.utcoffset() is not None and b.utcoffset() is not None and a < b:
+                ownership.setdefault(receipt.get("charger_id"), []).append((a, b))
+        except (ValueError, TypeError, KeyError):
+            continue
     for uid in selected:
-        owned = []
-        for receipt in [*receipts, *active_sessions.values()]:
-            if receipt.get("charger_id") != uid:
-                continue
-            try:
-                a = datetime.fromisoformat(receipt["started_at"])
-                b = datetime.fromisoformat(receipt["ended_at"]) if receipt.get("ended_at") else now
-                if a.utcoffset() is not None and b.utcoffset() is not None:
-                    owned.append((a, b))
-            except (ValueError, TypeError, KeyError):
-                continue
+        owned = _owned_run_index(ownership.get(uid, ()))
         epochs = bindings.get(uid, ())
         for i, epoch in enumerate(epochs):
             entity = epoch["entity"]
@@ -1065,6 +1085,15 @@ def _power_spans(states, first, last):
     """
     if first >= last:
         return []
+    if (isinstance(states, _RecorderSamples) and states.bounds is not None
+            and states.bounds[0] <= first < last <= states.bounds[1]):
+        spans, edges = states.span_index
+        return [(max(a, first), min(b, last), power)
+                for a, b, power in spans[max(0, bisect_right(edges, first)-1):bisect_left(edges, last)]]
+    return _build_power_spans(states, first, last)
+
+
+def _build_power_spans(states, first, last):
     samples, stamps = _power_index(states)
     # Older samples cannot contribute either a fresh value or an internal
     # expiry boundary. Limit edge construction to this actual interval.
@@ -1882,7 +1911,8 @@ async def read_actual_history(hass, configuration, start, end, *,
             historical = await read_samples(history_first, query_end, entities)
         # The same exact samples feed all projections. Their lazy indexes
         # live only until this read completes, including off-loop work.
-        historical = {entity: _RecorderSamples(states) for entity, states in historical.items()}
+        historical = {entity: _RecorderSamples(states, (history_first, history_end))
+                      for entity, states in historical.items()}
     except (ImportError, RuntimeError, ValueError, OSError, KeyError):
         return await reply([], "RECORDER_UNAVAILABLE")
     if financial_days is not None and not include_valuations and not include_observed_sessions:
