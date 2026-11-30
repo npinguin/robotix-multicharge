@@ -50,10 +50,13 @@ def _state(hass, entity_id, now, max_age):
         return None, Evidence(None, "invalid", None, "SOURCE_TIME_INVALID")
     if observed > now + timedelta(minutes=2):
         return None, Evidence(None, "invalid", observed, "SOURCE_TIME_FUTURE")
-    if now - observed > max_age:
-        return None, Evidence(None, "stale", observed, "SOURCE_STALE")
+    # An explicitly unavailable source is not an old usable observation.
+    # Retain the native timestamp, but never let a stale semantic bridge
+    # revive an explicit loss-of-source state.
     if obj.state in ("unknown", "unavailable", None, ""):
         return None, Evidence(None, "unavailable", observed, "SOURCE_UNAVAILABLE")
+    if now - observed > max_age:
+        return None, Evidence(None, "stale", observed, "SOURCE_STALE")
     return obj, Evidence(None, "ok", observed, "OK")
 
 

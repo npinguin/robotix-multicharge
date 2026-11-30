@@ -1574,7 +1574,8 @@ class MultiChargeRuntime:
                     return {"status": "problem", "reason": problem_reason}
                 if draw and activity == "charging":
                     return {"status": "charging", "reason": None}
-                if reached and not physical_draw:
+                if (reached and not problem and connected is True
+                        and measured is not None and not physical_draw):
                     return {"status": "ready", "reason": "TARGET_MET"}
                 if problem:
                     return {"status": "problem", "reason": problem_reason}

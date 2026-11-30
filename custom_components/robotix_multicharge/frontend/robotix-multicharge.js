@@ -2620,15 +2620,19 @@ class RobotixMultiChargeCard extends HTMLElement {
         el.append(coverage);
         this.liveUpdate(()=>{
           const live=this._data.live||{};
-          display.textContent=power(live.actual_power_kw);
           const partial=!Number.isFinite(live.actual_power_kw)&&
             Number.isFinite(live.observed_power_subtotal_kw)&&
             Number.isInteger(live.observed_power_chargers)&&live.observed_power_chargers>0&&
-            Number.isInteger(live.configured_chargers)&&live.observed_power_chargers<=live.configured_chargers;
+            Number.isInteger(live.configured_chargers)&&live.observed_power_chargers<live.configured_chargers;
+          // Show the existing qualified subtotal, not a fabricated complete
+          // site total. Never use it to authorize a physical command.
+          display.textContent=power(partial?live.observed_power_subtotal_kw:live.actual_power_kw);
           coverage.hidden=!partial;
-          coverage.textContent=partial?mcTr("Partial coverage")+" · "+
-            power(live.observed_power_subtotal_kw)+" · "+
+          coverage.textContent=partial?mcTr("Partial coverage"):"";
+          const explanation=partial?mcTr("Partial coverage")+" · "+
             live.observed_power_chargers+" / "+live.configured_chargers:"";
+          el.setAttribute("title",explanation);
+          display.setAttribute("aria-label",display.textContent+(explanation?" · "+explanation:""));
         });
       }
       if(source&&source.quality!=="ok"){
@@ -2666,9 +2670,12 @@ class RobotixMultiChargeCard extends HTMLElement {
         const limit=this._data.configuration?.controller?.max_parallel;
         const partial=!Number.isFinite(current)&&Number.isInteger(observed)&&Number.isInteger(known)&&
           Number.isInteger(configured)&&known>0&&known<configured&&observed>=0&&observed<=known;
-        label.textContent=mcTr(name)+" · "+count(current)+
+        label.textContent=mcTr(name)+" · "+count(partial?observed:current)+
           (field==="charging_chargers"&&Number.isFinite(current)&&Number.isFinite(limit)?" / "+limit:"")+
-          (partial?" · "+mcTr("Partial coverage")+" · "+observed+" ("+known+" / "+configured+")":"");
+          (partial?" · "+mcTr("Partial coverage"):"");
+        const explanation=partial?mcTr("Partial coverage")+" · "+known+" / "+configured:"";
+        label.setAttribute("title",explanation);
+        label.setAttribute("aria-label",label.textContent+(partial?" ("+known+" / "+configured+")":""));
       };
       counts.append(label);this.liveUpdate(renderCount);
     }
@@ -2724,11 +2731,29 @@ class RobotixMultiChargeCard extends HTMLElement {
       container.append(cards);
     }
     const next=mcEl("div","card");next.append(mcEl("h3","","Next action"));
-    const nextSlot=(d.slots||[]).filter(slot=>Number.isFinite(slot.proposed_power_kw)&&slot.proposed_power_kw>0&&Date.parse(slot.end)>Date.now()).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
-    const nextCharger=chargers.find(ch=>ch.id===nextSlot?.charger_id);
-    const normalIdle=new Set(["USER_PAUSED","DISCONNECTED","NO_ASSIGNED_ASSET","TARGET_MET","CHARGER_INACTIVE"]);
-    const hasBlocker=chargers.some(ch=>d.charger_states?.[ch.id]?.operational_status?.status==="problem")||Object.entries(d.reasons||{}).some(([uid,reason])=>reason!=="PROPOSED"&&!normalIdle.has(reason)&&chargers.some(ch=>ch.id===uid&&ch.asset));
-    next.append(mcEl("p","",!chargers.length?"Configure a charger to begin":d.status==="unavailable"&&hasBlocker?"Not ready":nextSlot&&d.status!=="unavailable"?mcTr("Next planned session")+" · "+(nextCharger?.name||nextSlot.charger_id)+" · "+mcTime(nextSlot.start,d.timezone):"No active plan"));
+    const nextHeadline=mcEl("div");next.append(nextHeadline);
+    this.liveUpdate(()=>{
+      const current=this._data,currentChargers=current.configuration?.chargers||[],currentAssets=current.configuration?.assets||[];
+      const now=Date.now();
+      const drawing=currentChargers.filter(ch=>current.charger_states?.[ch.id]?.operational_status?.status==="charging");
+      if(drawing.length){
+        nextHeadline.replaceChildren(...drawing.map(ch=>{
+          const state=current.charger_states[ch.id];
+          const asset=state.asset_operational_status?.status==="charging"?currentAssets.find(a=>a.id===ch.asset):null;
+          const goal=current.goal_assessments?.[ch.id];
+          const finish=asset&&goal?.asset_id===asset.id&&!goal.conditional&&
+            ["planned","achievable"].includes(goal.status)&&Date.parse(goal.planned_finish_at)>now
+            ?" · "+mcTr("Planned finish")+" "+mcTime(goal.planned_finish_at,current.timezone):"";
+          return mcEl("p","",mcTr("Charging")+" · "+(asset?.name||ch.name)+finish);
+        }));
+        return;
+      }
+      const nextSlot=(current.slots||[]).filter(slot=>Number.isFinite(slot.proposed_power_kw)&&slot.proposed_power_kw>0&&Date.parse(slot.end)>now).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
+      const nextCharger=currentChargers.find(ch=>ch.id===nextSlot?.charger_id);
+      const normalIdle=new Set(["USER_PAUSED","DISCONNECTED","NO_ASSIGNED_ASSET","TARGET_MET","CHARGER_INACTIVE"]);
+      const hasBlocker=currentChargers.some(ch=>current.charger_states?.[ch.id]?.operational_status?.status==="problem")||Object.entries(current.reasons||{}).some(([uid,reason])=>reason!=="PROPOSED"&&!normalIdle.has(reason)&&currentChargers.some(ch=>ch.id===uid&&ch.asset));
+      nextHeadline.replaceChildren(mcEl("p","",!currentChargers.length?"Configure a charger to begin":current.status==="unavailable"&&hasBlocker?"Not ready":nextSlot&&current.status!=="unavailable"?mcTr("Next planned session")+" · "+(nextCharger?.name||nextSlot.charger_id)+" · "+mcTime(nextSlot.start,current.timezone):"No active plan"));
+    });
     if(!chargers.length&&this.canEditSettings())
       next.append(mcButton(mcTr("Add charger"),()=>{
         this._tab="Chargers";this._createCharger=true;this.render();
@@ -3210,14 +3235,15 @@ class RobotixMultiChargeCard extends HTMLElement {
         state?.charging_session==="stopped"||state?.charging_session==="paused"?"Not charging":"Idle";
       const power=this._data.observations?.chargers?.[current?.id]?.power_kw;
       const knownZero=power?.quality==="ok"&&Number.isFinite(power.value)&&power.value<=0.05;
-      const label=({problem:"Problem",charging:"Charging",ready:knownZero?"Not charging":"Unknown",idle:knownZero&&idleLabel==="Idle"?"Not charging":idleLabel}[tone]||"Unknown");
+      const label=({problem:"Problem",charging:"Charging",ready:knownZero?"Ready":"Unknown",idle:knownZero&&idleLabel==="Idle"?"Not charging":idleLabel}[tone]||"Unknown");
       indicator.className="operational-indicator "+(tone==="ready"?"idle":tone);
       if(label==="Connection unknown"||label==="Unknown")indicator.className="operational-indicator unknown";
       indicator.setAttribute("data-control-mode",current?.control_owner!=="external"?control||"":"");
       indicator.setAttribute("data-operational-status",tone);
       const explanation=tone==="problem"?(projection?.reason?mcReason(projection.reason):mcTr("Connection unknown")):"";
-      indicator.textContent=mcTr(label)+(explanation?" · "+explanation:"");
+      indicator.textContent=mcTr(label)+(explanation&&this._detailLevel!=="Basic"?" · "+explanation:"");
       indicator.setAttribute("title",explanation||mcTr(label));
+      indicator.setAttribute("aria-label",mcTr(label)+(explanation?" · "+explanation:""));
     });
     return indicator;
   }

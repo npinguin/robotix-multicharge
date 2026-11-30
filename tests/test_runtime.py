@@ -112,6 +112,15 @@ class RuntimeTests(unittest.TestCase):
         row = rt.charger_states()["drive"]
         self.assertEqual(row["asset_operational_status"]["status"], "ready")
         self.assertEqual(row["asset_operational_status"]["reason"], "TARGET_MET")
+        # A reached SoC never proves current idle power or connection.
+        data["sensor.power"].last_updated = NOW - timedelta(hours=1)
+        rt.refresh(NOW)
+        self.assertEqual(rt.charger_states()["drive"]["asset_operational_status"]["status"],
+                         "problem")
+        data["sensor.power"].last_updated = NOW
+        rt.refresh(NOW)
+        self.assertEqual(rt.charger_states()["drive"]["asset_operational_status"]["status"],
+                         "ready")
         data.pop("switch.drive")
         rt.refresh(NOW)
         row = rt.charger_states()["drive"]
