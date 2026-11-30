@@ -697,6 +697,7 @@ def _historical_reference_quotes(hass, historical, entity, current, first, last)
     unique = {}
     previous_key = None
     previous_result = None
+    previous_stamp = None
     for state in historical.get(entity, ()):
         try:
             stamp = state.last_updated
@@ -708,9 +709,15 @@ def _historical_reference_quotes(hass, historical, entity, current, first, last)
             key = _day_tariff_snapshot_key(hass, state, stamp)
             if key is not None and key == previous_key:
                 quotes, quality = previous_result
+                # A later identical day-list report cannot add a quote: all
+                # its eligible interval ends were already covered by the
+                # earlier report. Preserve reversed/out-of-order evidence.
+                if stamp >= previous_stamp:
+                    continue
+                previous_stamp = stamp
             else:
                 quotes, quality = intervals_from_state(hass, state, "price", stamp)
-                previous_key, previous_result = key, (quotes, quality)
+                previous_key, previous_result, previous_stamp = key, (quotes, quality), stamp
             if quality != "OK":
                 continue
         except (AttributeError, TypeError, ValueError, OverflowError, KeyError):

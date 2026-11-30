@@ -426,6 +426,17 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
                                                       (), first, first+timedelta(hours=24))
             self.assertEqual(normalize.call_count, 1)
         self.assertEqual(len(result), 24)
+        # Later duplicate snapshots cannot add an interval, but an out-of-order
+        # earlier report may qualify intervals already ended in the first one.
+        later = SimpleNamespace(state="0.2", attributes=dict(attrs),
+                                last_updated=first+timedelta(hours=2))
+        ordered = [states[0], later, later]
+        reversed_order = [later, states[0], later]
+        for samples in (ordered, reversed_order):
+            deduplicated = mod._historical_reference_quotes(
+                context, {"price": samples}, "price", (), first, first+timedelta(hours=24),
+            )
+            self.assertEqual(set(deduplicated), set(result))
         changed = {**attrs, "today": [{**row, "all_in": 0.3} for row in quotes]}
         states.append(SimpleNamespace(state="0.3", attributes=changed,
                                       last_updated=first+timedelta(minutes=11)))

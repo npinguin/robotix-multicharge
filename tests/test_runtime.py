@@ -105,24 +105,30 @@ class RuntimeTests(unittest.TestCase):
     def test_resident_status_is_derived_from_backend_evidence(self):
         cfg = sample()
         cfg["controller"]["mode"] = "Automatic"
+        # The live projection checks the same current connection epoch as the
+        # executor. Use actual current native source timestamps in this test.
+        at = datetime.now(timezone.utc)
+        cfg["assets"][0]["ready_by"] = (at + timedelta(hours=2)).isoformat()
         data = {"sensor.soc": state("80", "%"), "sensor.power": state("0", "W"),
                 "binary_sensor.cable": state("on"), "switch.drive": state("off")}
+        for source in data.values():
+            source.last_updated = source.last_changed = at
         rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), cfg)
-        rt.refresh(NOW)
+        rt.refresh(at)
         row = rt.charger_states()["drive"]
         self.assertEqual(row["asset_operational_status"]["status"], "ready")
         self.assertEqual(row["asset_operational_status"]["reason"], "TARGET_MET")
         # A reached SoC never proves current idle power or connection.
-        data["sensor.power"].last_updated = NOW - timedelta(hours=1)
-        rt.refresh(NOW)
+        data["sensor.power"].last_updated = at - timedelta(hours=1)
+        rt.refresh(at)
         self.assertEqual(rt.charger_states()["drive"]["asset_operational_status"]["status"],
                          "problem")
-        data["sensor.power"].last_updated = NOW
-        rt.refresh(NOW)
+        data["sensor.power"].last_updated = at
+        rt.refresh(at)
         self.assertEqual(rt.charger_states()["drive"]["asset_operational_status"]["status"],
                          "ready")
         data.pop("switch.drive")
-        rt.refresh(NOW)
+        rt.refresh(at)
         row = rt.charger_states()["drive"]
         self.assertEqual(row["asset_operational_status"]["status"], "problem")
         self.assertEqual(row["operational_status"]["status"], "problem")
