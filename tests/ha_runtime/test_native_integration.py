@@ -521,7 +521,10 @@ async def test_native_concurrent_exact_recorder_reads_share_only_running_query(
     first, second = await asyncio.wait_for(asyncio.gather(a, b), timeout=2)
     assert first == second
     assert len(calls) == 1
-    assert runtime.performance_snapshot()["recorder_query"]["count"] == 1
+    metrics = runtime.performance_snapshot()
+    assert metrics["recorder_query"]["count"] == 1
+    assert metrics["history_quarter_projection_worker"]["count"] == 2
+    assert metrics["history_quarter_projection_queue"]["count"] == 2
     assert runtime._recorder_inflight == {}
     # A later identical request must see new Recorder evidence; different
     # exact boundaries must also cause a separate query.
@@ -2433,6 +2436,11 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
         assert runtime.executor.snapshot() == {}
     assert max(samples) <= 2000, (count, samples)
     metrics = runtime.performance_snapshot()
+    for stage in ("configuration_validation", "runtime_init", "store_restore",
+                  "binding_checkpoint", "initial_refresh", "platforms", "frontend", "supervision"):
+        measurement = metrics["setup_"+stage]
+        assert measurement["count"] == 1
+        assert 0 <= measurement["last_ms"] <= metrics["setup_total"]["last_ms"]
     for platform in ("sensor", "button", "select", "number", "datetime", "text", "binary_sensor"):
         for stage in ("dispatch", "submit"):
             measurement = metrics[f"setup_{platform}_{stage}"]
