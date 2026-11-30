@@ -318,6 +318,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(reading["last_reported_value"], 0)
         self.assertEqual(rt.native_surplus_power(NOW), (None, "SOURCE_STALE"))
 
+    def test_unchanged_solar_surplus_requires_real_native_report(self):
+        cfg = sample()
+        cfg["controller"].update(solar_source_kind="direct_surplus",
+                                 solar_surplus_entity="sensor.surplus")
+        pv = state("1500", "W")
+        pv.last_updated = NOW - timedelta(minutes=5)
+        pv.last_reported = NOW
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(
+            get={"sensor.surplus": pv}.get)), cfg)
+        self.assertEqual(rt.native_surplus_power(NOW), (1.5, "OK"))
+        pv.last_reported = NOW - timedelta(minutes=3)
+        self.assertEqual(rt.native_surplus_power(NOW), (None, "SOURCE_STALE"))
+        pv.last_reported = NOW
+        pv.state = "0"
+        self.assertEqual(rt.native_surplus_power(NOW), (0.0, "OK"))
+
     def test_inactive_demand_never_displaces_active_charger(self):
         cfg = sample()
         cfg["controller"]["max_parallel"] = 1

@@ -2022,7 +2022,8 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             def now(cls, tz=None):
                 return cls.fromtimestamp(cls.current.timestamp(), tz)
 
-        for change in ("equivalent", "rate", "currency", "basis", "coverage", "unavailable"):
+        for change in ("equivalent", "equivalent_opportunistic", "future_changed",
+                       "rate", "currency", "basis", "coverage", "unavailable"):
             with self.subTest(change=change), patch.object(execution, "datetime", Clock), \
                     patch.object(runtime, "datetime", Clock), patch.dict(globals(), {"datetime": Clock}):
                 Clock.current = quarter+timedelta(seconds=2)
@@ -2036,6 +2037,15 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                                    "end": (quarter+timedelta(hours=2)).isoformat(),
                                    "value": 0.15}],
                 }
+                if change in ("equivalent_opportunistic", "future_changed"):
+                    rt.configuration["assets"][0].update(opportunistic_kind="type1",
+                                                          opportunistic_level_pct=90.0)
+                    provider.attributes["intervals"] = [
+                        {"start": quarter.isoformat(),
+                         "end": (quarter+timedelta(minutes=15)).isoformat(), "value": 0.15},
+                        {"start": (quarter+timedelta(minutes=15)).isoformat(),
+                         "end": (quarter+timedelta(hours=2)).isoformat(), "value": 0.30},
+                    ]
                 states["sensor.tariff"] = provider
                 rt.configuration["controller"]["price_entity"] = "sensor.tariff"
                 rt.refresh(quarter)
@@ -2045,7 +2055,9 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 Clock.current = quarter+timedelta(minutes=3)
                 provider.last_updated = Clock.current
                 provider.attributes["intervals"][0]["start"] = Clock.current.isoformat()
-                if change == "rate":
+                if change == "future_changed":
+                    provider.attributes["intervals"][1]["value"] = 0.35
+                elif change == "rate":
                     provider.attributes["intervals"][0]["value"] = 0.30
                 elif change == "currency":
                     provider.attributes["currency"] = "USD"
@@ -2064,7 +2076,7 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                     provider.state = "unavailable"
                 # Deliberately no planner refresh: safety reads native evidence.
                 await rt.executor.supervise()
-                if change == "equivalent":
+                if change in ("equivalent", "equivalent_opportunistic"):
                     self.assertEqual(states["switch.evse_control"].state, "on")
                     self.assertEqual(rt.executor.accepted_slots(), original)
                     self.assertEqual([call[1] for call in services.calls], ["turn_on"])
@@ -2089,11 +2101,14 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         # Planner snapshot predates the provider's valid publication.
         self.assertNotEqual(rt.observations["sources"]["tariff_quality"], "OK")
         self.assertIsNone(rt.executor._asset_price_policy_issue(asset, at))
+        self.assertEqual(rt.executor._qualified_budget_price(at, "EUR").effective_price_per_kwh, 0.15)
         rt.refresh(at)
         provider.attributes["intervals"][0]["value"] = 0.35
         self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_LIMIT_BLOCKED")
+        self.assertEqual(rt.executor._qualified_budget_price(at, "EUR").effective_price_per_kwh, 0.35)
         provider.state = "unavailable"
         self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_SOURCE_UNAVAILABLE")
+        self.assertIsNone(rt.executor._qualified_budget_price(at, "EUR"))
 
     async def test_economy_tariff_loss_stops_between_adjustments(self):
         rt, states, services = rig(mode="Economy")

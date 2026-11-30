@@ -1271,10 +1271,11 @@ class NativeSwitchExecutor:
 
     def _qualified_budget_price(self, at, currency):
         """One covered, actual effective native tariff, never spot/reference."""
-        if self.runtime.observations.get("sources", {}).get("tariff_quality") != "OK":
+        prices, quality, _ = self.runtime.qualified_tariff(at)
+        if quality != "OK":
             return None
         quotes = [
-            item for item in self.runtime.price_slots
+            item for item in prices
             if item.basis == "effective" and item.currency == currency
             and item.start <= at < item.end
         ]
@@ -2775,8 +2776,10 @@ class NativeSwitchExecutor:
             # Opportunistic price thresholds depend on the future series.
             # A new horizon may change the selected strategy.
             if asset.get("opportunistic_kind", DEFAULT_OPPORTUNISTIC_KIND) != "off":
-                if tuple(q for q in fresh if q.end > at) != tuple(
-                        q for q in prices if q.end > at):
+                def remaining_curve(rows):
+                    return tuple((max(q.start, at), q.end, q.effective_price_per_kwh,
+                                  q.currency, q.basis) for q in rows if q.end > at)
+                if remaining_curve(fresh) != remaining_curve(prices):
                     return False
         return True
 
