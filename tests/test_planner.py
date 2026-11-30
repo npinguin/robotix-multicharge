@@ -259,6 +259,170 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(len(unknown.plan.slots), 1)
         self.assertEqual(unknown.coverage["c1"], "INCOMPLETE")
 
+    def test_joint_cost_oracle_different_deadlines_automatic_and_economy(self):
+        from itertools import product
+
+        ctl = ChargeController(uid="home", name="Home", max_parallel=1,
+                               max_group_power_kw=3.6)
+        _, chargers = build(n=2, power=3)
+        chargers["c0"] = Charger(uid="c0", name="Small", controller_uid="home",
+                                 control_kind="on_off", rated_power_kw=2)
+        quarter = timedelta(minutes=15)
+        rates = (0.10, 0.30, 0.40)
+        prices = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, rate, "EUR")
+                       for i, rate in enumerate(rates))
+        requests = [demand(0, kwh=0.5, deadline=NOW+2*quarter),
+                    demand(1, kwh=0.75, deadline=NOW+3*quarter)]
+        # Independent exhaustive oracle: each quarter idle/A/B, exactly
+        # one physical charger at a time, both requested quantities delivered.
+        feasible = []
+        for assignment in product((None, "c0", "c1"), repeat=3):
+            if assignment.count("c0") != 1 or assignment.count("c1") != 1:
+                continue
+            if assignment[2] == "c0":
+                continue
+            feasible.append(sum(chargers[uid].rated_power_kw/4*rates[i]
+                                for i, uid in enumerate(assignment) if uid))
+        self.assertAlmostEqual(min(feasible), 0.225)
+        for mode in ("Automatic", "Economy"):
+            with self.subTest(mode=mode):
+                result = compile_plan(ctl, chargers, requests, NOW, mode=mode,
+                                      tariffs={uid: prices for uid in chargers})
+                self.assertEqual(result.coverage, {"c0": "COMPLETE", "c1": "COMPLETE"})
+                cost = sum(row.expected_power_kw/4*rates[(row.start-NOW)//quarter]
+                           for row in result.plan.slots)
+                self.assertAlmostEqual(cost, min(feasible))
+                self.assertEqual([row.charger_uid for row in result.plan.slots],
+                                 ["c1", "c0"])
+                # An explicitly higher priority retains its first access.
+                priority = [demand(0, kwh=0.5, priority=2, deadline=NOW+2*quarter),
+                            requests[1]]
+                protected = compile_plan(ctl, chargers, priority, NOW, mode=mode,
+                                         tariffs={uid: prices for uid in chargers})
+                self.assertEqual(protected.plan.slots[0].charger_uid, "c0")
+
+    def test_equal_cost_replan_preserves_owned_continuation_not_stale_authority(self):
+        from multicharge_plan_test.contracts import PlannedChargeSlot
+
+        ctl, chargers = build(n=2, power=2, limit=2)
+        q = timedelta(minutes=15)
+        prices = tuple(PriceSlot(NOW+i*q, NOW+(i+1)*q, 0.2, "EUR") for i in range(3))
+        requests = [demand(0, kwh=.5, deadline=NOW+2*q),
+                    demand(1, kwh=.5, deadline=NOW+3*q)]
+        previous = (PlannedChargeSlot("c1", "a1", NOW, NOW+q, 2),)
+        for mode in ("Automatic", "Economy"):
+            result = compile_plan(ctl, chargers, requests, NOW, mode=mode,
+                                  tariffs={uid: prices for uid in chargers},
+                                  continuing_assets={"c1": "a1"}, previous_slots=previous)
+            self.assertEqual([row.charger_uid for row in result.plan.slots], ["c1", "c0"])
+            self.assertEqual(result.economics["retained_owned_continuations"], 1)
+            self.assertAlmostEqual(result.economics["estimated_cost"], .2)
+            self.assertTrue(all(value == "COMPLETE" for value in result.coverage.values()))
+            stale = compile_plan(ctl, chargers, requests, NOW, mode=mode,
+                                 tariffs={uid: prices for uid in chargers},
+                                 continuing_assets={"c1": "different_asset"})
+            self.assertEqual(stale.plan.slots[0].charger_uid, "c0")
+            urgent = [demand(0, kwh=.5, priority=2, deadline=NOW+q), requests[1]]
+            protected = compile_plan(ctl, chargers, urgent, NOW, mode=mode,
+                                     tariffs={uid: prices for uid in chargers},
+                                     continuing_assets={"c1": "a1"})
+            self.assertEqual(protected.plan.slots[0].charger_uid, "c0")
+            # A stale preference cannot allocate a newly unpriced quarter.
+            missing = compile_plan(ctl, chargers, requests, NOW, mode="Economy",
+                                   tariffs={uid: prices[1:] for uid in chargers},
+                                   continuing_assets={"c1": "a1"})
+            self.assertTrue(all(row.start > NOW for row in missing.plan.slots))
+
+    def test_economic_current_uses_qualified_draw_and_discrete_grid(self):
+        ctl = ChargeController(uid="home", name="Home", max_parallel=1,
+                               max_group_power_kw=3.6)
+        charger = Charger(uid="c0", name="Variable", controller_uid="home",
+                          control_kind="variable_current", rated_power_kw=3.6,
+                          phase_count=1, voltage_v=230, min_current_a=6,
+                          max_current_a=16, current_step_a=1)
+        quarter = timedelta(minutes=15)
+        prices = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, rate, "EUR")
+                       for i, rate in enumerate((0.10, 0.40)))
+        request = ChargeDemand("a0", "c0", 0.69, NOW+2*quarter,
+                               observed_session_draw_kw=2.76,
+                               observed_draw_setpoint_kw=2.76)
+        for mode in ("Automatic", "Economy"):
+            result = compile_plan(ctl, {"c0": charger}, [request], NOW,
+                                  mode=mode, tariffs={"c0": prices})
+            self.assertEqual(result.coverage["c0"], "COMPLETE")
+            self.assertEqual(len(result.plan.slots), 1)
+            slot = result.plan.slots[0]
+            self.assertEqual(slot.current_a, 12)
+            self.assertAlmostEqual(slot.expected_power_kw, 2.76)
+            self.assertEqual(slot.start, NOW)
+            # Without qualified higher draw evidence retain the conservative
+            # forecast and do not silently assert that reservation is draw.
+            unknown = compile_plan(ctl, {"c0": charger},
+                                   [demand(0, kwh=0.69, deadline=NOW+2*quarter)],
+                                   NOW, mode=mode, tariffs={"c0": prices})
+            self.assertEqual(len(unknown.plan.slots), 2)
+            self.assertTrue(all(row.expected_power_kw == 1.38 for row in unknown.plan.slots))
+
+    def test_automatic_solar_opportunity_and_partial_import_cost(self):
+        ctl, chargers = build(n=1, power=4, limit=4)
+        quarter = timedelta(minutes=15)
+        prices = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, value, "EUR")
+                       for i, value in enumerate((0.20, 0.04)))
+        export = tuple(PriceSlot(NOW+i*quarter, NOW+(i+1)*quarter, 0.08, "EUR")
+                       for i in range(2))
+        solar = (PowerLimitSlot(NOW, NOW+quarter, 4),)
+        request = [demand(0, kwh=1, deadline=NOW+2*quarter)]
+        result = compile_plan(ctl, chargers, request, NOW, mode="Automatic",
+                              tariffs={"c0": prices}, solar=solar, export_tariffs=export)
+        self.assertEqual(result.plan.slots[0].start, NOW+quarter)
+        self.assertEqual(result.economics["estimated_cost"], 0.04)
+        self.assertEqual(result.economics["modeled_solar_kwh"], 0.0)
+        # Current-only/missing export: preserve qualified solar-first behavior,
+        # but do not report a fictitious zero economic opportunity cost.
+        fallback = compile_plan(ctl, chargers, request, NOW, mode="Automatic",
+                                tariffs={"c0": prices}, solar=solar)
+        self.assertEqual(fallback.plan.slots[0].start, NOW)
+        self.assertIsNone(fallback.economics["estimated_cost"])
+        # Half solar, half imported at .20 => .14 for one kWh.
+        partial = compile_plan(ctl, chargers, request, NOW, mode="Automatic",
+                               tariffs={"c0": prices[:1]},
+                               solar=(PowerLimitSlot(NOW, NOW+quarter, 2),),
+                               export_tariffs=export)
+        self.assertEqual(partial.economics["estimated_cost"], 0.14)
+        self.assertEqual(partial.economics["modeled_solar_kwh"], 0.5)
+
+    def test_solar_mode_valued_by_export_only_not_import(self):
+        ctl, chargers = build(n=1, power=4, limit=4)
+        q = timedelta(minutes=15)
+        request = [demand(0,kwh=1,deadline=NOW+q)]
+        solar = (PowerLimitSlot(NOW,NOW+q,4),)
+        rates = (PriceSlot(NOW,NOW+q,.30,"EUR"),)
+        missing = compile_plan(ctl,chargers,request,NOW,mode="Solar",
+                               solar=solar,tariffs={"c0":rates})
+        self.assertEqual(missing.coverage["c0"],"COMPLETE")
+        self.assertIsNone(missing.economics["estimated_cost"])
+        export = (PriceSlot(NOW,NOW+q,.08,"EUR"),)
+        valued = compile_plan(ctl,chargers,request,NOW,mode="Solar",
+                              solar=solar,export_tariffs=export)
+        self.assertEqual(valued.economics["estimated_cost"],.08)
+        self.assertEqual(valued.economics["modeled_solar_kwh"],1)
+        self.assertEqual(valued.economics["valuation"],"solar_opportunity")
+
+    def test_existing_physical_owner_reservation_cannot_be_allocated_twice(self):
+        from multicharge_plan_test.contracts import PlannedChargeSlot
+
+        ctl, chargers = build(n=2, power=2, limit=4)
+        q = timedelta(minutes=15)
+        prices = (PriceSlot(NOW, NOW+q, 0.10, "EUR"),
+                  PriceSlot(NOW+q, NOW+2*q, 0.20, "EUR"))
+        reserved = (PlannedChargeSlot(charger_uid="c0", asset_uid="a0",
+                                      start=NOW, end=NOW+q, power_kw=2),)
+        plan = compile_plan(ctl, chargers, [demand(0, kwh=0.5, deadline=NOW+2*q)],
+                            NOW, mode="Economy", tariffs={"c0": prices},
+                            reserved_slots=reserved)
+        self.assertEqual(plan.coverage["c0"], "COMPLETE")
+        self.assertEqual(plan.plan.slots[0].start, NOW+q)
+
     def test_economy_alternative_uses_expected_draw_not_reserved_power(self):
         controller = ChargeController(uid="home", name="Home", max_parallel=1,
                                       max_group_power_kw=4)

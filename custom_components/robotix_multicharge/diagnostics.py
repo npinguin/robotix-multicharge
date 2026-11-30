@@ -47,7 +47,8 @@ def _action(row):
 
 def _finance_evidence(runtime):
     """Bounded projection of the exact existing owner totals; no Recorder read."""
-    fields = ("start", "end", "quality", "coverage_reasons", "confirmed_session_coverage", "days_available",
+    fields = ("start", "end", "quality", "coverage_reasons", "monitoring_lifecycle",
+              "confirmed_session_coverage", "days_available",
               "days_expected", "days_partial", "expected_seconds", "observed_seconds",
               "observed_energy_kwh", "covered_energy_kwh", "unpriced_energy_kwh",
               "unattributed_energy_kwh", "cost", "covered_cost", "basis", "currency")
@@ -107,6 +108,9 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "active": runtime.active,
             "configuration_revision": live["configuration_revision"],
             "saved_configuration_revision": saved_revision,
+            "config_entry_created_at": (entry.created_at.isoformat()
+                                        if isinstance(getattr(entry, "created_at", None), datetime)
+                                        else None),
             "configuration_pending": pending,
         },
         "controller": {
@@ -221,6 +225,8 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "coverage": _by_id(planning.coverage) if planning else {},
             "shortfall_kwh": _by_id(planning.shortfall_kwh) if planning else {},
             "proposed_kwh": _by_id(planning.proposed_kwh) if planning else {},
+            "economics": planning.economics if planning else None,
+            "forecast_economics": forecast.economics if forecast else None,
         },
         "connection_identity": {
             _alias(c["id"]): {

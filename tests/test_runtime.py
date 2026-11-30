@@ -1167,6 +1167,31 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reader.call_args.args[2], {day: old_bounds})
         self.assertEqual(reader.call_args.kwargs["exact_keys"], tuple(original["projections"]))
 
+    async def test_partial_cached_archive_is_not_reported_complete_in_selected_period(self):
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        now = datetime.now(timezone.utc)
+        days = module.civil_cost_days(now, "UTC")
+        day = list(days)[-2]
+        first, last = days[day]
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._daily_costs[day] = row
+        rt._archive_partial[day] = {next(iter(module.hour_slices(first, last))): row}
+        rt._cost_time_zone = "UTC"
+        selected = datetime.fromisoformat(day).date()
+        result = await rt.read_finance_period(selected, selected)
+        total = result["period_costs"]["controller"]["site"]["selected"]
+        self.assertEqual(total["days_partial"], 1)
+        self.assertIsNone(total["cost"])
+        self.assertEqual(total["covered_cost"], .25)
+        self.assertIn("ARCHIVE_SLICES_MISSING", total["coverage_reasons"])
+
     async def test_archive_conflicting_readback_retains_original_and_missing_coverage(self):
         from copy import deepcopy
         from unittest.mock import AsyncMock, patch

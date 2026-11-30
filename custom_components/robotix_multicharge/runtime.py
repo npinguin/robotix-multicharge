@@ -109,6 +109,7 @@ class MultiChargeRuntime:
         self._archive_unreadable = None
         self._closed_cost_days = set()
         self.statistics_namespace = None
+        self.config_entry_created_at = None
         self._session_cost_identity = None
         self._cost_snapshot_at = None
         self.nordpool_prices = None
@@ -244,6 +245,16 @@ class MultiChargeRuntime:
             self.executor.session_history_revision,
         )
 
+    def _incomplete_finance_days(self, days):
+        """Native partial archive slices are not complete civil-day evidence.
+
+        Pending original writes can contain complete local evidence and are
+        not automatically physical gaps. Only known missing slice sets or
+        unresolved conflicts make the day's archive coverage incomplete.
+        """
+        return {day for day, pieces in self._archive_partial.items()
+                if day in days and len(pieces) < len(hour_slices(*days[day]))}
+
     async def read_finance_period(self, first_day, last_day):
         """One bounded read projection using existing daily/native-statistic evidence.
 
@@ -270,7 +281,7 @@ class MultiChargeRuntime:
                 available.pop(today)
             else:
                 days[today] = (days[today][0], cutoff)
-        incomplete_days = set()
+        incomplete_days = self._incomplete_finance_days(days)
         # Existing daily projections take precedence; native statistics may
         # provide older closed days, read in the same 31-day bound as backfill.
         missing = [day for day in days if day not in available and day != today]
@@ -303,7 +314,8 @@ class MultiChargeRuntime:
             # exact same per-owner aggregation as the selected total.
             label = day if len(keys) <= 45 else day[:7]
             periods.setdefault(label, []).append(day)
-        totals = civil_period_costs(days, available, periods, incomplete_days=incomplete_days)
+        totals = civil_period_costs(days, available, periods, incomplete_days=incomplete_days,
+                                    entry_created_at=self.config_entry_created_at)
         return {
             "finance_start": keys[0], "finance_end": keys[-1],
             "snapshot_at": at.isoformat(), "timezone": zone,
@@ -340,7 +352,7 @@ class MultiChargeRuntime:
         today = next(reversed(days))
         self._daily_costs = {day: row for day, row in self._daily_costs.items()
                              if day in days and (day == today or day in self._closed_cost_days
-                                                 or day in self._archive_pending)}
+                                                 or day in self._archive_pending or day in self._archive_partial)}
         self._archive_checked_days.intersection_update(days)
         self._closed_cost_days.intersection_update(days)
         self._archive_partial = {day: row for day, row in self._archive_partial.items() if day in days}
@@ -362,7 +374,9 @@ class MultiChargeRuntime:
         self._daily_costs.pop(today, None)
         self._daily_costs.update(daily)
         self._cost_snapshot_at = at if today in daily else None
-        self.period_costs = civil_period_costs(days, self._daily_costs)
+        self.period_costs = civil_period_costs(days, self._daily_costs,
+            incomplete_days=self._incomplete_finance_days(days),
+            entry_created_at=self.config_entry_created_at)
         self.session_costs = session_costs(receipts, active, observed, estimates, metrics)
         self._session_cost_identity = identity
         self.notify()
@@ -383,10 +397,15 @@ class MultiChargeRuntime:
                     keys = hour_slices(a, b)
                     pieces = {key: archived[key] for key in keys if key in archived}
                     if len(pieces) == len(keys):
+                        self._archive_partial.pop(day, None)
                         self._daily_costs[day] = merge_slices(pieces)
                         self._closed_cost_days.add(day)
                     elif pieces:
                         self._archive_partial[day] = pieces
+                        # Expose known retained totals immediately, with
+                        # explicit missing archive slices; do not hide them
+                        # while waiting for the bounded raw backfill.
+                        self._daily_costs[day] = merge_slices(pieces)
 
         await self._retry_cost_archive(days, cfg, receipts, identity)
         if not self.active or identity != self._current_session_cost_identity():
@@ -409,8 +428,12 @@ class MultiChargeRuntime:
             if not self.active or identity != self._current_session_cost_identity():
                 return
             if quality not in ("RECORDER_UNAVAILABLE", "RECORDER_NOT_LOADED"):
-                self._daily_costs[missing] = merge_slices({**older, **previous})
-                self._archive_partial.pop(missing, None)
+                combined = {**older, **previous}
+                self._daily_costs[missing] = merge_slices(combined)
+                if len(combined) == len(slices):
+                    self._archive_partial.pop(missing, None)
+                else:
+                    self._archive_partial[missing] = combined
                 if quality == "FINANCIAL_DAY" and any(
                         row["controller"]["site"]["observed_seconds"] > 0 for row in older.values()):
                     # Write ahead only the unacknowledged slices in the existing
@@ -425,7 +448,9 @@ class MultiChargeRuntime:
                             _LOGGER.exception("Native charging cost retention unavailable")
                 else:
                     self._closed_cost_days.add(missing)
-        self.period_costs = civil_period_costs(days, self._daily_costs)
+        self.period_costs = civil_period_costs(days, self._daily_costs,
+            incomplete_days=self._incomplete_finance_days(days),
+            entry_created_at=self.config_entry_created_at)
         self.notify()
 
     async def _retry_cost_archive(self, days, cfg, receipts, identity):
@@ -460,6 +485,12 @@ class MultiChargeRuntime:
                     known[key] = daily_costs({}, self.power_bindings, cfg, first, last, (),
                                              energy_bindings=self.energy_bindings)
             self._daily_costs[retry_day] = merge_slices(known)
+            qualified = {key: row for key, row in {**projections, **restored}.items()
+                         if key not in conflicts}
+            if len(qualified) == len(slices):
+                self._archive_partial.pop(retry_day, None)
+            else:
+                self._archive_partial[retry_day] = qualified
             if len(restored) == len(slices) and not conflicts:
                 self._closed_cost_days.add(retry_day)
             else:
@@ -1159,6 +1190,13 @@ class MultiChargeRuntime:
         native_export_price, export_currency = live_price(
             self.hass, setting.get("export_price_entity"), at,
         )
+        export_tariffs, export_tariff_quality = (), "NOT_SELECTED"
+        if setting.get("export_price_entity") and setting["mode"] in ("Automatic", "Solar"):
+            export_tariffs, export_tariff_quality = intervals(
+                self.hass, setting["export_price_entity"], "price", at,
+            )
+            if export_tariff_quality != "OK":
+                export_tariffs = ()
         # A separately selected import-price entity owns the current reading.
         # Forecast data must not impersonate it, including when it is unavailable.
         live_source = setting.get("current_price_entity")
@@ -1178,6 +1216,8 @@ class MultiChargeRuntime:
             "tariff_coverage_until": tariff[-1].end.isoformat() if tariff else None,
             "tariff_slot_count": len(tariff),
             "tariff_tomorrow_quality": tariff_coverage.get("tomorrow_quality"),
+            "export_tariff_quality": export_tariff_quality,
+            "export_tariff_slot_count": len(export_tariffs),
             "binding_quality": binding_quality,
             "current_price": current_price,
             **self._display_power_observations(at),
@@ -1214,9 +1254,12 @@ class MultiChargeRuntime:
             self.assessment = compile_plan(
                 controller, chargers, demands, at, mode=setting["mode"],
                 tariffs={uid: tariff for uid in chargers}, solar=solar,
+                export_tariffs=export_tariffs,
                 binding=external_binding,
                 reserved_slots=manual_reservations,
                 charging_windows=active_windows, site_time_zone=site_zone,
+                continuing_assets=self.executor.planning_continuity(at),
+                previous_slots=self.assessment.plan.slots if self.assessment else (),
             )
         except (ValueError, TypeError, OverflowError) as exc:
             _LOGGER.warning("MultiCharge proposal unavailable: %s", exc)
@@ -1229,6 +1272,7 @@ class MultiChargeRuntime:
                     controller, chargers, indicative_demands, at,
                     mode=setting["mode"],
                     tariffs={uid: tariff for uid in chargers}, solar=solar,
+                    export_tariffs=export_tariffs,
                     binding=external_binding,
                     reserved_slots=(*manual_reservations, *self.assessment.plan.slots),
                     charging_windows=active_windows, site_time_zone=site_zone,
@@ -1584,6 +1628,7 @@ class MultiChargeRuntime:
             "shortfall_kwh_by_charger": dict(assessment.shortfall_kwh),
             "coverage_by_charger": dict(assessment.coverage),
             "strategy_by_charger": dict(assessment.strategy),
+            "economics": assessment.economics,
             "read_only": True,
             "physical_actuation_authorized": any(
                 x["start_allowed"] or x["stop_allowed"]
@@ -1756,6 +1801,7 @@ class MultiChargeRuntime:
             "status": assessment.plan.status if assessment else "unavailable",
             "coverage": dict(assessment.coverage) if assessment else {},
             "strategy_by_charger": dict(assessment.strategy) if assessment else {},
+            "economics": assessment.economics if assessment else None,
             "reasons": {**self.excluded, **assessment.reasons} if assessment else dict(self.excluded),
             "slots": slots,
             "forecast_slots": forecast_slots,

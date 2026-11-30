@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.35";
+const MC_FRONTEND_VERSION="0.1.36";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -26,6 +26,8 @@ for(const [lang,label] of Object.entries({
   es:"Guardar requiere permisos de administrador de Home Assistant"
 }))if(MC_TEXT[lang])MC_TEXT[lang]["Save requires Home Assistant administrator permission"]=label;
 for(const [locale,entries] of Object.entries({"nl":{"Elapsed time":"Verstreken tijd","Observed draw time":"Waargenomen laadduur","Confirmed session coverage":"Dekking bevestigde sessies","History days missing":"Historische dagen ontbreken","Archive slices missing":"Archiefintervallen ontbreken","No monitored interval":"Geen gemonitorde periode","Missing measurements":"Metingen ontbreken","Missing tariffs":"Tarieven ontbreken","Unresolved vehicle attribution":"Voertuigtoewijzing onzeker","Session scope incomplete":"Sessiedekking onvolledig"},"fr":{"Elapsed time":"Temps écoulé","Observed draw time":"Durée de charge observée","Confirmed session coverage":"Couverture des sessions confirmées","History days missing":"Jours historiques manquants","Archive slices missing":"Intervalles archivés manquants","No monitored interval":"Aucune période surveillée","Missing measurements":"Mesures manquantes","Missing tariffs":"Tarifs manquants","Unresolved vehicle attribution":"Attribution au véhicule incertaine","Session scope incomplete":"Périmètre des sessions incomplet"},"de":{"Elapsed time":"Verstrichene Zeit","Observed draw time":"Beobachtete Ladedauer","Confirmed session coverage":"Abdeckung bestätigter Sitzungen","History days missing":"Historische Tage fehlen","Archive slices missing":"Archivintervalle fehlen","No monitored interval":"Kein überwachter Zeitraum","Missing measurements":"Messwerte fehlen","Missing tariffs":"Tarife fehlen","Unresolved vehicle attribution":"Fahrzeugzuordnung unklar","Session scope incomplete":"Sitzungsumfang unvollständig"},"es":{"Elapsed time":"Tiempo transcurrido","Observed draw time":"Tiempo de carga observado","Confirmed session coverage":"Cobertura de sesiones confirmadas","History days missing":"Faltan días históricos","Archive slices missing":"Faltan intervalos archivados","No monitored interval":"Sin periodo monitorizado","Missing measurements":"Faltan mediciones","Missing tariffs":"Faltan tarifas","Unresolved vehicle attribution":"Atribución al vehículo incierta","Session scope incomplete":"Alcance de sesiones incompleto"},"da":{"Elapsed time":"Forløbet tid","Observed draw time":"Observeret ladetid","Confirmed session coverage":"Dækning af bekræftede sessioner","History days missing":"Historiske dage mangler","Archive slices missing":"Arkivintervaller mangler","No monitored interval":"Ingen overvåget periode","Missing measurements":"Målinger mangler","Missing tariffs":"Tariffer mangler","Unresolved vehicle attribution":"Usikker køretøjstilknytning","Session scope incomplete":"Sessionsomfang ufuldstændigt"},"nb":{"Elapsed time":"Medgått tid","Observed draw time":"Observert ladetid","Confirmed session coverage":"Dekning av bekreftede økter","History days missing":"Historiske dager mangler","Archive slices missing":"Arkivintervaller mangler","No monitored interval":"Ingen overvåket periode","Missing measurements":"Målinger mangler","Missing tariffs":"Tariffer mangler","Unresolved vehicle attribution":"Usikker kjøretøytilordning","Session scope incomplete":"Øktomfang ufullstendig"},"sv":{"Elapsed time":"Förfluten tid","Observed draw time":"Observerad laddtid","Confirmed session coverage":"Täckning av bekräftade sessioner","History days missing":"Historiska dagar saknas","Archive slices missing":"Arkivintervall saknas","No monitored interval":"Ingen övervakad period","Missing measurements":"Mätvärden saknas","Missing tariffs":"Tariffer saknas","Unresolved vehicle attribution":"Osäker fordonstilldelning","Session scope incomplete":"Sessionsomfattning ofullständig"}}))
+  Object.assign(MC_TEXT[locale],entries);
+for(const [locale,entries] of Object.entries({"nl":{"Full plan · modeled energy cost":"Volledig plan · berekende energiekost","Difference vs initial plan":"Verschil met initieel plan","Not a bill or measured saving":"Geen factuur of gemeten besparing","Cost valuation unavailable":"Kostenraming niet beschikbaar","Missing days before entry creation":"Ontbrekende dagen vóór aanmaak integratie","Missing days since entry creation":"Ontbrekende dagen sinds aanmaak integratie","Planned charging runs":"Geplande laadblokken","Owned continuation retained":"Actieve laadsessie behouden"},"fr":{"Full plan · modeled energy cost":"Plan complet · coût énergétique estimé","Difference vs initial plan":"Écart par rapport au plan initial","Not a bill or measured saving":"Ni facture ni économie mesurée","Cost valuation unavailable":"Estimation des coûts indisponible","Missing days before entry creation":"Jours manquants avant la création de l’intégration","Missing days since entry creation":"Jours manquants depuis la création de l’intégration","Planned charging runs":"Séquences de charge prévues","Owned continuation retained":"Continuité de charge conservée"},"de":{"Full plan · modeled energy cost":"Gesamtplan · geschätzte Energiekosten","Difference vs initial plan":"Differenz zum ursprünglichen Plan","Not a bill or measured saving":"Keine Rechnung oder gemessene Einsparung","Cost valuation unavailable":"Kostenschätzung nicht verfügbar","Missing days before entry creation":"Fehlende Tage vor Einrichtung","Missing days since entry creation":"Fehlende Tage seit Einrichtung","Planned charging runs":"Geplante Ladeblöcke","Owned continuation retained":"Laufender Ladevorgang beibehalten"},"es":{"Full plan · modeled energy cost":"Plan completo · coste energético estimado","Difference vs initial plan":"Diferencia respecto al plan inicial","Not a bill or measured saving":"No es una factura ni un ahorro medido","Cost valuation unavailable":"Estimación de costes no disponible","Missing days before entry creation":"Días ausentes antes de crear la integración","Missing days since entry creation":"Días ausentes desde la creación de la integración","Planned charging runs":"Bloques de carga previstos","Owned continuation retained":"Continuidad de carga conservada"},"da":{"Full plan · modeled energy cost":"Hele planen · beregnet energiomkostning","Difference vs initial plan":"Forskel fra oprindelig plan","Not a bill or measured saving":"Ikke en regning eller målt besparelse","Cost valuation unavailable":"Omkostningsestimat utilgængeligt","Missing days before entry creation":"Manglende dage før integrationens oprettelse","Missing days since entry creation":"Manglende dage siden integrationens oprettelse","Planned charging runs":"Planlagte ladeforløb","Owned continuation retained":"Aktivt ladeforløb bevaret"},"nb":{"Full plan · modeled energy cost":"Hele planen · beregnet energikostnad","Difference vs initial plan":"Forskjell fra opprinnelig plan","Not a bill or measured saving":"Ikke en faktura eller målt besparelse","Cost valuation unavailable":"Kostnadsestimat utilgjengelig","Missing days before entry creation":"Manglende dager før integrasjonen ble opprettet","Missing days since entry creation":"Manglende dager siden integrasjonen ble opprettet","Planned charging runs":"Planlagte ladeforløp","Owned continuation retained":"Aktiv lading videreført"},"sv":{"Full plan · modeled energy cost":"Hela planen · beräknad energikostnad","Difference vs initial plan":"Skillnad mot ursprunglig plan","Not a bill or measured saving":"Inte en faktura eller uppmätt besparing","Cost valuation unavailable":"Kostnadsuppskattning saknas","Missing days before entry creation":"Saknade dagar före integrationens skapande","Missing days since entry creation":"Saknade dagar sedan integrationens skapande","Planned charging runs":"Planerade laddblock","Owned continuation retained":"Pågående laddning bibehållen"}}))
   Object.assign(MC_TEXT[locale],entries);
 function mcTr(value){
   const raw=String(value);
@@ -2768,9 +2770,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     const visibleCosts=[[d.view_planned_cost,"Planned charging cost"],
         [forecastVisible?d.view_indicative_cost:null,"Indicative charging cost"]]
       .filter(([row])=>row&&row.quality!=="no_planned_energy");
-    if(visibleCosts.length){
+    const economics=!this._filter&&d.economics?.expected_energy_kwh>0?d.economics:null;
+    if(visibleCosts.length||economics){
       const costs=mcEl("section","card");
       for(const [row,label] of visibleCosts)this.planCostLine(costs,row,label);
+      if(economics)this.planEconomicLine(costs,economics);
       container.append(costs);
     }
     const selectors=mcEl("div","configuration-rows");
@@ -3942,6 +3946,25 @@ class RobotixMultiChargeCard extends HTMLElement {
     }));
     box.append(actions);container.append(box);
   }
+  planEconomicLine(container,row){
+    const item=mcEl("div","finance-period-note small");
+    const money=value=>Number.isFinite(value)&&/^[A-Z]{3}$/.test(row.currency||"")?
+      new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(value):
+      mcTr("Cost valuation unavailable");
+    const label=mcTr("Full plan · modeled energy cost");
+    item.append(mcEl("strong","",label+" · "+money(row.estimated_cost)));
+    const pieces=[mcTr("Not a bill or measured saving")];
+    if(row.price_basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",
+      variable_reference:"Variable reference price"})[row.price_basis]||row.price_basis));
+    if(row.all_goals_covered===false)pieces.push(mcTr("Partial coverage"));
+    if(row.baseline_comparable&&Number.isFinite(row.estimated_saving))
+      pieces.push(mcTr("Difference vs initial plan")+" "+money(row.estimated_saving));
+    if(Number.isFinite(row.planned_runs))pieces.push(mcTr("Planned charging runs")+" "+row.planned_runs);
+    if(row.continuing_owned_chargers>0)pieces.push(mcTr("Owned continuation retained")+" "+
+      row.retained_owned_continuations+"/"+row.continuing_owned_chargers);
+    item.append(mcEl("p","muted small",pieces.join(" · ")));
+    container.append(item);
+  }
   formatCost(row){
     const partial=row?.cost==null&&row?.covered_cost!=null;
     const value=partial?row.covered_cost:row?.cost;
@@ -3983,6 +4006,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(row?.days_partial>0||row?.days_available<row?.days_expected||(row?.cost!=null&&row?.expected_seconds>row?.observed_seconds+0.001)||(row?.cost==null&&row?.covered_cost==null))pieces.push(mcTr("Partial coverage"));
     if(Number.isFinite(row?.unpriced_energy_kwh)&&row.unpriced_energy_kwh>0)pieces.push(mcTr("Unpriced energy")+" "+row.unpriced_energy_kwh.toFixed(2)+" kWh");
     if(detailed){
+      const lifecycle=row?.monitoring_lifecycle;
+      if(lifecycle?.missing_days_before_entry_creation>0)
+        pieces.push(mcTr("Missing days before entry creation")+" "+lifecycle.missing_days_before_entry_creation);
+      if(lifecycle?.missing_days_since_entry_creation>0)
+        pieces.push(mcTr("Missing days since entry creation")+" "+lifecycle.missing_days_since_entry_creation);
       const scope=row?.confirmed_session_coverage;
       if(scope&&scope.quality!=="unknown"&&scope.expected_seconds>0){
         pieces.push(mcTr("Confirmed session coverage")+" "+

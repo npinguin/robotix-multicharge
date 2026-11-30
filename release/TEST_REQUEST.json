@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.35",
+  "expected_tag": "v0.1.36",
   "precompile": false,
-  "qualification_scope": "Owner continuation performance follow-up TEST (PR #43, Issue #1): request-local history span reuse and indexed ownership subtraction, invariant planner input reuse, bounded native setup, history queue/worker, Store and physical readback timings. Exact-artifact plan/history parity, installed HA, Chromium, package and upgrade/rollback qualification. Preserve existing source identities, sessions, configurations, safety and one writer.",
-  "limitations": "HACS TEST only, not STABLE. Synthetic history comparison excludes live database and physical charger latency; real site startup, Recorder performance, physical operation and Safari/endurance acceptance separate. Native backup with v0.1.34 required for rollback, no code-only downgrade or mixed control Stores.",
+  "qualification_scope": "Owner-approved Charging Cost Optimization and audit closure TEST (PR #44, Issue #1): bounded whole-site economic alternatives, qualified observed draw and solar/export valuation, stable continuation, original meter evidence and history coverage. Exact predecessor/candidate cost and constraint comparison, installed HA, Chromium, packaging and native upgrade/rollback. Preserve existing user goals, configuration, identity, receipts, safety and single physical writer.",
+  "limitations": "HACS TEST only, not STABLE. Bounded benchmark cases are not universal optimality or actual savings. Physical provider/EVSE, site Recorder, Safari and endurance acceptance remain separate; PARITY05/11 remain open. Native backup with v0.1.35 required for rollback; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.34",
-    "source_sha": "03df37e9f3ce7a4081175ddd2775bf76deffac52",
-    "artifact": "robotix_multicharge-0.1.34.zip",
-    "sha256": "10d6abe380b19fb3c461523fbfadeedf7aaed488e3547bb613c4d1d2ce3394a3",
+    "tag": "v0.1.35",
+    "source_sha": "2de341ba08afdd1b50561d9034f1ce8f1bb5060a",
+    "artifact": "robotix_multicharge-0.1.35.zip",
+    "sha256": "971c6f3528de5c451a0c056476aff3ace5538185b299d758705ab6c65a82a013",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }

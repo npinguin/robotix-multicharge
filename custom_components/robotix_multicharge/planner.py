@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from hashlib import sha256
+from itertools import permutations
 from math import ceil, floor, isfinite
 from typing import Mapping, Sequence
 
@@ -208,6 +209,7 @@ class PlanAssessment:
     proposed_kwh: Mapping[str, float]
     coverage: Mapping[str, str]
     strategy: Mapping[str, str]
+    economics: Mapping[str, object] | None = None
 
 
 def missing_current_conversion(charger: Charger) -> bool:
@@ -250,6 +252,7 @@ def compile_plan(
     *,
     mode: str = "Ready By",
     tariffs: Mapping[str, Sequence[PriceSlot]] | None = None,
+    export_tariffs: Sequence[PriceSlot] | None = None,
     solar: Sequence[PowerLimitSlot] | None = None,
     binding: PowerEnvelope | None = None,
     horizon_hours: int = 48,
@@ -257,7 +260,12 @@ def compile_plan(
     charging_windows: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None,
     site_time_zone: str | None = None,
     indicative_only: bool = False,
+    continuing_assets: Mapping[str, str] | None = None,
+    previous_slots: Sequence[PlannedChargeSlot] = (),
+    _prefer_continuity: bool = False,
     _constrained_first: bool = False,
+    _economic_order: tuple[str, ...] = (),
+    _economic_current: bool = False,
     _recovery_ids: frozenset[str] = frozenset(),
 ) -> PlanAssessment:
     """Calculate one deterministic, bounded, non-actuating Controller proposal.
@@ -308,6 +316,7 @@ def compile_plan(
 
     binding_index = indexed(binding.slots) if binding is not None else {}
     solar_index = indexed(solar or ())
+    export_index = indexed(export_tariffs) if export_tariffs else {}
     binding_start = _utc(binding.issued_at) if binding is not None else None
     binding_end = _utc(binding.valid_until) if binding is not None else None
     grids = {}
@@ -340,6 +349,23 @@ def compile_plan(
             if owner.circuit_id:
                 circuits = used_circuit_a.setdefault(start, {})
                 circuits[owner.circuit_id] = circuits.get(owner.circuit_id, 0.0) + current
+    reserved_kw = dict(used_kw)
+
+    def marginal_rate(stamp, power, already_reserved, quote):
+        """Expected incremental kWh value; never a physical reservation."""
+        if quote is None:
+            return None
+        source = solar_index.get(stamp) if mode == "Automatic" else None
+        solar_kw = min(power, max(0.0, source.max_charging_kw-already_reserved)) if source else 0.0
+        if solar_kw <= 1e-9:
+            return quote.effective_price_per_kwh, 0.0
+        export = export_index.get(stamp)
+        if export is None or (export.currency, export.basis) != (quote.currency, quote.basis):
+            return None
+        blended = (solar_kw*export.effective_price_per_kwh
+                   + (power-solar_kw)*quote.effective_price_per_kwh)/power
+        return blended, solar_kw
+
     def priority_deadline(demand):
         return (-demand.priority, _utc(demand.ready_by) if demand.ready_by
                 else datetime.max.replace(tzinfo=timezone.utc))
@@ -366,6 +392,14 @@ def compile_plan(
     ranked = sorted(demands, key=constrained_order if _constrained_first else lambda d: (
         *priority_deadline(d), d.charger_uid or "", d.asset_uid,
     ))
+    if _economic_order:
+        order_index = {uid: index for index, uid in enumerate(_economic_order)}
+        ranked.sort(key=lambda d: (-d.priority, order_index[d.charger_uid]))
+    continuing = {d.charger_uid for d in ranked
+                  if (continuing_assets or {}).get(d.charger_uid) == d.asset_uid}
+    # Previous proposals are hints, never reservations or authority.
+    preferred = {(row.charger_uid, row.asset_uid, row.start)
+                 for row in previous_slots if begin <= row.start < ends}
     for demand in ranked:
         uid = demand.charger_uid
         if not uid or uid not in chargers:
@@ -444,7 +478,16 @@ def compile_plan(
         # without conversion, where no declared phase/circuit constraint requires A.
         minimum_kw = minimum_planning_power(charger)
         recovery = uid in _recovery_ids and adjustable and not incomplete_current
-        conservative = (adjustable and not recovery and mode != "Force Charge"
+        # Only sustained observed draw at a qualified setpoint can raise
+        # the conservative energy forecast for the optional economic trial.
+        economic_draw = (_economic_current and adjustable and not recovery
+                         and not demand.continuous_charging and not incomplete_current and not indicative_only
+                         and demand.remaining_grid_kwh is not None
+                         and demand.observed_session_draw_kw is not None
+                         and demand.observed_draw_setpoint_kw is not None
+                         and min(demand.observed_session_draw_kw,
+                                 demand.observed_draw_setpoint_kw) > minimum_kw+1e-6)
+        conservative = (adjustable and not recovery and not economic_draw and mode != "Force Charge"
                         and demand.remaining_grid_kwh is not None
                         and demand.remaining_budget_amount is None
                         and demand.remaining_duration_minutes is None)
@@ -494,6 +537,7 @@ def compile_plan(
 
         tariff_index = indexed((tariffs or {}).get(uid, ()))
         possible = []
+        economic_rates = {}
         blocked_price = set()
         low_price_eligible = set()
         missing_price = False
@@ -532,7 +576,9 @@ def compile_plan(
                     missing_solar = True
                     continue
                 cap = min(cap, source.max_charging_kw)
-            if len(active.get(slot, ())) >= controller.max_parallel:
+            # Existing reservations can include this exact physical owner.
+            # Never allocate a second charge to a reserved charger.
+            if uid in active.get(slot, ()) or len(active.get(slot, ())) >= controller.max_parallel:
                 continue
             remaining_kw = cap - used_kw.get(slot, 0.0)
             if demand.max_power_kw is not None:
@@ -562,6 +608,9 @@ def compile_plan(
                     )
                 if conservative:
                     current_cap = min(current_cap, minimum_kw / factor)
+                elif economic_draw:
+                    current_cap = min(current_cap, min(demand.observed_session_draw_kw,
+                                                      demand.observed_draw_setpoint_kw) / factor)
                 if current_cap + 1e-9 < first:
                     continue
                 current = round(first + floor((current_cap - first) / step + 1e-9) * step, 6)
@@ -609,7 +658,16 @@ def compile_plan(
                     and used_kw.get(slot, 0.0) + power
                     <= available_solar.max_charging_kw + 1e-9
                 )
-                if rate is not None and rate < 0:
+                valuation = (marginal_rate(slot, expected_power(power),
+                                           used_kw.get(slot, 0.0), tariff)
+                             if export_index and demand.remaining_budget_amount is None else None)
+                if valuation is not None:
+                    marginal, _ = valuation
+                    economic_rates[slot] = marginal
+                    key = (-1 if marginal < 0 else 1, marginal)
+                    chosen_strategy = ("solar" if solar_covers else
+                                       "negative_tariff" if rate < 0 else "economy")
+                elif rate is not None and rate < 0:
                     key, chosen_strategy = (-1, rate), "negative_tariff"
                 elif solar_covers:
                     key, chosen_strategy = (0, 0.0), "solar"
@@ -626,7 +684,12 @@ def compile_plan(
                 # later quarter. Existing ceilings and user windows still bind.
                 key, chosen_strategy = (0, 0.0), "deadline_recovery"
             possible.append((key, slot, chosen_strategy, power, current, rate))
-        possible.sort(key=lambda item: (item[0], item[1]))
+        possible.sort(key=lambda item: (
+            item[0],
+            0 if not _prefer_continuity or (
+                uid in continuing and item[1] == begin
+                or (uid, demand.asset_uid, item[1]) in preferred) else 1,
+            item[1]))
         urgent_kwh = max(
             demand.minimum_priority_kwh, demand.low_soc_priority_kwh,
         )
@@ -656,7 +719,7 @@ def compile_plan(
                     segment.append(item)
                     energy += expected_power(power) / 4
                     minutes += 15
-                    cost += (rate if rate is not None else 0) * expected_power(power) / 4
+                    cost += economic_rates.get(stamp, rate if rate is not None else 0) * expected_power(power) / 4
                     priority += item[0][0]
                     reached = (
                         minutes >= demand.remaining_duration_minutes
@@ -729,6 +792,15 @@ def compile_plan(
             elif (demand.remaining_budget_amount is None
                     and delivered + 1e-9 >= demand.remaining_grid_kwh):
                 break
+            if economic_draw and not demand.continuous_charging:
+                # Last quarter: use the smallest verified grid step that
+                # covers the residual, instead of buying needless energy.
+                first, _, step, factor = grid
+                required_kw = max(0.0, demand.remaining_grid_kwh-delivered)*4
+                reduced = round(first + max(0, ceil(
+                    (required_kw/factor-first)/step-1e-9))*step, 6)
+                if reduced < current:
+                    current, power = reduced, round(reduced*factor, 6)
             chosen.append((slot, selected_mode, power, current))
             delivered += expected_power(power) / 4
         chosen.sort(key=lambda item: item[0])
@@ -878,50 +950,217 @@ def compile_plan(
         coverage=coverage,
         strategy=strategy,
     )
-    # One bounded retry with the SAME planner. Compare cost only for
-    # ordinary complete Economy goals without explicit urgency overrides.
-    # Do not trade a resident's goal/priority for a cheaper proposal.
-    economy_compare = (mode == "Economy" and not _recovery_ids
-                       and len(ranked) > 1
-                       and all(value in ("COMPLETE", "NOT_REQUIRED") for value in coverage.values())
-                       and all(d.minimum_priority_kwh == 0 and d.low_soc_priority_kwh == 0
-                               and d.low_price_trigger_per_kwh is None
-                               and d.remaining_budget_amount is None for d in ranked))
-    if not _constrained_first and (economy_compare or
+    # Compare whole-site proposals, not just the first charger in ID/deadline
+    # order. Every alternative uses the same admission and allocation code;
+    # deadlines stay hard constraints even when processing order changes.
+    ordinary_economics = (mode in ("Economy", "Automatic") and not _recovery_ids
+                          and bool(ranked)
+                          and all(d.minimum_priority_kwh == 0 and d.low_soc_priority_kwh == 0
+                                  and d.low_price_trigger_per_kwh is None
+                                  and d.remaining_budget_amount is None for d in ranked))
+    economic_compare = (ordinary_economics
+                        and all(value in ("COMPLETE", "NOT_REQUIRED") for value in coverage.values()))
+
+    def comparable_cost(candidate):
+        total, bases, solar_energy = 0.0, set(), 0.0
+        by_quarter = {}
+        for row in candidate.plan.slots:
+            quote = indexed((tariffs or {}).get(row.charger_uid, ())).get(row.start)
+            if mode == "Solar":
+                # Solar-only is valued by foregone export, never import.
+                quote = export_index.get(row.start)
+            if quote is None:
+                return None
+            bases.add((quote.currency, quote.basis))
+            by_quarter.setdefault(row.start, []).append((row.expected_power_kw, quote))
+        for stamp, rows in by_quarter.items():
+            power = sum(value for value, _ in rows)
+            source = solar_index.get(stamp) if mode == "Automatic" else None
+            available = max(0.0, source.max_charging_kw-reserved_kw.get(stamp, 0.0)) if source else 0.0
+            if mode == "Solar":
+                # The ordinary allocator already ensures qualified surplus
+                # for each reservation. The export quote is the marginal
+                # value of the full planned draw in this explicit mode.
+                total += sum(value/4 * quote.effective_price_per_kwh for value, quote in rows)
+                solar_energy += power/4
+            elif available > 1e-9:
+                # Shared solar belongs to the site quarter, not whichever
+                # charger ID happens to sort first. Distinct import rates
+                # would need qualified source attribution, not an arbitrary split.
+                rates = {(quote.currency, quote.basis, quote.effective_price_per_kwh)
+                         for _, quote in rows}
+                if len(rates) != 1:
+                    return None
+                value = marginal_rate(stamp, power, reserved_kw.get(stamp, 0.0), rows[0][1])
+                if value is None:
+                    return None
+                rate, solar_kw = value
+                total += power/4 * rate
+                solar_energy += solar_kw/4
+            else:
+                total += sum(value/4 * quote.effective_price_per_kwh for value, quote in rows)
+        return (total, next(iter(bases)), solar_energy) if len(bases) == 1 else None
+
+    baseline = assessment
+    trials = 1
+    requests = {d.charger_uid: d for d in ranked}
+
+    def equivalent_energy(current, alternative):
+        for uid, value in current.proposed_kwh.items():
+            candidate = alternative.proposed_kwh[uid]
+            demand = requests[uid]
+            if abs(candidate-value) < 1e-6:
+                continue
+            # A smaller rounding surplus is equivalent only for a completed
+            # finite energy target, never a duration or budget commitment.
+            if (demand.remaining_grid_kwh is None
+                    or current.coverage[uid] != "COMPLETE"
+                    or candidate+1e-5 < demand.remaining_grid_kwh
+                    or candidate > value+1e-6):
+                return False
+        return True
+
+    def run_count(candidate):
+        last = {}
+        runs = 0
+        for row in candidate.plan.slots:
+            if last.get(row.charger_uid) != row.start:
+                runs += 1
+            last[row.charger_uid] = row.end
+        return runs
+
+    def retained_continuity(candidate):
+        rows = {(row.charger_uid, row.asset_uid, row.start) for row in candidate.plan.slots}
+        return (sum((uid, requests[uid].asset_uid, begin) in rows for uid in continuing),
+                -run_count(candidate), len(rows & preferred))
+
+    def compare_alternative(current, alternative):
+        covered = {uid for uid, value in current.coverage.items() if value == "COMPLETE"}
+        alternative_covered = {uid for uid, value in alternative.coverage.items()
+                               if value == "COMPLETE"}
+        if (covered < alternative_covered
+                and all(alternative.proposed_kwh.get(uid, 0) + 1e-6 >= value
+                        for uid, value in current.proposed_kwh.items())):
+            return alternative
+        if (ordinary_economics
+                and all(value in ("COMPLETE", "NOT_REQUIRED") for value in current.coverage.values())
+                and current.coverage == alternative.coverage
+                and current.proposed_kwh.keys() == alternative.proposed_kwh.keys()
+                and equivalent_energy(current, alternative)):
+            original, proposed_cost = comparable_cost(current), comparable_cost(alternative)
+            if (original is not None and proposed_cost is not None
+                    and original[1] == proposed_cost[1]):
+                if proposed_cost[0] < original[0]-1e-9:
+                    return alternative
+                if (abs(proposed_cost[0]-original[0]) <= 1e-9
+                        and retained_continuity(alternative) > retained_continuity(current)):
+                    # A live, already owned run can be preferred at equal
+                    # cost and complete deadlines. For a purely speculative
+                    # plan, do not delay completion just to reduce starts.
+                    if retained_continuity(alternative)[0] > retained_continuity(current)[0]:
+                        return alternative
+                    def ends(result):
+                        latest = dict.fromkeys(requests, begin)
+                        for row in result.plan.slots:
+                            latest[row.charger_uid] = max(latest[row.charger_uid], row.end)
+                        return latest
+
+                    original_ends = ends(current)
+                    if all(value <= original_ends[uid]
+                           for uid, value in ends(alternative).items()):
+                        return alternative
+        return current
+
+    if not _constrained_first and (economic_compare or
             any(value == "INCOMPLETE" for value in coverage.values())):
-        alternate_order = sorted(ranked, key=constrained_order)
-        if alternate_order != ranked:
+        orders = [sorted(ranked, key=constrained_order)]
+        if len(ranked) > 1 and ordinary_economics and (economic_compare or any(
+                value == "INCOMPLETE" for value in coverage.values())):
+            # Scarce time windows can deserve earlier allocation even when
+            # another equal-priority asset has an earlier absolute deadline.
+            orders.append(sorted(ranked, key=lambda demand: (
+                -demand.priority, flexibility(demand),
+                *priority_deadline(demand)[1:], demand.charger_uid, demand.asset_uid)))
+        if ordinary_economics:
+            def economic_order(demand):
+                charger = chargers[demand.charger_uid]
+                power = minimum_planning_power(charger)
+                if demand.observed_session_draw_kw is not None:
+                    power = min(power, demand.observed_session_draw_kw)
+                # A scarce cheap quarter saves more on larger expected energy.
+                # Never change explicit priority; actual per-owner deadlines
+                # and windows are still checked during every allocation.
+                return (-demand.priority, -power, *priority_deadline(demand)[1:],
+                        demand.charger_uid, demand.asset_uid)
+
+            orders.append(sorted(ranked, key=economic_order))
+            # A concrete three-owner counterexample defeats deadline,
+            # scarcity and high-power orderings. For small contended groups
+            # test every priority-respecting order (at most six total).
+            # Larger groups keep bounded heuristic trials; no factorial
+            # expansion or separate executable solver.
+            contended = (controller.max_parallel < len(ranked)
+                         or sum(chargers[d.charger_uid].rated_power_kw for d in ranked) > group_cap+1e-9
+                         or bool(reserved_slots or binding or controller.phase_limits_a or solar)
+                         or any(chargers[d.charger_uid].circuit_id for d in ranked))
+            if 2 <= len(ranked) <= 3 and contended:
+                orders.extend(order for order in permutations(ranked)
+                              if all(a.priority >= b.priority for a, b in zip(order, order[1:])))
+        evaluated = {tuple(d.charger_uid for d in ranked)}
+        for order in orders:
+            signature = tuple(d.charger_uid for d in order)
+            if signature in evaluated:
+                continue
+            evaluated.add(signature)
+            trials += 1
             alternative = compile_plan(
                 controller, chargers, demands, now, mode=mode, tariffs=tariffs,
-                solar=solar, binding=binding, horizon_hours=horizon_hours,
+                solar=solar, export_tariffs=export_tariffs, binding=binding, horizon_hours=horizon_hours,
                 reserved_slots=reserved_slots, charging_windows=charging_windows,
                 site_time_zone=site_time_zone, indicative_only=indicative_only,
-                _constrained_first=True, _recovery_ids=_recovery_ids,
+                _constrained_first=True, _economic_order=signature,
+                _recovery_ids=_recovery_ids,
             )
-            covered = {uid for uid, value in coverage.items() if value == "COMPLETE"}
-            alternative_covered = {uid for uid, value in alternative.coverage.items()
-                                   if value == "COMPLETE"}
-            if covered < alternative_covered:
-                assessment = alternative
-            elif (economy_compare and coverage == alternative.coverage
-                    and proposed.keys() == alternative.proposed_kwh.keys()
-                    and all(abs(value-alternative.proposed_kwh[uid]) < 1e-6
-                            for uid, value in proposed.items())):
-                # Compare like-for-like expected energy at the unique quotes
-                # for each selected quarter, never electrical setpoint kW.
-                totals, bases = [], set()
-                for candidate in (assessment, alternative):
-                    total = 0.0
-                    for row in candidate.plan.slots:
-                        quote = indexed((tariffs or {}).get(row.charger_uid, ())).get(row.start)
-                        if quote is None:
-                            break
-                        bases.add((quote.currency, quote.basis))
-                        total += row.expected_power_kw / 4 * quote.effective_price_per_kwh
-                    else:
-                        totals.append(total)
-                if len(totals) == 2 and len(bases) == 1 and totals[1] < totals[0]-1e-9:
-                    assessment = alternative
+            assessment = compare_alternative(assessment, alternative)
+        if (ordinary_economics and not indicative_only and (continuing or preferred)
+                and all(value in ("COMPLETE", "NOT_REQUIRED") for value in assessment.coverage.values())):
+            # One bounded stability trial. No locked future grants and no
+            # bypass of the ordinary physical admission or price checks.
+            order = tuple(d.charger_uid for d in sorted(ranked, key=lambda d: (
+                -d.priority, d.charger_uid not in continuing, *priority_deadline(d)[1:],
+                d.charger_uid, d.asset_uid)))
+            trials += 1
+            alternative = compile_plan(
+                controller, chargers, demands, now, mode=mode, tariffs=tariffs,
+                solar=solar, export_tariffs=export_tariffs, binding=binding,
+                horizon_hours=horizon_hours, reserved_slots=reserved_slots,
+                charging_windows=charging_windows, site_time_zone=site_time_zone,
+                continuing_assets=continuing_assets, previous_slots=previous_slots,
+                _constrained_first=True, _economic_order=order,
+                _prefer_continuity=True,
+            )
+            assessment = compare_alternative(assessment, alternative)
+        if (ordinary_economics and not indicative_only and any(
+                d.remaining_grid_kwh is not None and not d.continuous_charging
+                and d.observed_session_draw_kw is not None
+                and d.observed_draw_setpoint_kw is not None
+                and min(d.observed_session_draw_kw, d.observed_draw_setpoint_kw)
+                    > minimum_planning_power(chargers[d.charger_uid])+1e-6
+                and chargers[d.charger_uid].control_kind == "variable_current"
+                for d in ranked)):
+            # Bound work to one extra verified-draw trial, preserving every
+            # constraint and accepting it only at equivalent service quality.
+            trials += 1
+            alternative = compile_plan(
+                controller, chargers, demands, now, mode=mode, tariffs=tariffs,
+                solar=solar, export_tariffs=export_tariffs, binding=binding, horizon_hours=horizon_hours,
+                reserved_slots=reserved_slots, charging_windows=charging_windows,
+                site_time_zone=site_time_zone, indicative_only=False,
+                _constrained_first=True,
+                _economic_order=tuple(d.charger_uid for d in ranked),
+                _economic_current=True,
+            )
+            assessment = compare_alternative(assessment, alternative)
     # Reuse the same planner once for endangered energy deadlines. A higher
     # verified setpoint is a recovery request, not proof of battery draw.
     if not _recovery_ids and not _constrained_first and not indicative_only and mode in (
@@ -940,7 +1179,7 @@ def compile_plan(
         if endangered:
             candidate = compile_plan(
                 controller, chargers, demands, now, mode=mode, tariffs=tariffs,
-                solar=solar, binding=binding, horizon_hours=horizon_hours,
+                solar=solar, export_tariffs=export_tariffs, binding=binding, horizon_hours=horizon_hours,
                 reserved_slots=reserved_slots, charging_windows=charging_windows,
                 site_time_zone=site_time_zone, indicative_only=False,
                 _recovery_ids=endangered,
@@ -952,5 +1191,45 @@ def compile_plan(
                             if assessment.coverage.get(uid) != "COMPLETE")
                     and any(candidate.proposed_kwh.get(uid, 0) >
                             assessment.proposed_kwh.get(uid, 0) + 1e-6 for uid in endangered)):
-                return candidate
-    return assessment
+                assessment = candidate
+                trials += 1
+
+    final_cost = comparable_cost(assessment)
+    original_cost = comparable_cost(baseline) if assessment is not baseline else final_cost
+    equivalent = (assessment.coverage == baseline.coverage
+                  and assessment.proposed_kwh.keys() == baseline.proposed_kwh.keys()
+                  and equivalent_energy(baseline, assessment))
+    comparable = (equivalent and final_cost is not None and original_cost is not None
+                  and final_cost[1] == original_cost[1])
+    return replace(assessment, economics={
+        "quality": "qualified_estimate" if final_cost is not None else "unavailable",
+        "scope": "modeled_energy_only",
+        "valuation": ("solar_opportunity" if mode == "Solar" else
+                      "site_marginal_energy" if mode == "Automatic" else "import_tariff_reference"),
+        "all_goals_covered": all(value in ("COMPLETE", "NOT_REQUIRED")
+                                 for value in assessment.coverage.values()),
+        "baseline_kind": "initial_proposal_same_inputs",
+        "solar_forecast_quarters": len(solar_index),
+        "export_tariff_quarters": len(export_index),
+        "expected_energy_kwh": round(sum(row.expected_power_kw/4 for row in assessment.plan.slots), 6),
+        "estimated_cost": round(final_cost[0], 6) if final_cost is not None else None,
+        "currency": final_cost[1][0] if final_cost is not None else None,
+        "price_basis": final_cost[1][1] if final_cost is not None else None,
+        "modeled_solar_kwh": round(final_cost[2], 6) if final_cost is not None and mode in ("Automatic", "Solar") else None,
+        "baseline_cost": round(original_cost[0], 6) if comparable else None,
+        "baseline_comparable": comparable,
+        "estimated_saving": round(original_cost[0]-final_cost[0], 6) if comparable else None,
+        "candidate_count": trials,
+        "planned_runs": run_count(assessment),
+        "baseline_runs": run_count(baseline),
+        "continuing_owned_chargers": len(continuing),
+        "retained_owned_continuations": retained_continuity(assessment)[0],
+        "retained_previous_quarters": retained_continuity(assessment)[2],
+        "minimum_deadline_margin_minutes": min((
+            round((_utc(requests[uid].ready_by)-end).total_seconds()/60, 3)
+            for uid, end in {
+                row.charger_uid: row.end for row in assessment.plan.slots
+            }.items()
+            if requests[uid].ready_by is not None
+            and assessment.coverage.get(uid) == "COMPLETE"), default=None),
+    })

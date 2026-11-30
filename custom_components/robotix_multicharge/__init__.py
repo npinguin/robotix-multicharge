@@ -210,6 +210,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime._record_duration("setup_configuration_validation", validation_elapsed)
     runtime._record_performance("setup_runtime_init", initialization_started)
     runtime.statistics_namespace = entry.entry_id
+    runtime.config_entry_created_at = getattr(entry, "created_at", None)
     store = Store(hass, 1, f"{DOMAIN}_{entry.entry_id}_control")
     store_started = perf_counter()
     try:
