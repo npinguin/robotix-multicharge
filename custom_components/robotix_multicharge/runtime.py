@@ -75,9 +75,16 @@ def _display_power(hass, entity, at, *, signed=False):
 
 
 def display_only_power_sources(configuration):
-    """PV/home meters are display-only unless also selected in another role."""
+    """Only unaliased meters outside the selected control role skip planning."""
     ctl = configuration["controller"]
     display_fields = ("solar_power_entity", "home_power_entity")
+    solar_kind = ctl.get("solar_source_kind")
+    # Keep legacy/implicit selection conservative. For explicit Solar
+    # selection the unused native meter is strictly a display source.
+    if solar_kind in ("none", "intervals", "direct_surplus"):
+        display_fields += ("grid_power_entity",)
+    if solar_kind in ("none", "intervals", "grid_export"):
+        display_fields += ("solar_surplus_entity",)
     display = {ctl.get(field) for field in display_fields}
     other = {value for row in (ctl, *configuration["assets"], *configuration["chargers"])
              for key, value in row.items()
@@ -854,6 +861,10 @@ class MultiChargeRuntime:
         return {
             "solar_power": _display_power(self.hass, setting.get("solar_power_entity"), at),
             "home_power": _display_power(self.hass, setting.get("home_power_entity"), at),
+            "grid_power": _display_power(self.hass, setting.get("grid_power_entity"), at, signed=True),
+            "surplus_power": _evidence(live_power(
+                self.hass, setting.get("solar_surplus_entity"), at,
+            )),
         }
 
     def refresh_display_power(self, at=None):
@@ -1282,10 +1293,6 @@ class MultiChargeRuntime:
             "binding_quality": binding_quality,
             "current_price": current_price,
             **self._display_power_observations(at),
-            "grid_power": _display_power(self.hass, setting.get("grid_power_entity"), at, signed=True),
-            "surplus_power": _evidence(live_power(
-                self.hass, setting.get("solar_surplus_entity"), at,
-            )),
             "available_solar_kw": (
                 {"quality": solar_quality, "value": instant
                  if solar_kind in ("grid_export", "direct_surplus") else None}

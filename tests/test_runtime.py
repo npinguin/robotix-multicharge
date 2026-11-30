@@ -82,6 +82,35 @@ class RuntimeTests(unittest.TestCase):
         cfg["chargers"][0]["power_entity"] = "sensor.house"
         self.assertFalse(display_only_power_sources(cfg))
 
+    def test_unselected_solar_meters_update_without_replanning(self):
+        from multicharge_runtime_test.runtime import display_only_power_sources
+        cfg = sample()
+        ctl = cfg["controller"]
+        ctl.update(solar_source_kind="direct_surplus",
+                   grid_power_direction="import_positive",
+                   grid_power_entity="sensor.grid",
+                   solar_surplus_entity="sensor.surplus")
+        states = {"sensor.soc": state("65", "%"), "sensor.power": state("0", "W"),
+                  "binary_sensor.cable": state("on"), "sensor.grid": state("0", "W"),
+                  "sensor.surplus": state("500", "W")}
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=states.get)), cfg)
+        rt.refresh(NOW)
+        original = rt.assessment
+        self.assertEqual(display_only_power_sources(cfg), {"sensor.grid"})
+        for value in (500, -1200, 1000):
+            states["sensor.grid"].state = str(value)
+            rt.refresh_display_power(NOW)
+            self.assertIs(rt.assessment, original)
+            self.assertEqual(rt.observations["sources"]["grid_power"]["value"], value / 1000)
+        self.assertEqual(rt.performance_snapshot()["full_refresh"]["count"], 1)
+        self.assertEqual(rt.performance_snapshot()["display_refresh"]["count"], 3)
+        ctl["solar_source_kind"] = "grid_export"
+        self.assertEqual(display_only_power_sources(cfg), {"sensor.surplus"})
+        ctl["solar_source_kind"] = "none"
+        self.assertEqual(display_only_power_sources(cfg), {"sensor.grid", "sensor.surplus"})
+        cfg["chargers"][0]["power_entity"] = "sensor.grid"
+        self.assertEqual(display_only_power_sources(cfg), {"sensor.surplus"})
+
     def test_assigned_vehicle_plans_on_fresh_connection_without_extra_confirmation(self):
         config = sample()
         observations = {"sensor.soc": state("65", "%"),
