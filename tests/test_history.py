@@ -95,7 +95,7 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
                                             [assigned], {}, quotes, None)
         self.assertAlmostEqual(next(iter(metrics.values()))["estimated_cost"], 0.3)
 
-    def test_wessels_receipt_energy_is_independent_of_priced_history(self):
+    def test_receipt_energy_is_independent_of_priced_history(self):
         receipt = {"charger_id": "a", "asset_id": "car",
                    "started_at": (NOW-timedelta(minutes=5)).isoformat(),
                    "ended_at": NOW.isoformat(), "physical_stop_confirmed": True,
