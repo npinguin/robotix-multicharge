@@ -111,7 +111,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         print(f"BROWSER PASS {label}: six tabs and read-only navigation in eight locales")
         return
     if view == "finance":
-        if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained", "hourlyChart", "ownerChart")):
+        if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained", "hourlyChart", "ownerChart", "year", "custom")):
             raise AssertionError(f"{label}: finance chart, owner filter, session journey or layout failed: {row}")
         if not screenshot.is_file() or screenshot.stat().st_size < 2000:
             raise AssertionError(f"{label}: finance screenshot missing")

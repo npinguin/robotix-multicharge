@@ -250,15 +250,38 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const monthPlots=await waitCharts();
     const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23")&&
       monthPlots.length===2&&JSON.parse(monthPlots[0]._mcSignature).series[0].data.length===1;
+    button("This year").click();
+    const yearPlots=await waitCharts();
+    const year=yearPlots.length===2&&requests.some(r=>r.finance_start==="2026-01-01"&&r.finance_end==="2026-11-23");
+    const beforeCustom=requests.filter(r=>r.finance_start).length;
+    button("Custom period").click();
+    let dates=[...panel().querySelectorAll("[data-finance-custom] input")];
+    dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
+    card.passiveRender();
+    dates=[...panel().querySelectorAll("[data-finance-custom] input")];
+    const staged=dates[0].value==="2026-11-10"&&card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    button("Cancel").click();
+    const cancelled=card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    button("Custom period").click();
+    dates=[...panel().querySelectorAll("[data-finance-custom] input")];
+    dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
+    button("Apply period").click();
+    const customPlots=await waitCharts();
+    const custom=staged&&cancelled&&customPlots.length===2&&card._financeView.period==="custom"&&
+      requests.some(r=>r.finance_start==="2026-11-10"&&r.finance_end==="2026-11-23");
+    const dayField=()=>panel().querySelector(".finance-session-controls input");
+    dayField().value="2026-11-22";dayField().dispatchEvent(new Event("input",{bubbles:true}));
+    card.passiveRender();
+    const retainedDate=dayField().value==="2026-11-22";
     button("Show sessions").click();
     await new Promise(resolve=>setTimeout(resolve,80));
     const session=panel().querySelector('details[data-disclosure^="finance:session:"]');
     if(session)session.open=true;
-    const history=!!session&&session.textContent.includes("retired_guest")&&session.textContent.includes("Partial coverage");
+    const history=retainedDate&&requests.some(r=>r.history_date==="2026-11-22")&&!!session&&session.textContent.includes("retired_guest")&&session.textContent.includes("Partial coverage");
     const noWrites=services.length===0&&requests.every(r=>r.type==="robotix_multicharge/get_plan");
     const box=panel().getBoundingClientRect();
     const contained=box.width>0&&panel().scrollWidth<=panel().clientWidth+3&&box.right<=innerWidth+3;
-    document.getElementById("smoke-result").textContent=JSON.stringify({render:!!panel(),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),period,history,noWrites,contained,hourlyChart,ownerChart});return;
+    document.getElementById("smoke-result").textContent=JSON.stringify({render:!!panel(),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),period,history,noWrites,contained,hourlyChart,ownerChart,year,custom});return;
   }
   if(view==="depth"){
     const root=card.shadowRoot,clickTab=name=>[...root.querySelectorAll(".tabs button")].find(b=>b.textContent===name).click();

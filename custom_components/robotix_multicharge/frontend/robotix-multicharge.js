@@ -3151,13 +3151,23 @@ class RobotixMultiChargeCard extends HTMLElement {
         const accepted=await this.saveSettings(scope,record.id,changes,"save",true,revision,wrapper);
         if(!accepted||this._settingsFeedback?.status==="rejected")submit.disabled=false;
       });
-      submit.disabled=true;
+      submit.disabled=true;actions.hidden=true;
       const cancel=mcButton("Cancel",()=>{this._settingsFeedback=null;this.render();});
       const notice=mcEl("p","muted small");notice.setAttribute("role","status");
       const changed=()=>{
-        this._unsavedInput=true;
-        this._ownerDraftDirty={wrapper,notice,revision};
-        submit.disabled=this._settingsBusy||Boolean(this._pendingSettings)||!this.canEditSettings();
+        let dirty=false,valid=true;
+        for(const {read,initial} of readers.values()){
+          try{if(JSON.stringify(read())!==initial)dirty=true;}
+          catch(_error){dirty=true;valid=false;}
+        }
+        // Reverting every changed field is a no-op, not an unsaved edit.
+        // Never clear a pending settings transaction just by changing a form.
+        dirty=dirty||Boolean(this._pendingSettings)||Boolean(this._settingsBusy);
+        this._unsavedInput=dirty;
+        this._ownerDraftDirty=dirty?{wrapper,notice,revision}:null;
+        actions.hidden=!dirty;
+        if(!dirty)notice.textContent="";
+        submit.disabled=!dirty||!valid||this._settingsBusy||Boolean(this._pendingSettings)||!this.canEditSettings();
       };
       this.liveUpdate(()=>{if(this._ownerDraftDirty?.wrapper===wrapper&&revision!==this.settingsRevision()){notice.textContent=mcTr("Settings changed; refresh and retry");}});
       // Listen to both text entry and native change on controls; no write
@@ -4099,7 +4109,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   async loadFinanceDay(view,day){
     const generation=(view.generation||0)+1;
-    view.generation=generation;view.loading=true;view.error="";view.history=null;
+    view.generation=generation;view.loading=true;view.error="";view.history=null;view.sessionDraft=null;
     this.render();
     try{
       const response=await this._hass.callWS({type:"robotix_multicharge/get_plan",history_date:day,include_history:true});
@@ -4120,8 +4130,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!min||!max)return;
     const day=view.day&&view.day>=min&&view.day<=max?view.day:max;
     const controls=mcEl("div","row finance-session-controls");
-    const date=this.field(controls,"Session date",day,"date");
+    const date=this.field(controls,"Session date",view.sessionDraft??day,"date");
     date.setAttribute("min",min);date.setAttribute("max",max);
+    const stageDay=()=>{view.sessionDraft=date.value;};
+    date.addEventListener("input",stageDay);date.addEventListener("change",stageDay);
     const load=mcButton(view.loading?"Loading":"Show sessions",()=>{
       if(date.value>=min&&date.value<=max){view.day=date.value;void this.loadFinanceDay(view,date.value);}
     });
@@ -4233,6 +4245,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   selectFinancePeriod(period,first=null,last=null){
     const view=this._financeView;
     view.period=period;
+    view.customDraft=null;view.sessionDraft=null;
     if(first!==null)view.rangeStart=first;
     if(last!==null)view.rangeEnd=last;
     view.day="";view.history=null;view.error="";view.generation=(view.generation||0)+1;view.loading=false;
@@ -4354,21 +4367,29 @@ class RobotixMultiChargeCard extends HTMLElement {
     const rangeButtons=mcEl("div","chips");
     for(const [period,label] of [["today","Today"],["month","This month"],["year","This year"],["custom","Custom period"]]){
       const button=mcButton(label,()=>{
-        if(period==="custom"&&!view.rangeStart){
-          [view.rangeStart,view.rangeEnd]=this.financeBounds(view.period);
+        if(period==="custom"){
+          const [first,last]=this.financeBounds(view.period);
+          view.customDraft={first,last};this.render();return;
         }
         this.selectFinancePeriod(period);
       });
       if(view.period===period)button.className="active";button.setAttribute("aria-pressed",String(view.period===period));rangeButtons.append(button);
     }
     container.append(rangeButtons);
-    if(view.period==="custom"){
+    if(view.customDraft){
       const fields=mcEl("div","row");
-      const first=this.field(fields,"Start",view.rangeStart||"","date"),last=this.field(fields,"End",view.rangeEnd||"","date");
+      fields.setAttribute("data-finance-custom","");
+      const draft=view.customDraft;
+      const first=this.field(fields,"Start",draft.first||"","date"),last=this.field(fields,"End",draft.last||"","date");
       const apply=mcButton("Apply period",()=>{
         if(first.value&&last.value&&first.value<=last.value)this.selectFinancePeriod("custom",first.value,last.value);
       });
-      fields.append(apply);container.append(fields);
+      const stage=()=>{draft.first=first.value;draft.last=last.value;apply.disabled=!draft.first||!draft.last||draft.first>draft.last;};
+      for(const field of [first,last]){field.addEventListener("input",stage);field.addEventListener("change",stage);}
+      stage();
+      fields.append(apply,mcButton("Cancel",()=>{view.customDraft=null;this.render();}));container.append(fields);
+    }else if(view.period==="custom"){
+      container.append(mcEl("p","muted small",mcTr("Selected period")+" · "+view.rangeStart+" — "+view.rangeEnd));
     }
     if(view.rangeLoading)container.append(mcEl("p","muted small",mcTr("Loading")));
     if(view.rangeError)container.append(mcEl("p","plan-caution",view.rangeError));
@@ -4435,6 +4456,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   openFinance(kind,id,day=null){
     if(!this.guardDraftNavigation())return;
     const view=this._financeView;
+    view.customDraft=null;view.sessionDraft=null;
     view.period=day?"custom":"today";if(day){view.rangeStart=day;view.rangeEnd=day;}view.group=kind==="controller"?"total":kind;
     view.owner=kind==="controller"?"":id;view.unattributed=false;
     view.day="";view.history=null;view.error="";view.loading=false;

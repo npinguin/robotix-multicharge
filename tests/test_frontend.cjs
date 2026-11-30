@@ -2273,6 +2273,14 @@ async function main(){
   const liveName=find(ownerDraftField(liveForm,"asset:car:name"),"input");
   const beforeNodes=liveCard.shadowRoot.children;
   const liveStop=find(liveCard.shadowRoot,"button","Stop charging");
+  const originalName=liveName.value;
+  let draftActions;visit(liveForm,node=>{if(node.className==="dashboard-edit-actions owner-draft-actions")draftActions=node;});
+  assert.equal(draftActions.hidden,true,"Clean owner form has no action clutter");
+  liveName.value="Temporary change";liveName.events.change();
+  assert.equal(draftActions.hidden,false);
+  liveName.value=originalName;liveName.events.change();
+  assert.equal(draftActions.hidden,true,"Reverted owner draft hides Save/Cancel again");
+  assert.equal(liveCard.guardDraftNavigation(),true);
   liveName.value="Unsaved vehicle name";liveName.events.change();
   assert.ok(content(liveCard.shadowRoot).includes("Automatic enabled"));
   assert.ok(content(liveCard.shadowRoot).includes("Manual charging"));
