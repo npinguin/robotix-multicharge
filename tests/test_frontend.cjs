@@ -81,6 +81,15 @@ assert.ok(!uiSource.includes("config/config_entries/options/flow"),
   "YAML must not open Home Assistant Options Flow");
 assert.ok(uiSource.includes("this.dashboardChargerCreate(container)"),
   "New Chargers are created inside MultiCharge with native source selectors");
+assert.ok(!uiSource.includes("packObjectGrid")&&!uiSource.includes("_gridObserver"),
+  "CSS grid owns row layout, not a ResizeObserver masonry placement");
+assert.ok(uiSource.includes(".object-grid>.topic-card{align-self:stretch"),
+  "Peer cards stretch in the same row");
+assert.ok(!uiSource.includes(".topic-card:has(>details[open]){grid-column:1/-1"),
+  "Only explicit editor expansion spans the grid, not ordinary read-only folds");
+assert.ok(!uiSource.includes('this.disclosure(container,"plan:series-key"')&&
+  !uiSource.includes('this.disclosure(container,"plan:forecast-summary"'),
+  "Redundant plan disclosures are consolidated");
 const Card=customElements.get("robotix-multicharge-card");
 assert.ok(Card,"native custom card registered");
 const costDisplay=new Card();
@@ -102,6 +111,58 @@ costDisplay.financePeriodRow(lifecycleBox,"Site total",{days_expected:3,days_ava
   monitoring_lifecycle:{missing_days_before_entry_creation:1,missing_days_since_entry_creation:1}});
 assert.ok(lifecycleBox.children[0].children.some(x=>x.textContent.includes("Missing days before entry creation 1")
   &&x.textContent.includes("Missing days since entry creation 1")));
+// The same selected backend bins feed cost and energy, without converting
+// unknown/partial/mixed or negative values to a fabricated complete bill.
+const financeGraph=new Element("div");
+costDisplay._data={timezone:"Europe/Brussels",configuration:{assets:[{id:"a",name:"Car",plan_color:"blue"}]},plan_palette:{blue:"#0077bb"}};
+const chartRow=(hour,energy,cost,currency="EUR",basis="variable_reference",partial=false)=>({
+  start:"2026-11-30T"+hour+":00:00+01:00",
+  end:"2026-11-30T"+String(Number(hour)+1).padStart(2,"0")+":00:00+01:00",
+  observed_seconds:energy===null?0:3600,observed_energy_kwh:energy??0,
+  cost:partial?null:cost,covered_cost:cost,currency,basis,quality:partial?"partial_coverage":"qualified_reference_estimate"
+});
+const chartRows={"01":chartRow("01",1,-0.25),"02":chartRow("02",null,null),"03":chartRow("03",2,0.5,"USD","spot",true)};
+const chartRange={finance_slices:[{key:"today"}],finance_hourly:{matches_period:false,
+  finance_slices:Object.keys(chartRows).map(key=>({key})),
+  period_costs:{controller:{site:chartRows},asset:{a:chartRows}},period_reconciliation:{}}};
+costDisplay.financeChart(financeGraph,chartRange,{group:"asset",owner:"a"});
+const financePlots=[];visit(financeGraph,n=>{if(n._mcSignature)financePlots.push(JSON.parse(n._mcSignature));});
+assert.equal(financePlots.length,3,"Separate currency axes and consumption chart");
+assert.deepEqual(financePlots[0].series[0].data.map(x=>x.y),[-0.25,null,null]);
+assert.deepEqual(financePlots[1].series[0].data.map(x=>x.y),[null,null,0.5]);
+assert.equal(financePlots[1].series[0].data[2].qualification,"Partial coverage");
+assert.deepEqual(financePlots[2].series[0].data.map(x=>x.y),[1,null,2]);
+assert.ok(content(financeGraph).includes("Hourly coverage differs"));
+const duplicateGraph=new Element("div");
+costDisplay._data.configuration.assets.push({id:"b",name:"Car",plan_color:"blue"});
+const partialEnergy={...chartRows["01"],expected_seconds:7200};
+const duplicateRange={finance_slices:[{key:"01"}],period_costs:{
+  controller:{site:{"01":partialEnergy}},asset:{a:{"01":partialEnergy},b:{"01":{...partialEnergy,expected_seconds:3600}}}
+},period_reconciliation:{}};
+costDisplay.financeChart(duplicateGraph,duplicateRange,{group:"asset",owner:""});
+const duplicatePlots=[];visit(duplicateGraph,n=>{if(n._mcSignature)duplicatePlots.push(JSON.parse(n._mcSignature));});
+assert.equal(duplicatePlots.length,2);
+assert.deepEqual(duplicatePlots[1].series.map(s=>s.name),["Car (a)","Car (b)"],"Equal display names must not merge distinct chart series");
+assert.equal(duplicatePlots[1].series[0].data[0].qualification,"Partial coverage");
+assert.equal(duplicatePlots[1].series[1].data[0].qualification,"");
+const liveProgress=new Element("div");
+costDisplay._data.active_sessions={drive:{asset_id:"a",started_at:"2026-11-30T01:00:00+01:00",actual_energy_kwh:0.5,elapsed_minutes:10,requested_kwh:2}};
+costDisplay.activeSessionDetails(liveProgress,{id:"drive"},"a");
+assert.equal(liveProgress.children[0].children[0].getAttribute("data-active-session"),"drive");
+assert.ok(content(liveProgress).includes("Active session")&&content(liveProgress).includes("0.50 kWh"));
+assert.ok(!find(liveProgress,"details"),"Operational session progress is not behind a disclosure");
+costDisplay._data.active_sessions.drive.actual_energy_kwh=1.25;
+for(const update of costDisplay._liveUpdates)update();
+assert.ok(content(liveProgress).includes("1.25 kWh"),"Progress refreshes without rebuilding the owner card");
+costDisplay._data.active_sessions.drive.asset_id="other";
+for(const update of costDisplay._liveUpdates)update();
+assert.equal(liveProgress.children[0].children.length,0,"Other asset's session must not remain visible");
+costDisplay._data.active_sessions.drive.asset_id="a";
+for(const update of costDisplay._liveUpdates)update();
+assert.ok(content(liveProgress).includes("1.25 kWh"),"A fresh matching session returns");
+costDisplay._data.active_sessions={};
+for(const update of costDisplay._liveUpdates)update();
+assert.equal(liveProgress.children[0].children.length,0,"Closed session clears progress without a full render");
 const Panel=customElements.get("robotix-multicharge-panel");
 assert.ok(Panel,"native HA sidebar panel element registered");
 const version=JSON.parse(fs.readFileSync(path.join(__dirname,"../custom_components/robotix_multicharge/manifest.json"),"utf8")).version;
@@ -892,6 +953,16 @@ async function main(){
     }
   };
   await new Promise(resolve=>setImmediate(resolve));
+  let standaloneCard;
+  visit(minimalCard.shadowRoot,node=>{if(node.getAttribute("data-mc-object")==="charger:plug")standaloneCard=node;});
+  assert.ok(standaloneCard,"Basic Overview includes a charger without an asset");
+  assert.ok(find(standaloneCard,"button","Start charging").disabled,"Unknown connection remains a real admission blocker");
+  assert.ok(content(standaloneCard).includes("Connection not verified"));
+  const writesBeforeOverview=manualWS.filter(r=>r.type==="robotix_multicharge/command").length;
+  find(standaloneCard,"button","Charging options").click();
+  assert.ok(find(minimalCard.shadowRoot,"button","Start manual charging").disabled);
+  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,writesBeforeOverview,"Opening a local goal editor never writes");
+  find(minimalCard.shadowRoot,"button","Cancel").click();
   find(minimalCard.shadowRoot,"button","Chargers").click();
   find(minimalCard.shadowRoot,"button","Charging options").click();
   assert.ok(content(minimalCard.shadowRoot).includes("Manual charging"),
@@ -2186,6 +2257,7 @@ async function main(){
   liveData.observations.assets.car.effective_power_kw={quality:"ok",value:2.3};
   liveData.command_capabilities={drive:{control_mode:"Manual",automation_enabled:true,resident_manual_active:true,stop_allowed:true,auto_allowed:true,resident_default_reason:"SWITCH_ALREADY_ON"}};
   liveData.command_outcomes={};
+  liveData.active_sessions={drive:{asset_id:"car",started_at:"2026-11-30T01:00:00+01:00",actual_energy_kwh:0.5,elapsed_minutes:10}};
   const liveCard=new Card(),liveRequests=[];
   liveCard.setConfig({});
   let finishStop;
@@ -2201,16 +2273,26 @@ async function main(){
   const liveName=find(ownerDraftField(liveForm,"asset:car:name"),"input");
   const beforeNodes=liveCard.shadowRoot.children;
   const liveStop=find(liveCard.shadowRoot,"button","Stop charging");
+  const originalName=liveName.value;
+  let draftActions;visit(liveForm,node=>{if(node.className==="dashboard-edit-actions owner-draft-actions")draftActions=node;});
+  assert.equal(draftActions.hidden,true,"Clean owner form has no action clutter");
+  liveName.value="Temporary change";liveName.events.change();
+  assert.equal(draftActions.hidden,false);
+  liveName.value=originalName;liveName.events.change();
+  assert.equal(draftActions.hidden,true,"Reverted owner draft hides Save/Cancel again");
+  assert.equal(liveCard.guardDraftNavigation(),true);
   liveName.value="Unsaved vehicle name";liveName.events.change();
   assert.ok(content(liveCard.shadowRoot).includes("Automatic enabled"));
   assert.ok(content(liveCard.shadowRoot).includes("Manual charging"));
   assert.ok(content(liveCard.shadowRoot).includes("2.30 kW"));
+  liveData.active_sessions.drive.actual_energy_kwh=1.75;
   liveData.observations.chargers.drive.power_kw={quality:"ok",value:1.25};
   liveData.charger_states.drive.asset_operational_status={status:"problem",reason:"CHARGER_REPORTED_FAULT"};
   await liveCard.load();
   assert.equal(liveCard.shadowRoot.children,beforeNodes);
   assert.equal(liveName.value,"Unsaved vehicle name");
   assert.ok(content(liveCard.shadowRoot).includes("1.25 kW")&&content(liveCard.shadowRoot).includes("Problem"));
+  assert.ok(content(liveCard.shadowRoot).includes("1.75 kWh"),"Live session metrics update while draft is preserved");
   assert.equal(liveStop.disabled,false);
   liveStop.click();
   assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/command").length,1);
@@ -2226,6 +2308,8 @@ async function main(){
   assert.equal(liveName.value,"Unsaved vehicle name");
   assert.ok(content(liveCard.shadowRoot).includes("0.00 kW")&&content(liveCard.shadowRoot).includes("Not charging"));
   assert.ok(content(liveCard.shadowRoot).includes("Automatic paused"));
+  let activeProgress=false;visit(liveCard.shadowRoot,node=>{if(node.getAttribute("data-active-session")==="drive")activeProgress=true;});
+  assert.equal(activeProgress,false,"Confirmed STOP clears live progress during draft");
   assert.equal(liveCard.guardDraftNavigation(),false);
   liveData.configuration_revision="live-draft-2";
   liveData.configuration.chargers[0].asset=undefined;
@@ -2266,6 +2350,18 @@ async function main(){
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · Unknown"));
   assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"));
+  liveData.live={active_chargers:1,connected_chargers:null,charging_chargers:null,actual_power_kw:null,observed_power_subtotal_kw:1.25,observed_power_chargers:1,configured_chargers:4};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Partial coverage · 1.25 kW · 1 / 4"));
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"),"Partial evidence does not replace strict aggregate");
+  liveData.live={...liveData.live,observed_connected_chargers:1,observed_connection_chargers:2,observed_charging_chargers:0};
+  liveCard.render();
+  assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · Unknown · Partial coverage · 1 (2 / 4)"));
+  assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown · Partial coverage · 0 (1 / 4)"));
+  liveData.live={...liveData.live,observed_power_subtotal_kw:0,observed_power_chargers:0};
+  liveCard.render();
+  assert.ok(!content(liveCard.shadowRoot).includes("Partial coverage · 0.00 kW · 0 / 4"),"No coverage is not measured zero");
+  assert.ok(!content(liveCard.shadowRoot).includes("Partial coverage · 0 (0 / 4)"),"No coverage is not an observed zero count");
   liveData.live={active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:1.75};
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · 1"));

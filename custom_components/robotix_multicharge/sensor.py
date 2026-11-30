@@ -607,6 +607,15 @@ class _ControllerLiveSensor(_NativeMultiChargeSensor):
         else:
             quality = "observed" if live["last_action"] is not None else "not_requested"
         self._attr_extra_state_attributes = {"quality": quality}
+        if self.field in ("connected_chargers", "charging_chargers"):
+            connection = self.field == "connected_chargers"
+            self._attr_extra_state_attributes.update({
+                "observed_count": live["observed_connected_chargers" if connection
+                                       else "observed_charging_chargers"],
+                "observed_chargers": live["observed_connection_chargers" if connection
+                                          else "observed_power_chargers"],
+                "configured_chargers": live["configured_chargers"],
+            })
         if self.field == "last_settings_action":
             setting = live["settings_action"]
             self._attr_native_value = setting["action"] if setting else "none"

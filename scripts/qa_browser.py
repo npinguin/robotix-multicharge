@@ -111,8 +111,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         print(f"BROWSER PASS {label}: six tabs and read-only navigation in eight locales")
         return
     if view == "finance":
-        if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained")):
-            raise AssertionError(f"{label}: finance journey or layout failed: {row}")
+        if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained", "hourlyChart", "ownerChart", "year", "custom")):
+            raise AssertionError(f"{label}: finance chart, owner filter, session journey or layout failed: {row}")
         if not screenshot.is_file() or screenshot.stat().st_size < 2000:
             raise AssertionError(f"{label}: finance screenshot missing")
         print(f"BROWSER PASS {label}: independent finance period, session evidence and permissions")
@@ -198,7 +198,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if view == "plan" and count:
         # Two Chargers have source-qualified plan data; the remaining
         # lanes must not manufacture charts or measurements.
-        if not row["chartLifecycle"] or (count >= 2 and row["defaultChartHosts"] >= row["foldedChartHosts"]):
+        if not row["chartLifecycle"] or row["defaultChartHosts"] > row["foldedChartHosts"]:
             raise AssertionError(f"{label}: compact chart lifecycle/host reduction failed: {row}")
         print(f"BROWSER CHART HOSTS {label}: default={row['defaultChartHosts']}, expanded={row['foldedChartHosts']}, cleanup={row['chartLifecycle']}")
         if row["apexHosts"] < 1 or row["apexLive"] != row["apexHosts"]:
@@ -242,11 +242,21 @@ def compare_frontend_metrics(prior, candidate, work, prior_tag, candidate_tag):
                        metrics_tag=candidate_tag)
         # Count real mounted charts and requested history; virtual-time browser
         # timings are observations, not claims of physical HA/Recorder latency.
-        # Future releases must not regress; they need not continually reduce
-        # an already optimized host count. The compact-lane journey separately
-        # requires strictly fewer hosts when a data-bearing lane is collapsed.
-        assert new["apexHosts"] <= old["apexHosts"], (old, new)
+        # The approved UX restores visible qualified lanes that the predecessor
+        # could fold away. In this fixed ten-charger fixture only charger_0
+        # and charger_1 have nonzero actual/proposed/indicative data.
+        relevant = {"charger_0", "charger_1"}
+        mounted = [row for row in new["laneCharts"] if row["hosts"]]
+        assert len(new["laneCharts"]) == 10, new
+        assert {row["id"] for row in mounted} == relevant, new
+        assert len(mounted) == len(relevant), new
+        assert all(row["hosts"] == 1 and not row["hidden"] for row in mounted), new
+        assert new["siteCharts"] == 1, new
+        assert new["apexHosts"] == 1 + len(relevant), new
+        # Report both raw host counts; reject extra idle/duplicate hosts,
+        # rather than penalize restoring a required user-visible lane.
         assert new["historyRequests"] <= old["historyRequests"], (old, new)
+        assert new["planRequests"] <= old["planRequests"], (old, new)
         # Both artifacts see the same 250ms simulated Recorder response.
         # This is a controlled browser-path comparison, not site latency.
         assert new["firstLiveMs"] is not None and old["firstLiveMs"] is not None, (old, new)

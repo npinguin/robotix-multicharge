@@ -135,9 +135,26 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
           selected[kind]={};
           for(const [uid,rows] of Object.entries(owners))selected[kind][uid]={selected:rows[key],[request.finance_end]:rows.today};
         }
+        // Controlled browser evidence: independently qualified hourly points,
+        // including a negative price, a missing hour and partial coverage.
+        const hourly=key==="today"&&view==="finance"?(()=>{
+          const bins=["09","10","11"],day=request.finance_end,totals={};
+          for(const [kind,owners] of Object.entries(selected)){
+            totals[kind]={};
+            for(const uid of Object.keys(owners)){
+              totals[kind][uid]=Object.fromEntries(bins.map((hour,i)=>[hour,{
+                start:day+"T"+hour+":00:00+01:00",end:day+"T"+String(Number(hour)+1).padStart(2,"0")+":00:00+01:00",
+                currency:"EUR",basis:"spot",observed_seconds:i===1?0:3600,observed_energy_kwh:i===1?0:i===0?1:2,
+                cost:i===0?-0.25:null,covered_cost:i===2?0.5:i===0?-0.25:null,
+                quality:i===2?"partial_coverage":i===1?"history_pending":"qualified_reference_estimate"
+              }]));
+            }
+          }
+          return {matches_period:false,finance_slices:bins.map(key=>({key})),period_costs:totals,period_reconciliation:{}};
+        })():null;
         return {finance_start:request.finance_start,finance_end:request.finance_end,configuration_revision:data.configuration_revision,
           snapshot_at:"2026-11-23T14:00:00+01:00",period_costs:selected,period_reconciliation:{selected:data.period_reconciliation?.today},
-          finance_slices:[{key:request.finance_end,start:request.finance_end,end:request.finance_end}]};
+          finance_slices:[{key:request.finance_end,start:request.finance_end,end:request.finance_end}],...(hourly?{finance_hourly:hourly}:{})};
       }
       if(request.history_date){
         return {...data,start:request.history_date+"T00:00:00+01:00",end:request.history_date+"T23:59:59+01:00",snapshot_at:request.history_date+"T14:00:00+01:00",actual_history_quality:"SESSION_HISTORY",active_sessions:{},observed_sessions:[],completed_sessions:[{
@@ -165,10 +182,20 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   if(args.get("metrics")==="1"){
     await new Promise(resolve=>setTimeout(resolve,1400));
     const root=card.shadowRoot,hosts=[...root.querySelectorAll(".mc-apex")];
+    // Identify each actual mounted lane from its rendered owning charger name.
+    // The same fixture has two nonzero lanes, not merely two chart hosts.
+    const laneCharts=[...root.querySelectorAll(".plan-lane")].map(lane=>{
+      const label=lane.querySelector(".plan-key strong")?.textContent||"";
+      const charger=devices.find(c=>label.startsWith(c.name+" · "));
+      return {id:charger?.id||null,hosts:lane.querySelectorAll(".mc-apex").length,
+        hidden:!!lane.closest("details:not([open])")};
+    });
+    const siteCharts=hosts.filter(host=>!host.closest(".plan-lane")).length;
     document.getElementById("smoke-result").textContent=JSON.stringify({
       render:!!root.querySelector(".root"),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
       apexHosts:hosts.length,apexLive:hosts.filter(h=>h.querySelector(".apexcharts-svg")).length,
+      laneCharts,siteCharts,
       domElements:root.querySelectorAll("*").length,renderMs,firstLiveMs,firstLiveBeforeHistory,
       planRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan").length,
       historyRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan"&&r.include_history).length
@@ -209,19 +236,62 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     root.querySelector('button[data-finance-owner="controller:site"]').click();
     const panel=()=>root.querySelector(".financial-details");
     const button=name=>[...panel().querySelectorAll("button")].find(b=>b.textContent===name);
+    const waitCharts=async()=>{
+      for(let elapsed=0;elapsed<1000;elapsed+=25){
+        const plots=[...panel().querySelectorAll(".finance-chart .mc-apex")];
+        if(plots.length===2&&plots.every(p=>p._mcApex&&p.querySelector(".apexcharts-svg")))return plots;
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      return [];
+    };
+    const todayPlots=await waitCharts();
+    const daySeries=todayPlots.map(p=>JSON.parse(p._mcSignature).series);
+    const hourlyChart=todayPlots.length===2&&daySeries[0][0].data.map(x=>x.y).join(",")==="-0.25,,0.5"&&
+      daySeries[0][0].data[2].qualification==="Partial coverage"&&daySeries[1][0].data.map(x=>x.y).join(",")==="1,,2"&&
+      panel().textContent.includes("Hourly coverage differs");
+    const readsBeforeGroup=requests.filter(r=>r.finance_start).length;
     button("By charger").click();
+    button(devices[0].name).click();
+    const ownerPlots=await waitCharts();
+    const ownerChart=ownerPlots.length===2&&ownerPlots.every(p=>JSON.parse(p._mcSignature).series.every(s=>s.name.includes(devices[0].name)))&&
+      requests.filter(r=>r.finance_start).length===readsBeforeGroup;
     button("This month").click();
     await new Promise(resolve=>setTimeout(resolve,80));
-    const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23");
+    const monthPlots=await waitCharts();
+    const period=!!panel().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23")&&
+      monthPlots.length===2&&JSON.parse(monthPlots[0]._mcSignature).series[0].data.length===1;
+    button("This year").click();
+    const yearPlots=await waitCharts();
+    const year=yearPlots.length===2&&requests.some(r=>r.finance_start==="2026-01-01"&&r.finance_end==="2026-11-23");
+    const beforeCustom=requests.filter(r=>r.finance_start).length;
+    button("Custom period").click();
+    let dates=[...panel().querySelectorAll("[data-finance-custom] input")];
+    dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
+    card.passiveRender();
+    dates=[...panel().querySelectorAll("[data-finance-custom] input")];
+    const staged=dates[0].value==="2026-11-10"&&card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    button("Cancel").click();
+    const cancelled=card._financeView.period==="year"&&requests.filter(r=>r.finance_start).length===beforeCustom;
+    button("Custom period").click();
+    dates=[...panel().querySelectorAll("[data-finance-custom] input")];
+    dates[0].value="2026-11-10";dates[0].dispatchEvent(new Event("input",{bubbles:true}));
+    button("Apply period").click();
+    const customPlots=await waitCharts();
+    const custom=staged&&cancelled&&customPlots.length===2&&card._financeView.period==="custom"&&
+      requests.some(r=>r.finance_start==="2026-11-10"&&r.finance_end==="2026-11-23");
+    const dayField=()=>panel().querySelector(".finance-session-controls input");
+    dayField().value="2026-11-22";dayField().dispatchEvent(new Event("input",{bubbles:true}));
+    card.passiveRender();
+    const retainedDate=dayField().value==="2026-11-22";
     button("Show sessions").click();
     await new Promise(resolve=>setTimeout(resolve,80));
     const session=panel().querySelector('details[data-disclosure^="finance:session:"]');
     if(session)session.open=true;
-    const history=!!session&&session.textContent.includes("retired_guest")&&session.textContent.includes("Partial coverage");
+    const history=retainedDate&&requests.some(r=>r.history_date==="2026-11-22")&&!!session&&session.textContent.includes("retired_guest")&&session.textContent.includes("Partial coverage");
     const noWrites=services.length===0&&requests.every(r=>r.type==="robotix_multicharge/get_plan");
     const box=panel().getBoundingClientRect();
     const contained=box.width>0&&panel().scrollWidth<=panel().clientWidth+3&&box.right<=innerWidth+3;
-    document.getElementById("smoke-result").textContent=JSON.stringify({render:!!panel(),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),period,history,noWrites,contained});return;
+    document.getElementById("smoke-result").textContent=JSON.stringify({render:!!panel(),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),period,history,noWrites,contained,hourlyChart,ownerChart,year,custom});return;
   }
   if(view==="depth"){
     const root=card.shadowRoot,clickTab=name=>[...root.querySelectorAll(".tabs button")].find(b=>b.textContent===name).click();
@@ -696,7 +766,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const collision=peers.some(other=>Math.min(other.right,rect.right)-Math.max(other.left,rect.left)>2&&Math.min(other.bottom,rect.bottom)-Math.max(other.top,rect.top)>2);
     const extra=last?rect.bottom-last.getBoundingClientRect().bottom-parseFloat(getComputedStyle(el).paddingBottom):0;
     cardGeometry.push({id:el.getAttribute("data-mc-object"),top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right,extra,collision});
-    return !collision&&extra<=3;
+    return !collision&&peers.filter(other=>Math.abs(other.top-rect.top)<2)
+      .every(other=>Math.abs(other.bottom-rect.bottom)<2);
   });
   const balancedActions=[...card.shadowRoot.querySelectorAll(".topic-card > .topic-quick > .topic-actions")].every(group=>{
     const box=group.getBoundingClientRect();
@@ -710,7 +781,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const action=c.querySelector(":scope > .topic-quick");
     const fold=c.querySelector(":scope > details");
     const summary=c.querySelector(":scope > .financial-headline");
-    return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
+    return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||action.getBoundingClientRect().bottom<=summary.getBoundingClientRect().top+2);
   });
   let stableFoldWidth=true,ownerTechnicalReadable=false;
   // Capture the untouched Basic disclosure state before the geometry
@@ -719,6 +790,17 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   const firstFoldClosed=initialOwnerFolds.length?initialOwnerFolds.every(f=>!f.open):null;
   if(view==="asset"||view==="charger"){
     const before=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")].map(el=>({id:el.getAttribute("data-mc-object"),width:el.getBoundingClientRect().width,left:el.getBoundingClientRect().left}));
+    // Opening an ordinary read-only disclosure must not expand the owner
+    // across columns; only the deliberate owning editor may span the grid.
+    let ordinaryWidth=true;
+    const ordinary=[...card.shadowRoot.querySelectorAll(".topic-card > details")].find(f=>!f.open&&f.getAttribute("data-disclosure")?.endsWith(":states"));
+    if(ordinary){
+      const owner=ordinary.closest(".topic-card");
+      const width=owner.getBoundingClientRect().width;
+      ordinary.querySelector("summary").click();
+      ordinaryWidth=ordinary.open&&Math.abs(owner.getBoundingClientRect().width-width)<2;
+      ordinary.querySelector("summary").click();
+    }
     const details=[...card.shadowRoot.querySelectorAll("details > summary")].find(
       b=>b.textContent===(view==="asset"?"Asset settings":"Charger settings"));
     if(details)details.click();
@@ -735,12 +817,17 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       !!opened.parentElement.querySelector("[data-owner-editor] [data-owner-group]"));
     if(opened?.parentElement?.open)opened.click();
     const restored=[...card.shadowRoot.querySelectorAll(".object-grid > .topic-card")];
-    stableFoldWidth=(!details||expandedFits)&&before.every(b=>{const el=restored.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
+    stableFoldWidth=ordinaryWidth&&(!details||expandedFits)&&before.every(b=>{const el=restored.find(x=>x.getAttribute("data-mc-object")===b.id);return el&&Math.abs(el.getBoundingClientRect().width-b.width)<2&&Math.abs(el.getBoundingClientRect().left-b.left)<2;});
   }
   let defaultChartHosts=0,foldedChartHosts=0,chartLifecycle=true;
   if(view==="plan"){
     const compact=[...card.shadowRoot.querySelectorAll('details[data-disclosure^="plan:compact:"]')];
     if(compact.some(f=>f.open||f.querySelector(".mc-apex")))throw Error("Compact lanes eagerly render charts");
+    for(const f of compact){
+      const uid=f.getAttribute("data-disclosure").slice("plan:compact:".length);
+      const relevant=[...(data.slots||[]),...(data.forecast_slots||[]),...(data.actual_slots||[])].some(row=>row.charger_id===uid&&[row.proposed_power_kw,row.accepted_power_kw,row.indicative_power_kw,row.actual_power_kw].some(v=>Number.isFinite(v)&&v>0));
+      if(relevant||data.active_sessions?.[uid])throw Error("Relevant charging lane hidden: "+uid);
+    }
     defaultChartHosts=card.shadowRoot.querySelectorAll(".mc-apex").length;
     for(const f of compact)f.querySelector("summary").click();
     await new Promise(resolve=>setTimeout(resolve,120));

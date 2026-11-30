@@ -260,6 +260,7 @@ class MultiChargeRuntime:
 
         Do not run the physical planner or query full-range raw Recorder states.
         Missing archive slices stay missing, never written or revalued here.
+        A single-day chart uses bounded exact hourly evidence, not prorated totals.
         """
         at = datetime.now(timezone.utc)
         zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
@@ -285,6 +286,7 @@ class MultiChargeRuntime:
         # Existing daily projections take precedence; native statistics may
         # provide older closed days, read in the same 31-day bound as backfill.
         missing = [day for day in days if day not in available and day != today]
+        single_archive = None
         while missing:
             # Consecutive date windows bound the native statistic time range
             # even when the missing dates are sparse.
@@ -296,6 +298,8 @@ class MultiChargeRuntime:
                                           cfg, bindings, receipts)
             if not self.active or identity != self._current_session_cost_identity():
                 raise ValueError("financial snapshot changed; retry")
+            if len(days) == 1:
+                single_archive = archived or {}
             if archived is None:
                 continue
             for day, (a, b) in window.items():
@@ -316,7 +320,61 @@ class MultiChargeRuntime:
             periods.setdefault(label, []).append(day)
         totals = civil_period_costs(days, available, periods, incomplete_days=incomplete_days,
                                     entry_created_at=self.config_entry_created_at)
+        hourly = None
+        if len(keys) == 1:
+            day = keys[0]
+            first, last = days[day]
+            hours = hour_slices(first, last)
+            raw = {}
+            recorder_loaded = "recorder" in getattr(self.hass.config, "components", ())
+            if hours and day == today and day in available and recorder_loaded:
+                # One explicit bounded raw-day query, sharing native indexes
+                # across all hour bins. No extra minute/background work.
+                _, quality, evidence = await self.read_history(
+                    cfg, first, last, as_of=last, include_quarters=False,
+                    financial_days=hours, session_receipts=receipts,
+                    price_slots=tuple(self.price_slots), power_bindings=bindings,
+                    energy_bindings=deepcopy(self.energy_bindings),
+                    tariff_bindings=deepcopy(self.tariff_bindings),
+                    active_sessions=self.executor.session_snapshot(),
+                    tariff_entity=forecast_tariff_source(cfg["controller"]),
+                )
+                if quality == "FINANCIAL_DAY":
+                    raw = evidence
+            elif hours and day != today:
+                if single_archive is None and recorder_loaded:
+                    single_archive = await read_archive(
+                        self.hass, self.statistics_namespace, {day: (first, last)},
+                        cfg, bindings, receipts)
+                raw = {**(single_archive or {}), **self._archive_partial.get(day, {})}
+                pending = self._archive_pending.get(day)
+                if pending and pending.get("start") == first and pending.get("end") == last:
+                    raw.update(pending["projections"])
+            if not self.active or identity != self._current_session_cost_identity():
+                raise ValueError("financial snapshot changed; retry")
+            raw = {key: value for key, value in raw.items() if key in hours}
+            if hours:
+                hour_periods = {"selected": list(hours),
+                                **{key: [key] for key in hours}}
+                hour_totals = civil_period_costs(hours, raw, hour_periods)
+                # A whole cumulative-meter increment may cross an hour edge.
+                # It must never be split to make a chart add up. Compare the
+                # actual scoped evidence, and disclose any differing coverage.
+                fields = ("observed_energy_kwh", "observed_seconds", "covered_energy_kwh",
+                          "covered_cost", "currency", "basis")
+                matches = bool(raw) and all(
+                    all(hour_totals.get(kind, {}).get(uid, {}).get("selected", {}).get(field)
+                        == row["selected"].get(field) for field in fields)
+                    for kind, owners in totals.items() for uid, row in owners.items())
+                hourly = {
+                    "finance_slices": [{"key": key, "start": a.isoformat(), "end": b.isoformat()}
+                                       for key, (a, b) in hours.items()],
+                    "period_costs": hour_totals,
+                    "period_reconciliation": period_cost_reconciliation(hour_totals),
+                    "matches_period": matches,
+                }
         return {
+            "finance_hourly": hourly,
             "finance_start": keys[0], "finance_end": keys[-1],
             "snapshot_at": at.isoformat(), "timezone": zone,
             "configuration_revision": identity[0],
@@ -1549,7 +1607,8 @@ class MultiChargeRuntime:
     def live_state(self):
         """Near-real-time controller projection from native source and command evidence.
 
-        All counts are unknown if any required physical source is unavailable.
+        Complete-site counts are unknown if any required source is unavailable.
+        Separate observed subtotals retain the qualified subset and its coverage.
         Never count an unknown or unplugged charger as zero measured power.
         """
         cached = getattr(self, "_notification_live", None)
@@ -1559,8 +1618,13 @@ class MultiChargeRuntime:
         observations = self.observations.get("chargers", {})
         cables = [observations.get(c["id"], {}).get("connected") for c in chargers]
         powers = [observations.get(c["id"], {}).get("power_kw") for c in chargers]
-        cable_ok = all(item is not None and item.quality == "ok" for item in cables)
-        power_ok = all(item is not None and item.quality == "ok" for item in powers)
+        known_cables = [item for item in cables if item is not None and item.quality == "ok"]
+        known_powers = [item for item in powers if item is not None and item.quality == "ok"]
+        cable_ok = len(known_cables) == len(chargers)
+        power_ok = len(known_powers) == len(chargers)
+        connected = sum(item.value is True for item in known_cables)
+        charging = sum(item.value > 0.05 for item in known_powers)
+        power = round(sum(item.value for item in known_powers), 6)
         outcomes = self.executor.snapshot()
         actions = sorted(
             outcomes.values(),
@@ -1582,14 +1646,14 @@ class MultiChargeRuntime:
         return {
             "configured_chargers": len(chargers),
             "active_chargers": sum(charger_is_active(c) for c in chargers),
-            "connected_chargers": sum(int(e.value is True) for e in cables) if cable_ok else None,
-            "charging_chargers": sum(int(e.value > 0.05) for e in powers) if power_ok else None,
-            "actual_power_kw": round(sum(e.value for e in powers), 6) if power_ok else None,
-            "observed_power_subtotal_kw": (round(sum(e.value for e in powers if e is not None
-                                                       and e.quality == "ok"), 6)
-                                           if any(e is not None and e.quality == "ok" for e in powers)
-                                           else None),
-            "observed_power_chargers": sum(e is not None and e.quality == "ok" for e in powers),
+            "connected_chargers": connected if cable_ok else None,
+            "charging_chargers": charging if power_ok else None,
+            "actual_power_kw": power if power_ok else None,
+            "observed_connected_chargers": connected if known_cables else None,
+            "observed_connection_chargers": len(known_cables),
+            "observed_charging_chargers": charging if known_powers else None,
+            "observed_power_subtotal_kw": power if known_powers else None,
+            "observed_power_chargers": len(known_powers),
             "connection_quality": "ok" if cable_ok else "unknown",
             "power_quality": "ok" if power_ok else "unknown",
             "mode": self.configuration["controller"]["mode"],
