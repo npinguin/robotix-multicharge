@@ -1108,6 +1108,62 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(today["quality"], "history_pending")
         self.assertIsNone(today["cost"])
 
+    async def test_finance_hourly_reads_exact_snapshot_once_without_prorating(self):
+        from unittest.mock import AsyncMock, patch
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(
+            time_zone="Europe/Brussels", components={"recorder"}))
+        now = datetime.now(timezone.utc)
+        days = module.civil_cost_days(now, "Europe/Brussels")
+        day = next(reversed(days))
+        first = days[day][0]
+        cutoff = now-timedelta(seconds=1)
+        if cutoff <= first:
+            cutoff = now
+        bounds = module.hour_slices(first, cutoff)
+        if not bounds:
+            self.skipTest("local midnight instant")
+        raw = {}
+        for index, (key, (a, b)) in enumerate(bounds.items()):
+            if index != 0:
+                continue  # explicit unknown remaining bins
+            bucket = _cost_bucket()
+            span = (b-a).total_seconds()
+            bucket.update(expected_seconds=span, observed_seconds=span, observed_energy_kwh=1)
+            bucket["valuations"][("EUR", "variable_reference")] = [-0.2, 1]
+            raw[key] = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        # The period may contain a whole meter increment not allocatable to
+        # an hour. Keep the independent total, do not manufacture a bin.
+        total = _cost_bucket()
+        total.update(expected_seconds=(cutoff-first).total_seconds(),
+                     observed_seconds=(cutoff-first).total_seconds(), observed_energy_kwh=2)
+        total["valuations"][("EUR", "variable_reference")] = [0.4, 2]
+        rt._daily_costs[day] = {"controller": {"site": total}, "charger": {}, "asset": {}}
+        rt._cost_time_zone = "Europe/Brussels"
+        rt._session_cost_identity = rt._current_session_cost_identity()
+        rt._cost_snapshot_at = cutoff
+        selected = datetime.fromisoformat(day).date()
+        with patch.object(rt, "read_history", new=AsyncMock(return_value=([], "FINANCIAL_DAY", raw))) as read:
+            result = await rt.read_finance_period(selected, selected)
+            read.assert_awaited_once()
+            self.assertEqual(read.call_args.args[1:], (first, cutoff))
+            self.assertEqual(read.call_args.kwargs["financial_days"], bounds)
+            self.assertFalse(read.call_args.kwargs["include_quarters"])
+            self.assertEqual(read.call_args.kwargs["as_of"], cutoff)
+        chart = result["finance_hourly"]
+        self.assertEqual(len(chart["finance_slices"]), len(bounds))
+        self.assertFalse(chart["matches_period"])
+        self.assertEqual(result["period_costs"]["controller"]["site"]["selected"]["cost"], 0.4)
+        first_key = next(iter(bounds))
+        self.assertEqual(chart["period_costs"]["controller"]["site"][first_key]["cost"], -0.2)
+        for key in list(bounds)[1:]:
+            row = chart["period_costs"]["controller"]["site"][key]
+            self.assertEqual(row["quality"], "history_pending")
+            self.assertIsNone(row["cost"])
+
     async def test_tariff_history_normalization_runs_off_event_loop_with_stage_timings(self):
         import asyncio
         import threading
