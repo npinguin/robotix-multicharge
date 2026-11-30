@@ -939,6 +939,16 @@ async function main(){
     }
   };
   await new Promise(resolve=>setImmediate(resolve));
+  let standaloneCard;
+  visit(minimalCard.shadowRoot,node=>{if(node.getAttribute("data-mc-object")==="charger:plug")standaloneCard=node;});
+  assert.ok(standaloneCard,"Basic Overview includes a charger without an asset");
+  assert.ok(find(standaloneCard,"button","Start charging").disabled,"Unknown connection remains a real admission blocker");
+  assert.ok(content(standaloneCard).includes("Connection not verified"));
+  const writesBeforeOverview=manualWS.filter(r=>r.type==="robotix_multicharge/command").length;
+  find(standaloneCard,"button","Charging options").click();
+  assert.ok(find(minimalCard.shadowRoot,"button","Start manual charging").disabled);
+  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,writesBeforeOverview,"Opening a local goal editor never writes");
+  find(minimalCard.shadowRoot,"button","Cancel").click();
   find(minimalCard.shadowRoot,"button","Chargers").click();
   find(minimalCard.shadowRoot,"button","Charging options").click();
   assert.ok(content(minimalCard.shadowRoot).includes("Manual charging"),
