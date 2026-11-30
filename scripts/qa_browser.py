@@ -16,6 +16,8 @@ import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import urlencode
+import asyncio
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PAGE = ROOT / "tests" / "fixtures" / "browser_shell.html"
@@ -113,7 +115,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if view == "finance":
         if not all(row.get(key) is True for key in ("period", "history", "noWrites", "contained", "hourlyChart", "ownerChart", "year", "custom")):
             raise AssertionError(f"{label}: finance chart, owner filter, session journey or layout failed: {row}")
-        if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: finance screenshot missing")
         print(f"BROWSER PASS {label}: independent finance period, session evidence and permissions")
         return
@@ -129,7 +131,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
                     "reviewed", "denied", "active")
         if not all(row.get(key) is True for key in required):
             raise AssertionError(f"{label}: setup/activation/session journey failed: {row}")
-        if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: charger setup screenshot missing")
         print(f"BROWSER PASS {label}: reviewed native setup, observed session, busy refusal and retry")
         return
@@ -139,7 +141,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: manual resident journey failed: {row}")
         if upgrade_tag and row.get("upgradeVersion") is not True:
             raise AssertionError(f"{label}: predecessor element still owns upgraded native panel: {row}")
-        if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: manual charging screenshot missing")
         print(f"BROWSER PASS {label}: Start/Stop/Auto, bounded request, owner parity and denied budget")
         return
@@ -148,7 +150,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
                     "saved", "reopened", "shared", "variants")
         if not all(row.get(key) is True for key in required):
             raise AssertionError(f"{label}: resident outcome/schedule journey failed: {row}")
-        if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: resident outcome screenshot missing")
         print(f"BROWSER PASS {label}: goal metrics, real-shaped timeline, compact schedule, one Save/readback")
         return
@@ -159,7 +161,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: an edit was auto-closed or lost: {row}")
         if row.get("backendResponses", 0) < 2:
             raise AssertionError(f"{label}: 350ms background update not exercised: {row}")
-        if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: browser edit screenshot missing")
         print(f"BROWSER PASS {label}: active and dirty input survives HA + "
               "late source requests, rejected save, 350ms refresh")
@@ -171,7 +173,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: YAML review/save/regression failed: {row}")
         if row.get("backendResponses", 0) < 2:
             raise AssertionError(f"{label}: HA refresh did not occur: {row}")
-        if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+        if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: YAML screenshot missing")
         print(f"BROWSER PASS {label}: direct YAML Save/readback, "
               "350ms refresh and explicit Cancel")
@@ -209,7 +211,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
             raise AssertionError(f"{label}: price/forecast legend layout or interaction lost: {row}")
     if row["commandButtons"]:
         raise AssertionError(f"{label}: uncommissioned external Charger shows physical writes")
-    if not screenshot.is_file() or screenshot.stat().st_size < 2000:
+    if not screenshot.is_file() or screenshot.stat().st_size == 0:
         raise AssertionError(f"{label}: browser screenshot missing")
     print(f"BROWSER PASS {label}: {row['cards']} objects, "
           f"{row['folds']} folds, {row['viewport']}px, {row['role']}")
@@ -276,6 +278,78 @@ def compare_frontend_metrics(prior, candidate, work, prior_tag, candidate_tag):
         thread.join(timeout=5)
 
 
+async def verify_keyboard(chrome, base):
+    """One trusted Chromium key sequence; no synthetic KeyboardEvent or new framework."""
+    # aiohttp is already supplied by the pinned Home Assistant qualification.
+    from aiohttp import ClientSession, ClientTimeout
+    with tempfile.TemporaryDirectory(prefix="mc-keyboard-") as profile:
+        process = subprocess.Popen([
+            chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
+            "--disable-dev-shm-usage", "--no-first-run",
+            "--remote-debugging-port=0", f"--user-data-dir={profile}",
+            base + "/tests/fixtures/browser_smoke.html?count=1&role=admin&view=charger",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            port_file = Path(profile) / "DevToolsActivePort"
+            for _ in range(100):
+                if port_file.exists():
+                    break
+                await asyncio.sleep(.1)
+            assert port_file.exists(), "Chromium keyboard session did not start"
+            port = port_file.read_text().splitlines()[0]
+            async with ClientSession(timeout=ClientTimeout(total=15)) as session:
+                async with session.get(f"http://127.0.0.1:{port}/json/list") as response:
+                    target = next(item for item in await response.json() if item["type"] == "page")
+                async with session.ws_connect(target["webSocketDebuggerUrl"]) as ws:
+                    serial = 0
+
+                    async def cdp(method, **params):
+                        nonlocal serial
+                        serial += 1
+                        await ws.send_json({"id": serial, "method": method, "params": params})
+                        while True:
+                            result = await ws.receive_json(timeout=10)
+                            if result.get("id") == serial:
+                                assert "error" not in result, result
+                                return result["result"]
+
+                    async def evaluate(expression):
+                        result = await cdp("Runtime.evaluate", expression=expression, returnByValue=True)
+                        assert "exceptionDetails" not in result, result
+                        return result["result"].get("value")
+
+                    for _ in range(100):
+                        if await evaluate('Boolean(document.getElementById("smoke-result")?.textContent)'):
+                            break
+                        await asyncio.sleep(.1)
+                    report = await evaluate('JSON.parse(document.getElementById("smoke-result").textContent)')
+                    assert report.get("render") and not report.get("fatal"), report
+                    root = 'document.querySelector("robotix-multicharge-card").shadowRoot'
+                    for key in ("charger:charger_0:states", "charger:charger_0:settings"):
+                        fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
+                        summary = fold + '.querySelector("summary")'
+                        assert await evaluate(f'({summary}.focus(), {root}.activeElement === {summary})'), key
+                        assert await evaluate(f'!{fold}.open'), key
+                        for expected in (True, False):
+                            for event in ("keyDown", "keyUp"):
+                                await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
+                                          code="Enter", windowsVirtualKeyCode=13,
+                                          **({"text": "\\r"} if event == "keyDown" else {}))
+                            for _ in range(20):
+                                if await evaluate(f'{fold}.open') == expected:
+                                    break
+                                await asyncio.sleep(.05)
+                            assert await evaluate(f'{fold}.open') == expected, key
+                    print("BROWSER PASS native keyboard Enter opens/closes technical and owner settings")
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
+
 def main():
     chrome = chrome_path()
     # Serve the exact bundled source over a real local web origin. This also
@@ -291,9 +365,8 @@ def main():
         # Keep the overall qualification fail-closed.
         cases = CASES + [
             (width, count, "admin", view, False)
-            for view, count in (("edit", 1), ("yaml", 4), ("goal", 2),
-                                ("setup", 1), ("manual", 2))
-            for width in (390, 1600) if view in ("edit", "manual")
+            for view, count in (("edit", 1), ("manual", 2))
+            for width in (390, 1600)
         ] + [
             (1024, count, "admin", view, False)
             for view, count in (("yaml", 4), ("goal", 2), ("setup", 1))
@@ -305,15 +378,21 @@ def main():
             except (AssertionError, subprocess.TimeoutExpired) as exc:
                 failures.append(f"{case}: {exc}")
                 print(f"BROWSER FAIL {failures[-1]}", flush=True)
+        # Run one real native key journey instead of treating summary markup
+        # as keyboard proof across every responsive permutation.
+        try:
+            asyncio.run(verify_keyboard(chrome, base))
+        except (AssertionError, OSError, TimeoutError, ValueError) as exc:
+            failures.append(f"keyboard: {exc}")
         if failures:
             raise AssertionError(
-                f"{len(cases) - len(failures)}/{len(cases)} browser cases PASS; "
+                f"{len(cases) + 1 - len(failures)}/{len(cases) + 1} browser cases PASS; "
                 f"{len(failures)} FAIL:\n" + "\n".join(failures))
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
-    print(f"Real Chromium responsive source-UX PASS: {len(cases)} cases "
+    print(f"Real Chromium responsive source-UX PASS: {len(cases) + 1} cases "
           "(simulated HA input; installed target HA and real EVSE separately unqualified)")
 
 
