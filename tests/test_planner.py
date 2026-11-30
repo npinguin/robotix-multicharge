@@ -301,6 +301,38 @@ class PlannerTests(unittest.TestCase):
                                          tariffs={uid: prices for uid in chargers})
                 self.assertEqual(protected.plan.slots[0].charger_uid, "c0")
 
+    def test_equal_cost_replan_preserves_owned_continuation_not_stale_authority(self):
+        from multicharge_plan_test.contracts import PlannedChargeSlot
+
+        ctl, chargers = build(n=2, power=2, limit=2)
+        q = timedelta(minutes=15)
+        prices = tuple(PriceSlot(NOW+i*q, NOW+(i+1)*q, 0.2, "EUR") for i in range(3))
+        requests = [demand(0, kwh=.5, deadline=NOW+2*q),
+                    demand(1, kwh=.5, deadline=NOW+3*q)]
+        previous = (PlannedChargeSlot("c1", "a1", NOW, NOW+q, 2),)
+        for mode in ("Automatic", "Economy"):
+            result = compile_plan(ctl, chargers, requests, NOW, mode=mode,
+                                  tariffs={uid: prices for uid in chargers},
+                                  continuing_assets={"c1": "a1"}, previous_slots=previous)
+            self.assertEqual([row.charger_uid for row in result.plan.slots], ["c1", "c0"])
+            self.assertEqual(result.economics["retained_owned_continuations"], 1)
+            self.assertAlmostEqual(result.economics["estimated_cost"], .2)
+            self.assertTrue(all(value == "COMPLETE" for value in result.coverage.values()))
+            stale = compile_plan(ctl, chargers, requests, NOW, mode=mode,
+                                 tariffs={uid: prices for uid in chargers},
+                                 continuing_assets={"c1": "different_asset"})
+            self.assertEqual(stale.plan.slots[0].charger_uid, "c0")
+            urgent = [demand(0, kwh=.5, priority=2, deadline=NOW+q), requests[1]]
+            protected = compile_plan(ctl, chargers, urgent, NOW, mode=mode,
+                                     tariffs={uid: prices for uid in chargers},
+                                     continuing_assets={"c1": "a1"})
+            self.assertEqual(protected.plan.slots[0].charger_uid, "c0")
+            # A stale preference cannot allocate a newly unpriced quarter.
+            missing = compile_plan(ctl, chargers, requests, NOW, mode="Economy",
+                                   tariffs={uid: prices[1:] for uid in chargers},
+                                   continuing_assets={"c1": "a1"})
+            self.assertTrue(all(row.start > NOW for row in missing.plan.slots))
+
     def test_economic_current_uses_qualified_draw_and_discrete_grid(self):
         ctl = ChargeController(uid="home", name="Home", max_parallel=1,
                                max_group_power_kw=3.6)

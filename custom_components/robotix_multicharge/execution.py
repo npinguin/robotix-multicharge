@@ -799,6 +799,28 @@ class NativeSwitchExecutor:
         """Whether the existing lifecycle needs to requalify a prior grant."""
         return any(row["end"] == quarter_start for row in self._accepted.values())
 
+    def planning_continuity(self, at):
+        """Qualified owner identity for equal-cost planning hints, not grants."""
+        quarter = at.replace(minute=(at.minute // 15) * 15, second=0, microsecond=0)
+        if quarter < at:
+            quarter += timedelta(minutes=15)
+        result = {}
+        if self._stopped or self._draining or not self._persistence_verified:
+            return result
+        for uid, record in self._accepted.items():
+            session = self._sessions.get(uid)
+            original = record.get("_configuration")
+            if (not session or session.get("manual_mode") is not None
+                    or not session.get("asset_id") or session["asset_id"] != record.get("asset_id")
+                    or not record["start"] <= at <= record["end"]
+                    or quarter > record["end"] or original is None
+                    or uid in (self._paused | self._quarantine | self._stop_requested)
+                    or not plan_authority_unchanged(original, self.runtime.configuration,
+                        allow_adjustment_cadence=True, continuing_charger_id=uid)):
+                continue
+            result[uid] = session["asset_id"]
+        return result
+
     def owned_session(self, charger_id):
         """Read-only copy of the executor-owned session, preserving native times."""
         session = self._sessions.get(charger_id)

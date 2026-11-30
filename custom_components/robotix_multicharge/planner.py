@@ -259,6 +259,9 @@ def compile_plan(
     charging_windows: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None,
     site_time_zone: str | None = None,
     indicative_only: bool = False,
+    continuing_assets: Mapping[str, str] | None = None,
+    previous_slots: Sequence[PlannedChargeSlot] = (),
+    _prefer_continuity: bool = False,
     _constrained_first: bool = False,
     _economic_order: tuple[str, ...] = (),
     _economic_current: bool = False,
@@ -391,6 +394,11 @@ def compile_plan(
     if _economic_order:
         order_index = {uid: index for index, uid in enumerate(_economic_order)}
         ranked.sort(key=lambda d: (-d.priority, order_index[d.charger_uid]))
+    continuing = {d.charger_uid for d in ranked
+                  if (continuing_assets or {}).get(d.charger_uid) == d.asset_uid}
+    # Previous proposals are hints, never reservations or authority.
+    preferred = {(row.charger_uid, row.asset_uid, row.start)
+                 for row in previous_slots if begin <= row.start < ends}
     for demand in ranked:
         uid = demand.charger_uid
         if not uid or uid not in chargers:
@@ -675,7 +683,12 @@ def compile_plan(
                 # later quarter. Existing ceilings and user windows still bind.
                 key, chosen_strategy = (0, 0.0), "deadline_recovery"
             possible.append((key, slot, chosen_strategy, power, current, rate))
-        possible.sort(key=lambda item: (item[0], item[1]))
+        possible.sort(key=lambda item: (
+            item[0],
+            0 if not _prefer_continuity or (
+                uid in continuing and item[1] == begin
+                or (uid, demand.asset_uid, item[1]) in preferred) else 1,
+            item[1]))
         urgent_kwh = max(
             demand.minimum_priority_kwh, demand.low_soc_priority_kwh,
         )
@@ -1006,6 +1019,11 @@ def compile_plan(
             last[row.charger_uid] = row.end
         return runs
 
+    def retained_continuity(candidate):
+        rows = {(row.charger_uid, row.asset_uid, row.start) for row in candidate.plan.slots}
+        return (sum((uid, requests[uid].asset_uid, begin) in rows for uid in continuing),
+                -run_count(candidate), len(rows & preferred))
+
     def compare_alternative(current, alternative):
         covered = {uid for uid, value in current.coverage.items() if value == "COMPLETE"}
         alternative_covered = {uid for uid, value in alternative.coverage.items()
@@ -1023,8 +1041,12 @@ def compile_plan(
                 if proposed_cost[0] < original[0]-1e-9:
                     return alternative
                 if (abs(proposed_cost[0]-original[0]) <= 1e-9
-                        and run_count(alternative) < run_count(current)):
-                    # No later completion merely to reduce starts.
+                        and retained_continuity(alternative) > retained_continuity(current)):
+                    # A live, already owned run can be preferred at equal
+                    # cost and complete deadlines. For a purely speculative
+                    # plan, do not delay completion just to reduce starts.
+                    if retained_continuity(alternative)[0] > retained_continuity(current)[0]:
+                        return alternative
                     def ends(result):
                         latest = dict.fromkeys(requests, begin)
                         for row in result.plan.slots:
@@ -1074,6 +1096,23 @@ def compile_plan(
                 site_time_zone=site_time_zone, indicative_only=indicative_only,
                 _constrained_first=True, _economic_order=signature,
                 _recovery_ids=_recovery_ids,
+            )
+            assessment = compare_alternative(assessment, alternative)
+        if economic_compare and not indicative_only and (continuing or preferred):
+            # One bounded stability trial. No locked future grants and no
+            # bypass of the ordinary physical admission or price checks.
+            order = tuple(d.charger_uid for d in sorted(ranked, key=lambda d: (
+                -d.priority, d.charger_uid not in continuing, *priority_deadline(d)[1:],
+                d.charger_uid, d.asset_uid)))
+            trials += 1
+            alternative = compile_plan(
+                controller, chargers, demands, now, mode=mode, tariffs=tariffs,
+                solar=solar, export_tariffs=export_tariffs, binding=binding,
+                horizon_hours=horizon_hours, reserved_slots=reserved_slots,
+                charging_windows=charging_windows, site_time_zone=site_time_zone,
+                continuing_assets=continuing_assets, previous_slots=previous_slots,
+                _constrained_first=True, _economic_order=order,
+                _prefer_continuity=True,
             )
             assessment = compare_alternative(assessment, alternative)
         if (economic_compare and not indicative_only and any(
@@ -1154,6 +1193,9 @@ def compile_plan(
         "candidate_count": trials,
         "planned_runs": run_count(assessment),
         "baseline_runs": run_count(baseline),
+        "continuing_owned_chargers": len(continuing),
+        "retained_owned_continuations": retained_continuity(assessment)[0],
+        "retained_previous_quarters": retained_continuity(assessment)[2],
         "minimum_deadline_margin_minutes": min((
             round((_utc(requests[uid].ready_by)-end).total_seconds()/60, 3)
             for uid, end in {

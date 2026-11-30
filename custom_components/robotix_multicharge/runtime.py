@@ -1227,6 +1227,8 @@ class MultiChargeRuntime:
                 binding=external_binding,
                 reserved_slots=manual_reservations,
                 charging_windows=active_windows, site_time_zone=site_zone,
+                continuing_assets=self.executor.planning_continuity(at),
+                previous_slots=self.assessment.plan.slots if self.assessment else (),
             )
         except (ValueError, TypeError, OverflowError) as exc:
             _LOGGER.warning("MultiCharge proposal unavailable: %s", exc)
