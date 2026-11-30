@@ -236,6 +236,7 @@ class NativeSwitchExecutor:
         self._stop_requested = set()
         self._urgent_stop_requests = set()
         self._source_stop_tasks = {}
+        self._stop_diagnostics = {}
         self._draw_samples = {}
         self._accepted = {}
         self._accepted_history = {}
@@ -1785,6 +1786,17 @@ class NativeSwitchExecutor:
             other = self.effective_charger(other)
             power = number(self.runtime.hass, other.get("power_entity"), "power", at)
             state = self._switch(self.runtime.hass, other.get("control_entity"))
+            # A switch-only OFF may release a known idle charger, not an
+            # owned operation whose STOP/readback is still unresolved.
+            uid = other["id"]
+            unresolved = (uid in self._sessions or uid in self._interrupted_sessions
+                          or uid in self._quarantine or uid in self._stop_pending
+                          or uid in self._stop_requested or uid in self._start_pending
+                          or uid in self._current_pending)
+            if (unresolved and state is not None and state.state == "off"
+                    and power.quality != "ok" and not (
+                        other["kind"] == "on_off" and not other.get("power_entity"))):
+                return "OTHER_CHARGER_STOP_UNCONFIRMED"
             # Use the declared rating as a reservation, not a fabricated measurement.
             if power.quality != "ok":
                 power = Evidence(other["rated_power_kw"] if state is None or state.state == "on" else 0.0,
@@ -3158,6 +3170,37 @@ class NativeSwitchExecutor:
                 limit_reason = self._requested_current(charger, current, at)[0] or limit_reason
         return unsafe, limit_reason, session_reason
 
+    def _capture_stop_context(self, uid, at, decision):
+        """Last bounded diagnostic context, not an admission or persisted grant."""
+        cfg = self.runtime.configuration
+        peers = {}
+        for raw in cfg["chargers"]:
+            charger = self.effective_charger(raw)
+            other = charger["id"]
+            switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+            power = number(self.runtime.hass, charger.get("power_entity"), "power", at)
+            accepted = self._accepted.get(other)
+            peers[other] = {
+                "switch": switch.state if switch else None,
+                "power_kw": power.value, "power_quality": power.quality,
+                "power_reason": power.reason,
+                "power_observed_at": power.observed_at.isoformat() if power.observed_at else None,
+                "target_current_a": self._sessions.get(other, {}).get("target_current_a"),
+                "accepted_start": accepted["start"].isoformat() if accepted else None,
+                "accepted_end": accepted["end"].isoformat() if accepted else None,
+                "accepted_revision": accepted.get("revision") if accepted else None,
+                "accepted_power_kw": accepted.get("power_kw") if accepted else None,
+                "start_pending": other in self._start_pending,
+                "current_pending": other in self._current_pending,
+                "stop_pending": other in self._stop_pending,
+            }
+        self._stop_diagnostics[uid] = {
+            "captured_at": at.isoformat(), "decision": decision,
+            "max_group_power_kw": cfg["controller"].get("max_power_kw"), "peers": peers,
+        }
+        while len(self._stop_diagnostics) > 32:
+            self._stop_diagnostics.pop(next(iter(self._stop_diagnostics)))
+
     async def _stop_active(self, charger, at, session_reason):
         cfg = self.runtime.configuration
         uid = charger["id"]
@@ -3486,6 +3529,8 @@ class NativeSwitchExecutor:
         # STOP and Pause share one preemption path. Revoke the quarter before
         # waiting; a same-charger pending writer must finish/cancel first.
         if action in ("stop", "pause") and not self._stopped:
+            if stop_decision is not None:
+                self._capture_stop_context(charger_id, datetime.now(timezone.utc), stop_decision)
             charger = next((c for c in self.runtime.configuration["chargers"]
                             if c["id"] == charger_id), None)
             if (charger is not None and charger_is_active(charger)

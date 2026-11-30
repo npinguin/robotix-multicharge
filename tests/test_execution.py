@@ -4236,6 +4236,25 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(outcome["status"], "confirmed")
         self.assertEqual(services.calls[0][1], "turn_on")
 
+    async def test_unconfirmed_peer_stop_cannot_release_capacity_from_stale_power(self):
+        rt, sources, services = rig()
+        rt.configuration["chargers"].append({
+            "id": "other", "name": "Other", "kind": "on_off",
+            "rated_power_kw": 1.0, "power_entity": "sensor.other_power",
+            "control_entity": "switch.other", "control_owner": "multicharge",
+        })
+        sources["switch.other"] = state("off")
+        sources["sensor.other_power"] = state(0, "W")
+        sources["sensor.other_power"].last_updated -= timedelta(hours=1)
+        rt.executor._stop_pending.add("other")
+        outcome = await rt.executor.execute("evse", "start")
+        self.assertEqual(outcome["reason"], "OTHER_CHARGER_STOP_UNCONFIRMED")
+        self.assertEqual(services.calls, [])
+        rt.executor._stop_pending.clear()
+        # Known idle with stale optional power and no owned operation stays
+        # compatible with the existing verified-idle configuration path.
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+
     async def test_zero_demand_and_only_relevant_phase_constraints_block_start(self):
         rt, _, services = rig()
         rt.configuration["assets"][0]["requested_kwh"] = 0

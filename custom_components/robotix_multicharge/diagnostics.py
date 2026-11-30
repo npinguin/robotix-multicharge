@@ -257,6 +257,10 @@ def build_diagnostics(runtime, entry, captured_at=None):
                 _alias(uid) for uid in runtime.executor._quarantine
             ),
             "capabilities": _by_id(runtime.executor.capabilities()),
+            "last_stop_context": {
+                _alias(uid): {**row, "peers": _by_id(row["peers"])}
+                for uid, row in executor._stop_diagnostics.items()
+            },
             "outcomes": {
                 _alias(uid): _action(result)
                 for uid, result in runtime.executor.snapshot().items()

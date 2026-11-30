@@ -446,6 +446,22 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(period(pending["2026-11-22"]["projections"][key])
                          ["confirmed_session_coverage"]["quality"], "unknown")
 
+    def test_meter_repair_skips_dense_complete_power_and_retains_exact_gap(self):
+        from unittest.mock import patch
+        start = NOW-timedelta(minutes=30)
+        mid = start+timedelta(minutes=15)
+        meter = {"a": [{"start": None, "entity": "sensor.meter"}]}
+        states = {"sensor.meter": [recorded(start, 10, "kWh"),
+                                   recorded(mid, 10.5, "kWh"), recorded(NOW, 11, "kWh")]}
+        with patch.object(mod, "_energy_index", wraps=mod._energy_index) as index:
+            self.assertEqual(mod._meter_gap_blocks(
+                states, meter, "a", start, NOW, {}, [], [(start, NOW, 2)], [start], [], [], {}), [])
+            index.assert_not_called()
+        blocks = mod._meter_gap_blocks(
+            states, meter, "a", start, NOW, {}, [], [(start, mid, 2), (mid, NOW, None)],
+            [start, mid], [], [], {})
+        self.assertEqual(blocks, [(mid, NOW, 0.5, None, None)])
+
     def test_overlapping_historic_power_claim_is_not_double_counted(self):
         first = NOW-timedelta(minutes=30)
         middle = NOW-timedelta(minutes=15)

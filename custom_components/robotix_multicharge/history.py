@@ -1137,6 +1137,17 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
     multi-price increment remains unpriced; an ambiguous session is not
     attributed. Fully covered power intervals retain the existing estimate.
     """
+    if not meter_epochs:
+        return []
+    # Dense, fully observed power is already authoritative for the existing
+    # integral. Avoid indexing/inspecting every cumulative meter increment
+    # merely to reject it. Only exact intervals intersecting a gap need work.
+    gap_spans = [(max(start, a), min(end, b)) for a, b, power in
+                 spans[max(0, bisect_right(span_edges, start)-1):bisect_left(span_edges, end)]
+                 if power is None and a < end and b > start]
+    if not gap_spans:
+        return []
+    gap_ends = [b for _, b in gap_spans]
     blocks = []
     price_edges = [row[0] for row in price_spans]
     # A source reused in several binding epochs needs only one indexed scan;
@@ -1158,6 +1169,9 @@ def _meter_gap_blocks(historical, meter_epochs, uid, start, end,
                     or any(left < b and right > a for left, right in other_claims)
                     or any(other != uid and left < b and right > a
                            for other, left, right in meter_claims.get(entity, ()))):
+                continue
+            gap_index = bisect_right(gap_ends, a)
+            if gap_index >= len(gap_spans) or gap_spans[gap_index][0] >= b:
                 continue
             known, observed = _interval_power_evidence(spans, span_edges, a, b)
             delta = final-initial
