@@ -292,6 +292,32 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertFalse(mod.receipt_overlaps(receipts[0], NOW-timedelta(hours=48), NOW))
         self.assertTrue(mod.receipt_overlaps(receipts[-1], NOW-timedelta(hours=48), NOW))
 
+    def test_identical_native_day_tariffs_normalize_once_per_civil_day(self):
+        from unittest.mock import patch
+        from multicharge_history_test import source_evidence
+
+        first = NOW.replace(hour=0)
+        quotes = [{"start": (first+timedelta(hours=i)).isoformat(), "all_in": 0.2}
+                  for i in range(24)]
+        attrs = {"unit_of_measurement": "EUR/kWh", "time_zone": "UTC",
+                 "today": quotes, "snapshot_stale": False}
+        states = [SimpleNamespace(state="0.2", attributes=dict(attrs),
+                                  last_updated=first+timedelta(minutes=i))
+                  for i in range(10)]
+        context = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        with patch.object(source_evidence, "intervals_from_state",
+                          wraps=source_evidence.intervals_from_state) as normalize:
+            result = mod._historical_reference_quotes(context, {"price": states}, "price",
+                                                      (), first, first+timedelta(hours=24))
+            self.assertEqual(normalize.call_count, 1)
+        self.assertEqual(len(result), 24)
+        changed = {**attrs, "today": [{**row, "all_in": 0.3} for row in quotes]}
+        states.append(SimpleNamespace(state="0.3", attributes=changed,
+                                      last_updated=first+timedelta(minutes=11)))
+        result = mod._historical_reference_quotes(context, {"price": states}, "price",
+                                                  (), first, first+timedelta(hours=24))
+        self.assertEqual(len(result), 48)  # conflicting revisions remain explicit
+
     def test_tariff_remap_keeps_old_source_and_clips_forecast(self):
         first = NOW-timedelta(minutes=30)
         changed = NOW-timedelta(minutes=10)

@@ -643,6 +643,29 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
 
 
 
+def _day_tariff_snapshot_key(hass, state, stamp):
+    """Only the day-list parser is invariant inside one local civil day.
+
+    Explicit validity timestamps, arbitrary provider series and spot inputs
+    must still be normalized at their own observation timestamp.
+    """
+    attrs = state.attributes
+    if attrs.get("kind") == "effective_price_kwh" or "raw_today" in attrs:
+        return None
+    if "today" in attrs and attrs.get("unit_of_measurement") in ("EUR/kWh", "€/kWh"):
+        fields = ("today", "tomorrow")
+    elif "prices_today" in attrs:
+        fields = ("prices_today", "prices_tomorrow")
+    else:
+        return None
+    zone_name = attrs.get("time_zone") or getattr(getattr(hass, "config", None), "time_zone", None)
+    if not isinstance(zone_name, str) or not zone_name:
+        return None
+    return (stamp.astimezone(ZoneInfo(zone_name)).date(), zone_name, state.state,
+            attrs.get("snapshot_stale"), attrs.get("unit_of_measurement"),
+            attrs.get("currency"), fields, *(attrs.get(field) for field in fields))
+
+
 def _historical_reference_quotes(hass, historical, entity, current, first, last):
     """Only explicit native historical tariff intervals, never a settled bill.
 
@@ -652,12 +675,22 @@ def _historical_reference_quotes(hass, historical, entity, current, first, last)
     """
     from .source_evidence import intervals_from_state
     unique = {}
+    previous_key = None
+    previous_result = None
     for state in historical.get(entity, ()):
         try:
             stamp = state.last_updated
             if stamp.utcoffset() is None or stamp > last:
                 continue
-            quotes, quality = intervals_from_state(hass, state, "price", stamp)
+            # Recorder often stores many identical native day lists. Reuse
+            # only exact matching, day-qualified snapshots in this read.
+            # Per-record timestamp filtering below remains unchanged.
+            key = _day_tariff_snapshot_key(hass, state, stamp)
+            if key is not None and key == previous_key:
+                quotes, quality = previous_result
+            else:
+                quotes, quality = intervals_from_state(hass, state, "price", stamp)
+                previous_key, previous_result = key, (quotes, quality)
             if quality != "OK":
                 continue
         except (AttributeError, TypeError, ValueError, OverflowError, KeyError):

@@ -288,6 +288,10 @@ def build_diagnostics(runtime, entry, captured_at=None):
             "pending_slices": sum(len(rows) for rows in runtime._archive_pending.values()),
         },
         "performance": runtime.performance_snapshot(),
+        "performance_context": {
+            "started_at": runtime._performance_started_at.isoformat(),
+            "recorder_workload": dict(runtime._recorder_workload),
+        },
         "settings_action": _action(settings_action) if settings_action else None,
     }
 
