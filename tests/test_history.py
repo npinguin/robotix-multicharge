@@ -95,6 +95,67 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
                                             [assigned], {}, quotes, None)
         self.assertAlmostEqual(next(iter(metrics.values()))["estimated_cost"], 0.3)
 
+    def test_wessels_receipt_energy_is_independent_of_priced_history(self):
+        receipt = {"charger_id": "a", "asset_id": "car",
+                   "started_at": (NOW-timedelta(minutes=5)).isoformat(),
+                   "ended_at": NOW.isoformat(), "physical_stop_confirmed": True,
+                   "energy_quality": "measured", "actual_energy_kwh": 0.144}
+        metric = {"estimated_covered_cost": 0.049523,
+                  "estimated_covered_energy_kwh": 0.156618,
+                  "estimated_cost_currency": "EUR",
+                  "estimated_cost_basis": "variable_reference"}
+        key = ("a", receipt["started_at"], receipt["ended_at"])
+        row = mod.session_financial_evidence({**receipt, **metric}, "last")
+        self.assertEqual(row["session_energy_kwh"], 0.144)
+        self.assertEqual(row["session_energy_quality"], "measured_receipt")
+        self.assertEqual(row["priced_energy_kwh"], 0.156618)
+        self.assertEqual(row["energy_kwh"], 0.156618)
+        self.assertEqual(row["priced_minus_session_energy_kwh"], 0.012618)
+        self.assertEqual(row["energy_comparison"], "different_energy_basis")
+        self.assertEqual(row["covered_cost"], 0.049523)
+        self.assertIsNone(row["cost"])
+        self.assertEqual(mod.session_costs([receipt], {}, [], {}, {key: metric})
+                         ["asset"]["car"]["last"], row)
+        self.assertEqual(receipt["actual_energy_kwh"], 0.144)
+        zero = mod.session_financial_evidence({**receipt, "actual_energy_kwh": 0}, "last")
+        self.assertEqual(zero["session_energy_kwh"], 0)
+        self.assertEqual(zero["session_energy_quality"], "measured_receipt")
+        self.assertIsNone(zero["priced_energy_kwh"])
+        self.assertIsNone(zero["cost"])
+        self.assertEqual(zero["quality"], "unknown")
+        recovered = mod.session_financial_evidence({**receipt, "actual_energy_kwh": None,
+            "recovered_meter": {"meter_energy_kwh": 1.1},
+            "observed_energy_kwh": 1, "estimated_cost": -0.3,
+            "estimated_cost_currency": "EUR", "estimated_cost_basis": "spot"}, "last")
+        self.assertEqual(recovered["session_energy_kwh"], 1.1)
+        self.assertEqual(recovered["session_energy_quality"], "recovered_meter")
+        self.assertEqual(recovered["priced_energy_kwh"], 1)
+        self.assertEqual(recovered["average_price_per_kwh"], -0.3)
+        self.assertEqual(recovered["energy_comparison"], "different_energy_basis")
+        partial = mod.session_financial_evidence({**receipt, "actual_energy_kwh": None,
+            "observed_portion": {"energy_kwh": 0.1}, **metric}, "last")
+        self.assertIsNone(partial["session_energy_kwh"])
+        self.assertEqual(partial["session_energy_quality"], "partial_observation")
+        self.assertEqual(partial["priced_energy_kwh"], 0.156618)
+        self.assertIsNone(partial["energy_comparison"])
+
+    def test_active_physical_total_requires_all_sessions_not_only_priced_subset(self):
+        started = (NOW-timedelta(minutes=15)).isoformat()
+        active = {"a": {"started_at": started, "actual_energy_kwh": 0},
+                  "b": {"started_at": started, "actual_energy_kwh": 1.2}}
+        metrics = {("b", started, None): {"estimated_cost": 0.3,
+            "observed_energy_kwh": 1, "estimated_cost_currency": "EUR",
+            "estimated_cost_basis": "spot"}}
+        row = mod.session_costs([], active, [], {}, metrics)["controller"]["site"]["active"]
+        self.assertEqual(row["session_energy_kwh"], 1.2)
+        self.assertEqual(row["priced_energy_kwh"], 1)
+        self.assertIsNone(row["cost"])
+        active["a"]["actual_energy_kwh"] = None
+        row = mod.session_costs([], active, [], {}, metrics)["controller"]["site"]["active"]
+        self.assertIsNone(row["session_energy_kwh"])
+        self.assertEqual(row["session_energy_quality"], "incomplete_coverage")
+        self.assertEqual(row["priced_energy_kwh"], 1)
+
     def test_session_drilldown_reuses_qualified_priced_denominator(self):
         receipt = {"charger_id": "retired_drive", "asset_id": "retired_car",
                    "started_at": (NOW-timedelta(hours=1)).isoformat(),

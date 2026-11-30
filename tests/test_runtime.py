@@ -318,6 +318,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(reading["last_reported_value"], 0)
         self.assertEqual(rt.native_surplus_power(NOW), (None, "SOURCE_STALE"))
 
+    def test_unchanged_solar_surplus_requires_real_native_report(self):
+        cfg = sample()
+        cfg["controller"].update(solar_source_kind="direct_surplus",
+                                 solar_surplus_entity="sensor.surplus")
+        pv = state("1500", "W")
+        pv.last_updated = NOW - timedelta(minutes=5)
+        pv.last_reported = NOW
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(
+            get={"sensor.surplus": pv}.get)), cfg)
+        self.assertEqual(rt.native_surplus_power(NOW), (1.5, "OK"))
+        pv.last_reported = NOW - timedelta(minutes=3)
+        self.assertEqual(rt.native_surplus_power(NOW), (None, "SOURCE_STALE"))
+        pv.last_reported = NOW
+        pv.state = "0"
+        self.assertEqual(rt.native_surplus_power(NOW), (0.0, "OK"))
+
     def test_inactive_demand_never_displaces_active_charger(self):
         cfg = sample()
         cfg["controller"]["max_parallel"] = 1
@@ -1102,7 +1118,7 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels",
                                   components={"recorder"}),
                                   async_create_task=asyncio.create_task,
-                                  async_add_executor_job=asyncio.to_thread)
+                                  async_add_executor_job=AsyncMock(side_effect=asyncio.to_thread))
         now = datetime.now(timezone.utc)
         first = now-timedelta(minutes=15)
         price = SimpleNamespace(state="0.25", last_updated=first, attributes={
@@ -1130,10 +1146,110 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(thread != loop_thread for thread in parser_threads))
         self.assertAlmostEqual(daily["day"]["controller"]["site"]["observed_energy_kwh"], 0.5)
         metrics = rt.performance_snapshot()
-        for name in ("recorder_query", "history_tariff_projection", "history_day_projection", "history_projection",
-                     "history_tariff_projection_queue", "history_tariff_projection_worker",
-                     "history_day_projection_queue", "history_day_projection_worker"):
+        self.assertEqual(rt.hass.async_add_executor_job.await_count, 1)
+        for name in ("recorder_query", "history_projection", "history_executor",
+                     "history_executor_queue", "history_executor_worker", "history_executor_resume",
+                     "history_tariff_projection_worker", "history_day_projection_worker"):
             self.assertEqual(metrics[name]["count"], 1)
+        self.assertAlmostEqual(metrics["history_executor"]["last_ms"],
+            sum(metrics["history_executor_" + part]["last_ms"]
+                for part in ("queue", "worker", "resume")), delta=0.004)
+
+        # Same native evidence, combined graph/day/session request. All four
+        # dependent stages use exactly one executor dispatch.
+        rt.hass.async_add_executor_job.reset_mock()
+        with patch.object(module, "read_recorder_samples", new=AsyncMock(return_value=raw)):
+            combined = await rt.read_history(rt.configuration, first, now, as_of=now,
+                tariff_entity="sensor.tariff", financial_days={"day": (first, now)},
+                include_valuations=True, include_observed_sessions=True,
+                include_session_partition=True, energy_bindings={})
+        self.assertEqual(rt.hass.async_add_executor_job.await_count, 1)
+        self.assertEqual(combined[-1], daily)
+        self.assertEqual(len(combined), 7)
+        metrics = rt.performance_snapshot()
+        for name in ("history_quarter_projection_worker", "history_session_projection_worker"):
+            self.assertEqual(metrics[name]["count"], 1)
+        self.assertEqual(metrics["history_executor"]["count"], 2)
+
+        # Missing Recorder evidence still returns financial buckets with the
+        # same shape, without inventing samples or a zero measured history.
+        rt.hass.config.components = set()
+        rt.hass.async_add_executor_job.reset_mock()
+        empty = await rt.read_history(rt.configuration, first, now, as_of=now,
+            financial_days={"day": (first, now)}, energy_bindings={})
+        self.assertEqual(empty[:2], ([], "RECORDER_NOT_LOADED"))
+        self.assertEqual(empty[2]["day"]["controller"]["site"]["observed_seconds"], 0)
+        self.assertEqual(rt.hass.async_add_executor_job.await_count, 1)
+        rt.hass.async_add_executor_job.reset_mock()
+        self.assertEqual(await rt.read_history(rt.configuration, first, now, as_of=now),
+                         ([], "RECORDER_NOT_LOADED"))
+        rt.hass.async_add_executor_job.assert_not_awaited()
+
+    async def test_cancelled_history_worker_does_not_publish_partial_timings(self):
+        import asyncio
+        import threading
+        from unittest.mock import AsyncMock, patch
+        from multicharge_runtime_test import runtime as module, history
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels",
+                                  components={"recorder"}),
+                                  async_create_task=asyncio.create_task,
+                                  async_add_executor_job=asyncio.to_thread)
+        now = datetime.now(timezone.utc)
+        first = now-timedelta(minutes=15)
+        entered = asyncio.Event()
+        release = threading.Event()
+        finished = threading.Event()
+        loop = asyncio.get_running_loop()
+        original = history.reconciled_quarter_history
+
+        def slow(*args):
+            loop.call_soon_threadsafe(entered.set)
+            try:
+                if not release.wait(timeout=2):
+                    raise RuntimeError("test worker was not released")
+                return original(*args)
+            finally:
+                finished.set()
+
+        try:
+            with patch.object(module, "read_recorder_samples",
+                              new=AsyncMock(return_value={})), \
+                    patch.object(history, "reconciled_quarter_history", side_effect=slow):
+                task = asyncio.create_task(rt.read_history(rt.configuration, first, now, as_of=now))
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                metrics = rt.performance_snapshot()
+                self.assertEqual(metrics["history_executor"]["count"], 1)
+                self.assertNotIn("history_executor_worker", metrics)
+                self.assertNotIn("history_executor_resume", metrics)
+                self.assertNotIn("history_quarter_projection_worker", metrics)
+        finally:
+            release.set()
+            await asyncio.to_thread(finished.wait, 2)
+
+    async def test_history_projection_error_preserves_exception_and_records_completed_work(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from multicharge_runtime_test import runtime as module, history
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels",
+                                  components={"recorder"}),
+                                  async_create_task=asyncio.create_task,
+                                  async_add_executor_job=asyncio.to_thread)
+        now = datetime.now(timezone.utc)
+        with patch.object(module, "read_recorder_samples", new=AsyncMock(return_value={})), \
+                patch.object(history, "reconciled_quarter_history", side_effect=ValueError("projection failure")):
+            with self.assertRaisesRegex(ValueError, "projection failure"):
+                await rt.read_history(rt.configuration, now-timedelta(minutes=15), now, as_of=now)
+        metrics = rt.performance_snapshot()
+        for key in ("history_executor", "history_executor_worker", "history_executor_resume",
+                    "history_quarter_projection_worker"):
+            self.assertEqual(metrics[key]["count"], 1)
 
     async def test_civil_timezone_change_invalidates_cached_days_not_pending_utc_writes(self):
         from unittest.mock import AsyncMock, patch

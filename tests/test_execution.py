@@ -2009,6 +2009,107 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(rt.executor._power_adjustment_due())
             self.assertTrue(rt.executor._power_adjustment_due())
 
+    async def test_economy_republished_equivalent_quote_preserves_owned_quarter(self):
+        from unittest.mock import patch
+        from multicharge_physical_execution_test import execution, runtime
+        real_datetime = datetime
+        quarter = real_datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+        class Clock(real_datetime):
+            current = quarter+timedelta(seconds=2)
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.fromtimestamp(cls.current.timestamp(), tz)
+
+        for change in ("equivalent", "equivalent_opportunistic", "future_changed",
+                       "rate", "currency", "basis", "coverage", "unavailable"):
+            with self.subTest(change=change), patch.object(execution, "datetime", Clock), \
+                    patch.object(runtime, "datetime", Clock), patch.dict(globals(), {"datetime": Clock}):
+                Clock.current = quarter+timedelta(seconds=2)
+                rt, states, services = rig(mode="Economy")
+                rt.configuration["assets"][0].update(maximum_price_per_kwh=0.25, price_currency="EUR")
+                provider = state("ready")
+                provider.attributes = {
+                    "kind": "effective_price_kwh", "currency": "EUR",
+                    "valid_until": (quarter+timedelta(hours=2)).isoformat(),
+                    "intervals": [{"start": quarter.isoformat(),
+                                   "end": (quarter+timedelta(hours=2)).isoformat(),
+                                   "value": 0.15}],
+                }
+                if change in ("equivalent_opportunistic", "future_changed"):
+                    rt.configuration["assets"][0].update(opportunistic_kind="type1",
+                                                          opportunistic_level_pct=90.0)
+                    provider.attributes["intervals"] = [
+                        {"start": quarter.isoformat(),
+                         "end": (quarter+timedelta(minutes=15)).isoformat(), "value": 0.15},
+                        {"start": (quarter+timedelta(minutes=15)).isoformat(),
+                         "end": (quarter+timedelta(hours=2)).isoformat(), "value": 0.30},
+                    ]
+                states["sensor.tariff"] = provider
+                rt.configuration["controller"]["price_entity"] = "sensor.tariff"
+                rt.refresh(quarter)
+                await rt.executor.advance_plan(quarter)
+                self.assertEqual(states["switch.evse_control"].state, "on")
+                original = rt.executor.accepted_slots()
+                Clock.current = quarter+timedelta(minutes=3)
+                provider.last_updated = Clock.current
+                provider.attributes["intervals"][0]["start"] = Clock.current.isoformat()
+                if change == "future_changed":
+                    provider.attributes["intervals"][1]["value"] = 0.35
+                elif change == "rate":
+                    provider.attributes["intervals"][0]["value"] = 0.30
+                elif change == "currency":
+                    provider.attributes["currency"] = "USD"
+                elif change == "basis":
+                    # Explicit timestamped prices are spot, not effective.
+                    from multicharge_physical_execution_test.contracts import PriceSlot
+                    fresh = (PriceSlot(Clock.current, quarter+timedelta(hours=2),
+                                       0.15, "EUR", "spot"),)
+                    with patch.object(rt, "qualified_tariff", return_value=(fresh, "OK", {})):
+                        await rt.executor.supervise()
+                    self.assertEqual(states["switch.evse_control"].state, "off")
+                    continue
+                elif change == "coverage":
+                    provider.attributes["intervals"][0]["end"] = (Clock.current+timedelta(minutes=1)).isoformat()
+                elif change == "unavailable":
+                    provider.state = "unavailable"
+                # Deliberately no planner refresh: safety reads native evidence.
+                await rt.executor.supervise()
+                if change in ("equivalent", "equivalent_opportunistic"):
+                    self.assertEqual(states["switch.evse_control"].state, "on")
+                    self.assertEqual(rt.executor.accepted_slots(), original)
+                    self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+                else:
+                    self.assertEqual(states["switch.evse_control"].state, "off")
+                    self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
+
+    async def test_price_policy_uses_fresh_native_source_not_stale_plan_snapshot(self):
+        rt, states, _ = rig(mode="Automatic")
+        asset = rt.configuration["assets"][0]
+        asset.update(maximum_price_per_kwh=0.25, price_currency="EUR")
+        at = datetime.now(timezone.utc)
+        provider = state("ready")
+        provider.attributes = {
+            "kind": "effective_price_kwh", "currency": "EUR",
+            "valid_until": (at+timedelta(hours=2)).isoformat(),
+            "intervals": [{"start": (at-timedelta(hours=1)).isoformat(),
+                           "end": (at+timedelta(hours=2)).isoformat(), "value": 0.15}],
+        }
+        states["sensor.tariff"] = provider
+        rt.configuration["controller"]["price_entity"] = "sensor.tariff"
+        # Planner snapshot predates the provider's valid publication.
+        self.assertNotEqual(rt.observations["sources"]["tariff_quality"], "OK")
+        self.assertIsNone(rt.executor._asset_price_policy_issue(asset, at))
+        self.assertEqual(rt.executor._qualified_budget_price(at, "EUR").effective_price_per_kwh, 0.15)
+        rt.refresh(at)
+        provider.attributes["intervals"][0]["value"] = 0.35
+        self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_LIMIT_BLOCKED")
+        self.assertEqual(rt.executor._qualified_budget_price(at, "EUR").effective_price_per_kwh, 0.35)
+        provider.state = "unavailable"
+        self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_SOURCE_UNAVAILABLE")
+        self.assertIsNone(rt.executor._qualified_budget_price(at, "EUR"))
+
     async def test_economy_tariff_loss_stops_between_adjustments(self):
         rt, states, services = rig(mode="Economy")
         quarter = datetime.now(timezone.utc).replace(

@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.36",
+  "expected_tag": "v0.1.37",
   "precompile": false,
-  "qualification_scope": "Owner-approved Charging Cost Optimization and audit closure TEST (PR #44, Issue #1): bounded whole-site economic alternatives, qualified observed draw and solar/export valuation, stable continuation, original meter evidence and history coverage. Exact predecessor/candidate cost and constraint comparison, installed HA, Chromium, packaging and native upgrade/rollback. Preserve existing user goals, configuration, identity, receipts, safety and single physical writer.",
-  "limitations": "HACS TEST only, not STABLE. Bounded benchmark cases are not universal optimality or actual savings. Physical provider/EVSE, site Recorder, Safari and endurance acceptance remain separate; PARITY05/11 remain open. Native backup with v0.1.35 required for rollback; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Owner-approved stabilization TEST (PR #45, Issue #1): one native executor dispatch for dependent history projections with separate queue/worker/resume timing; independent measured session energy, priced denominator and explicit coverage; equivalent qualified remaining-quarter tariff continuity and fresh native price/budget admission. Preserve physical protections, existing configuration, identity, meter epochs, receipts and single writer. Exact predecessor/candidate performance and economics comparison, installed HA, Chromium, package and native backup/restore.",
+  "limitations": "HACS TEST only, not STABLE. Site startup/import delay and history latency improvement require field measurements. Physical EVSE/provider, actual site Recorder, Safari/iPad and endurance acceptance remain separate; PARITY05/11 remain open. Wessels three-phase Garage White circuit/site limits, solar freshness and tariff bindings are not deployed by this release. Native backup with v0.1.36 required for rollback; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.35",
-    "source_sha": "2de341ba08afdd1b50561d9034f1ce8f1bb5060a",
-    "artifact": "robotix_multicharge-0.1.35.zip",
-    "sha256": "971c6f3528de5c451a0c056476aff3ace5538185b299d758705ab6c65a82a013",
+    "tag": "v0.1.36",
+    "source_sha": "ddc2dcde89e99d549cf119a1c2a576cbe0737305",
+    "artifact": "robotix_multicharge-0.1.36.zip",
+    "sha256": "4b309a3e0ade839e5935b746324b4c6b17842556b263cd92a7cc76f2f3b463f5",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }
