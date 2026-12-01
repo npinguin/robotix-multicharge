@@ -15,7 +15,10 @@ from copy import deepcopy
 from uuid import uuid4
 from time import monotonic, perf_counter
 
-from .source_evidence import Evidence, binding, connection, intervals, number, soc_with_health, session_status
+from .source_evidence import (
+    Evidence, binding, connection, intervals, native_connection_matches, native_connection_origin, number,
+    soc_with_health, session_status,
+)
 from .configuration import (plan_authority_unchanged, charger_activation_reason,
                             charger_is_active, charger_operating_grid,
                             is_plan_presentation_only_change, is_in_place_runtime_preference_change)
@@ -257,6 +260,9 @@ class NativeSwitchExecutor:
         # dedicated assignment may qualify a new fresh physical connection.
         self._plug_confirmations = {}
         self._plug_epochs = {}
+        # Volatile, per configured Charger; an observed origin outage may
+        # not reuse the older semantic bridge epoch on recovery.
+        self._origin_lost_epochs = {}
 
 
     def _connection(self, charger, at):
@@ -276,6 +282,13 @@ class NativeSwitchExecutor:
             "SOURCE_NOT_SELECTED", "SOURCE_MISSING", "SOURCE_UNAVAILABLE", "SOURCE_STALE",
         )
 
+    def invalidate_connection_origin(self, charger):
+        uid = charger["id"]
+        previous = self._plug_epochs.pop(uid, None)
+        self._plug_confirmations.pop(uid, None)
+        if previous is not None:
+            self._origin_lost_epochs[uid] = previous["connected_at"]
+
     def observe_connection_event(self, charger, old_state, new_state):
         """Track ordered native HA state transitions before refresh coalescing.
 
@@ -294,6 +307,14 @@ class NativeSwitchExecutor:
         raw_new = str(getattr(new_state, "state", "")).strip().casefold()
         new_at = getattr(new_state, "last_changed", None)
         old_at = getattr(old_state, "last_changed", None)
+        origin = native_connection_origin(entity, new_state)
+        if (not mapped and origin and origin == native_connection_origin(entity, old_state)
+                and raw_old == raw_new
+                and raw_new == ("on" if entity.startswith("binary_sensor.") else "connected")
+                and native_connection_matches(new_state, self.runtime.hass.states.get(origin))):
+            # An attribute-only native bridge update represents a substate
+            # change, not a new cable. Reuse the ordered epoch guard below.
+            mapped = (raw_new,)
         if (mapped and existing and existing.get("entity") == entity
                 and raw_old in mapped and raw_new in mapped
                 and existing.get("raw_state") == raw_old
@@ -323,12 +344,15 @@ class NativeSwitchExecutor:
         restart clear the transient epoch; no previous identity is persisted.
         """
         uid = charger["id"]
-        if observed.quality != "ok" or observed.value is not True:
-            self._plug_epochs.pop(uid, None)
-            self._plug_confirmations.pop(uid, None)
-            return None
         entity = charger.get("connected_entity")
-        source = self.runtime.hass.states.get(entity)
+        source = self.runtime.hass.states.get(entity) if entity else None
+        if observed.quality != "ok" or observed.value is not True:
+            if observed.quality != "ok" and native_connection_origin(entity, source):
+                self.invalidate_connection_origin(charger)
+            else:
+                self._plug_epochs.pop(uid, None)
+                self._plug_confirmations.pop(uid, None)
+            return None
         changed = getattr(source, "last_changed", None)
         if not isinstance(changed, datetime) or changed.utcoffset() is None:
             self._plug_epochs.pop(uid, None)
@@ -345,12 +369,22 @@ class NativeSwitchExecutor:
             # solely on the latest snapshot: an unseen disconnect/replug
             # may have occurred. Only observe_connection_event can advance
             # this epoch using the ordered native HA event old/new pair.
+        connected_at = changed_at
+        lost = self._origin_lost_epochs.get(uid)
+        if lost is not None:
+            # The recovered native observation, not wall-clock now(), is
+            # the earliest defensible new identity after an observed gap.
+            observed_at = observed.observed_at
+            if observed_at is None or observed_at <= datetime.fromisoformat(lost):
+                return None
+            connected_at = max(changed, observed_at).astimezone(timezone.utc).isoformat()
+            self._origin_lost_epochs.pop(uid, None)
         self._plug_epochs[uid] = {
-            "entity": entity, "connected_at": changed_at,
+            "entity": entity, "connected_at": connected_at,
             "last_changed": changed_at, "raw_state": raw_state,
         }
         self._plug_confirmations.pop(uid, None)
-        return changed_at
+        return connected_at
 
     def connection_confirmation(self, charger, at):
         """Associate a fresh physical plug with the user's current assignment.
@@ -3336,6 +3370,11 @@ class NativeSwitchExecutor:
                 sources = {v for row in (cfg["controller"], configured, asset)
                            for k, v in row.items()
                            if k.endswith("_entity") and isinstance(v, str)}
+                connected = configured.get("connected_entity")
+                if connected:
+                    origin = native_connection_origin(connected, self.runtime.hass.states.get(connected))
+                    if origin:
+                        sources.add(origin)
                 if source_entity not in sources:
                     continue
             switch = self._switch(self.runtime.hass, configured.get("control_entity"))

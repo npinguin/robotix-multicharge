@@ -1439,6 +1439,48 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(total["covered_cost"], .25)
         self.assertIn("ARCHIVE_SLICES_MISSING", total["coverage_reasons"])
 
+    async def test_checked_empty_day_can_recover_native_archive_on_explicit_read(self):
+        from unittest.mock import AsyncMock, patch
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC", components={"recorder"}))
+        selected = datetime.now(timezone.utc).date()-timedelta(days=1)
+        day = selected.isoformat()
+        days = module.civil_cost_days(datetime.now(timezone.utc), "UTC", selected, selected)
+        first, last = days[day]
+        empty = _cost_bucket()
+        empty["expected_seconds"] = 86400
+        original = {"controller": {"site": empty}, "charger": {}, "asset": {}}
+        rt._daily_costs[day] = original
+        rt._cost_time_zone = "UTC"
+        rt._archive_checked_days.add(day)
+        rt._closed_cost_days.add(day)
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        recovered = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        hour = next(iter(module.hour_slices(first, last)))
+        with patch.object(module, "read_archive", new=AsyncMock(side_effect=[
+                {}, {hour: recovered}])) as reader, patch.object(module, "write_archive") as writer:
+            before = await rt.read_finance_period(selected, selected)
+            absent = before["period_costs"]["controller"]["site"]["selected"]
+            self.assertEqual(absent["days_with_observations"], 0)
+            self.assertIsNone(absent["cost"])
+            after = await rt.read_finance_period(selected, selected)
+            actual = after["period_costs"]["controller"]["site"]["selected"]
+            self.assertEqual(actual["days_with_observations"], 1)
+            self.assertEqual(actual["days_partial"], 1)
+            self.assertIsNone(actual["cost"])
+            self.assertEqual(actual["covered_cost"], 0.25)
+            self.assertEqual(actual["observed_energy_kwh"], 1)
+            self.assertEqual(reader.await_count, 2)
+            writer.assert_not_called()
+        self.assertIs(rt._daily_costs[day], original)
+        self.assertEqual(original["controller"]["site"]["observed_seconds"], 0)
+        self.assertFalse(rt._archive_pending)
+
     async def test_archive_conflicting_readback_retains_original_and_missing_coverage(self):
         from copy import deepcopy
         from unittest.mock import AsyncMock, patch

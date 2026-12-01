@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.40",
+  "expected_tag": "v0.1.41",
   "precompile": false,
-  "qualification_scope": "Owner-approved full Runtime Reliability & Data Quality continuation (PR #48, Issue #1, 1 December 2026). Qualified partial live measurements and counts, explicit missing/stale/unavailable values, confirmed resident status and separate active/next charging, signed Solar capacity and bounded unreadable peer reservation, selective native display refresh, historical tariff normalization and independent financial observation-day coverage, original session and source evidence, adjacent-grant continuity regression. Preserve all existing native actions, permissions, single writer, electrical safeguards, stable identity, Recorder and original receipts. Exact developer, installed HA, real Chromium, packaged upgrade and native backup/restore gates. HACS TEST only.",
-  "limitations": "Not STABLE or physical site acceptance. Native provider heartbeat/cadence, actual historical Recorder/meter reconciliation, measured site runtime workload, physical EVSE, Safari/iPad and endurance acceptance, independent installed consumer and PARITY05/11 remain separately tracked. No site mapping or writer transfer by this release. No fabricated freshness, capacity, energy or cost. Native backup with v0.1.39 required for rollback; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Owner-requested audit and TEST release continuation (PR #49, Issue #1, 1 December 2026). Native source lifecycle and late controls, declared origin qualification and immediate peer protection, active-session outage/recovery without replay, independent charger isolation within qualified limits, read-only dashboard recovery and responsive control state, explicit financial history recovery from actual native Recorder archive without fabricated coverage. Preserve native physical authority, single writer, electrical safeguards, stable identity, Store and original receipts. Exact developer, installed HA, real Chromium, packaged upgrade and native backup/restore gates. HACS TEST only.",
+  "limitations": "Not STABLE or physical site acceptance. The actual field provider outage was not captured; provider-specific causes/heartbeat, historical Recorder/meter reconciliation, measured site runtime workload, physical EVSE, Safari/iPad and endurance acceptance, independent installed consumer and PARITY05/11 remain separately tracked. No site mapping or writer transfer by this release. No fabricated freshness, capacity, energy or cost. Native backup with v0.1.40 required for rollback; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.39",
-    "source_sha": "ed5236653769b552534908d01a46e26539b0e6ab",
-    "artifact": "robotix_multicharge-0.1.39.zip",
-    "sha256": "12ecaf1a402aa5e9cab7b8472d848711621e85ca81c957ec754e216d251c5be0",
+    "tag": "v0.1.40",
+    "source_sha": "003119ec051fccd8de2208b5a68782898401ede4",
+    "artifact": "robotix_multicharge-0.1.40.zip",
+    "sha256": "23e0dba83ce05865997896b12607ef3b9111532f08cfee90dedb9d69d1937768",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }

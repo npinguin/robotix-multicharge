@@ -23,7 +23,7 @@ for name in ("contracts", "source_evidence"):
 
 from multicharge_source_test.source_evidence import (  # noqa: E402 - isolated bootstrap
     binding, connection, intervals, number, session_status, live_power, live_price,
-    soc_with_health,
+    soc_with_health, native_connection_gap,
 )
 
 NOW = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
@@ -42,6 +42,20 @@ def hass(data):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_native_origin_gap_does_not_confuse_normal_bridge_update(self):
+        old = state("Available", observed=NOW)
+        new = state("Preparing", observed=NOW+timedelta(seconds=1))
+        retained = state("connected", observed=NOW-timedelta(seconds=1),
+                         raw_status=" Preparing ")
+        updated = state("connected", observed=new.last_updated,
+                        raw_status="Preparing")
+        self.assertTrue(native_connection_gap(retained, old, new))
+        self.assertFalse(native_connection_gap(updated, old, new))
+        self.assertFalse(native_connection_gap(retained, new, new))
+        self.assertFalse(native_connection_gap(retained, new, old))
+        self.assertTrue(native_connection_gap(retained, None, new))
+        self.assertTrue(native_connection_gap(retained, state("unavailable"), new))
+
     def test_split_timestamp_prices_from_existing_numeric_sensor(self):
         zone = ZoneInfo("Europe/Brussels")
         midnight = NOW.astimezone(zone).replace(hour=0, minute=0, second=0).astimezone(timezone.utc)
@@ -237,6 +251,32 @@ class EvidenceTests(unittest.TestCase):
         native.last_reported = NOW
         self.assertEqual(connection(src, "sensor.semantic_cable", NOW).quality,
                          "stale")
+
+    def test_fresh_bridge_never_masks_native_origin_loss_or_divergence(self):
+        bridge = state("connected", source_type="native_charger_status",
+                       source_entity_id="sensor.native", raw_status="Preparing")
+        native = state("Preparing")
+        data = {"sensor.bridge": bridge, "sensor.native": native}
+        src = hass(data)
+        self.assertIs(connection(src, "sensor.bridge", NOW).value, True)
+        for value in ("unknown", "unavailable"):
+            native.state = value
+            denied = connection(src, "sensor.bridge", NOW)
+            self.assertEqual(denied.reason, "SOURCE_UNAVAILABLE")
+            self.assertIsNone(denied.value)
+        native.state = "Available"
+        self.assertEqual(connection(src, "sensor.bridge", NOW).reason,
+                         "BRIDGE_SOURCE_STATUS_DIVERGED")
+        native.state = "Preparing"
+        native.last_updated = NOW - timedelta(hours=1)
+        self.assertEqual(connection(src, "sensor.bridge", NOW).quality, "stale")
+        data.pop("sensor.native")
+        self.assertEqual(connection(src, "sensor.bridge", NOW).reason, "SOURCE_MISSING")
+        data["sensor.native"] = state("Preparing")
+        self.assertIs(connection(src, "sensor.bridge", NOW).value, True)
+        # Native recovery never overwrites an explicitly unavailable bridge.
+        bridge.state = "unavailable"
+        self.assertIsNone(connection(src, "sensor.bridge", NOW).value)
 
     def test_switch_on_is_not_physical_connection(self):
         obj = hass({

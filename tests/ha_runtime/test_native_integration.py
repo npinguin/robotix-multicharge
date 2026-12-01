@@ -2004,8 +2004,9 @@ async def test_dashboard_native_energy_source_mapping_no_shadow_settings(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bridge", [False, True])
 async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
-    hass: HomeAssistant, freezer,
+    hass: HomeAssistant, freezer, bridge,
 ):
     """End-to-end native HA time/events, one writer, no repeated resident actions."""
     from datetime import datetime, timezone
@@ -2027,14 +2028,27 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
                       "asset": "car", "rated_power_kw": 2, "phase_count": 1,
                       "control_owner": "multicharge", "physical_commissioned": True,
                       "control_entity": "switch.auto_drive",
-                      "connected_entity": "binary_sensor.auto_cable",
+                      "connected_entity": "sensor.auto_bridge" if bridge else "binary_sensor.auto_cable",
                       "power_entity": "sensor.auto_power", "energy_entity": "sensor.auto_meter"}],
     })
     def power(watts):
         hass.states.async_set("sensor.auto_power", str(watts), {"unit_of_measurement": "W"})
 
+    def cable(value):
+        if not bridge:
+            hass.states.async_set("binary_sensor.auto_cable", value)
+            return
+        hass.states.async_set("sensor.auto_origin", "Preparing" if value == "on" else value)
+        # Keep the semantic bridge unchanged across the native outage.
+        # The origin itself must revoke and later restore its qualification.
+        if value == "on":
+            hass.states.async_set("sensor.auto_bridge", "connected", {
+                "source_type": "native_charger_status", "source_entity_id": "sensor.auto_origin",
+                "raw_status": "Preparing",
+            })
+
     hass.states.async_set("switch.auto_drive", "off")
-    hass.states.async_set("binary_sensor.auto_cable", "on")
+    cable("on")
     hass.states.async_set("sensor.auto_soc", "50", {"unit_of_measurement": "%"})
     hass.states.async_set("sensor.auto_meter", "5", {"unit_of_measurement": "kWh"})
     power(0)
@@ -2076,7 +2090,7 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
         when = initial.replace(minute=minute)
         freezer.move_to(when)
         # Refresh independent provider evidence before the actual HA timer.
-        hass.states.async_set("binary_sensor.auto_cable", "on")
+        cable("on")
         hass.states.async_set("sensor.auto_soc", "50", {"unit_of_measurement": "%"})
         power(0)
         await hass.async_block_till_done()
@@ -2103,13 +2117,13 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
 
     await quarter(30)
     freezer.move_to(initial.replace(minute=31))
-    hass.states.async_set("binary_sensor.auto_cable", "unavailable")
+    cable("unavailable")
     await hass.async_block_till_done()
     assert hass.states.get("switch.auto_drive").state == "off"
     assert commands == ["turn_on", "turn_on", "turn_off"]
     assert not runtime.executor._inflight
     freezer.move_to(initial.replace(minute=32))
-    hass.states.async_set("binary_sensor.auto_cable", "on")
+    cable("on")
     await hass.async_block_till_done()
     assert commands[-1] == "turn_off"  # next eligible quarter owns admission
 
@@ -2140,6 +2154,229 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
     assert replacement.executor.completed_sessions() == receipts
     assert not replacement.executor._inflight
     assert commands.count("turn_on") == 3
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_installed_late_native_controls_recover_without_reload(hass: HomeAssistant):
+    """Native source lifecycle, not provider management or physical acceptance."""
+    from homeassistant.helpers import entity_registry as er
+
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Recovery", "mode": "Automatic",
+                       "max_parallel": 2, "max_power_kw": 6},
+        "assets": [{"id": "car", "name": "Car", "kind": "car",
+                    "soc_entity": "sensor.late_soc", "target_soc": 80,
+                    "capacity_kwh": 30, "charge_efficiency": 0.9},
+                   {"id": "peer_car", "name": "Peer car", "kind": "car", "requested_kwh": 1}],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "variable_current",
+                      "asset": "car", "rated_power_kw": 3.6, "phase_count": 1,
+                      "voltage_v": 230, "min_current_a": 6, "max_current_a": 16,
+                      "current_step_a": 1, "control_owner": "multicharge",
+                      "physical_commissioned": True,
+                      "control_entity": "switch.late_drive",
+                      "current_control_entity": "number.late_current",
+                      "connected_entity": "binary_sensor.late_cable",
+                      "power_entity": "sensor.late_power", "energy_entity": "sensor.late_meter"},
+                     {"id": "peer", "name": "Peer", "kind": "on_off", "asset": "peer_car",
+                      "rated_power_kw": 2, "phase_count": 1, "control_owner": "multicharge",
+                      "physical_commissioned": True, "control_entity": "switch.peer_drive",
+                      "connected_entity": "binary_sensor.peer_cable",
+                      "power_entity": "sensor.peer_power", "energy_entity": "sensor.peer_meter"}],
+    })
+    commands = []
+
+    hass.states.async_set("switch.peer_drive", "off")
+    hass.states.async_set("binary_sensor.peer_cable", "on")
+    hass.states.async_set("sensor.peer_power", "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.peer_meter", "5", {"unit_of_measurement": "kWh"})
+
+    async def record(call):
+        commands.append(call.service)
+        if call.data.get("entity_id") in ("switch.peer_drive", ["switch.peer_drive"]):
+            on = call.service == "turn_on"
+            hass.states.async_set("switch.peer_drive", "on" if on else "off")
+            hass.states.async_set("sensor.peer_power", "1600" if on else "0",
+                                  {"unit_of_measurement": "W"})
+
+    for domain, service in (("switch", "turn_on"), ("switch", "turn_off"), ("number", "set_value")):
+        hass.services.async_register(domain, service, record)
+    entry = MockConfigEntry(domain=DOMAIN, title="Late source recovery",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    registry = er.async_get(hass)
+    uid = f"{DOMAIN}:charger:drive:power"
+    entity = registry.async_get_entity_id("sensor", DOMAIN, uid)
+    assert entity is not None
+
+    def cap():
+        return runtime.executor.capabilities()["drive"]
+
+    assert cap()["resident_default_reason"] == "NATIVE_SWITCH_UNAVAILABLE"
+    assert not cap()["resident_start_allowed"]
+    current = {"unit_of_measurement": "A", "min": 6, "max": 16, "step": 1}
+    for entity_id, value, attrs in (
+        ("number.late_current", "6", current),
+        ("sensor.late_soc", "50", {"unit_of_measurement": "%"}),
+        ("sensor.late_meter", "5", {"unit_of_measurement": "kWh"}),
+        ("switch.late_drive", "off", {}),
+        ("binary_sensor.late_cable", "on", {}),
+    ):
+        hass.states.async_set(entity_id, value, attrs)
+        await hass.async_block_till_done()
+        assert not cap()["resident_start_allowed"]
+    hass.states.async_set("sensor.late_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert cap()["resident_start_allowed"]
+    assert float(hass.states.get(entity).state) == 0
+    for entity_id, value, attrs in (
+        ("switch.late_drive", "off", {}),
+        ("number.late_current", "6", current),
+        ("binary_sensor.late_cable", "on", {}),
+        ("sensor.late_power", "0", {"unit_of_measurement": "W"}),
+    ):
+        hass.states.async_set(entity_id, "unavailable", attrs)
+        await hass.async_block_till_done()
+        assert not cap()["resident_start_allowed"]
+        hass.states.async_set(entity_id, value, attrs)
+        await hass.async_block_till_done()
+        assert cap()["resident_start_allowed"]
+        assert hass.data[DOMAIN][entry.entry_id] is runtime
+        assert registry.async_get_entity_id("sensor", DOMAIN, uid) == entity
+    assert commands == []
+    assert runtime.executor.completed_sessions() == []
+
+    # Unreadable managed peer reserves its full rating and a parallel slot.
+    # The independent charger can still start and stop within the site limit.
+    hass.states.async_set("switch.late_drive", "unavailable")
+    await hass.async_block_till_done()
+    assert not cap()["resident_start_allowed"]
+    assert runtime.executor.capabilities()["peer"]["resident_start_allowed"]
+    # Resident-local intent, not the legacy Force Charge command.
+    started = await runtime.executor.execute("peer", "manual_start")
+    assert started["status"] == "confirmed", started["reason"]
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.peer_drive").state == "on"
+    stopped = await runtime.executor.execute("peer", "manual_stop")
+    assert stopped["status"] == "confirmed", stopped["reason"]
+    await hass.async_block_till_done()
+    assert commands == ["turn_on", "turn_off"]
+    hass.states.async_set("switch.late_drive", "off")
+    await hass.async_block_till_done()
+    assert cap()["resident_start_allowed"]
+    assert commands == ["turn_on", "turn_off"]
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_installed_declared_origin_updates_semantic_bridge_without_reload(hass: HomeAssistant, freezer):
+    """A selected semantic bridge has one explicit native evidence dependency."""
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 1, 10, 1, tzinfo=timezone.utc)
+    freezer.move_to(at)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Origin", "mode": "Automatic",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [{"id": "car", "name": "Car", "kind": "car", "requested_kwh": 1}],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "on_off",
+                      "asset": "car", "rated_power_kw": 2, "phase_count": 1,
+                      "control_owner": "multicharge", "physical_commissioned": True,
+                      "control_entity": "switch.origin_drive",
+                      "connected_entity": "sensor.semantic_cable",
+                      "power_entity": "sensor.origin_power", "energy_entity": "sensor.origin_meter"}],
+    })
+    hass.states.async_set("switch.origin_drive", "off")
+    hass.states.async_set("sensor.origin_power", "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.origin_meter", "5", {"unit_of_measurement": "kWh"})
+    entry = MockConfigEntry(domain=DOMAIN, title="Origin recovery",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    charger = runtime.configuration["chargers"][0]
+    # The bridge is itself published late; the existing subscription must
+    # discover its declared origin without another config-entry setup.
+    attrs = {"source_type": "native_charger_status", "source_entity_id": "sensor.origin_status",
+             "raw_status": "Preparing"}
+    hass.states.async_set("sensor.semantic_cable", "connected", attrs)
+    await hass.async_block_till_done()
+    cap = runtime.executor.capabilities()["drive"]
+    # The configured kWh goal requires a qualified physical connection.
+    # An explicitly requested finite switch-only duration is independent.
+    assert cap["resident_default_kind"] == "goal"
+    assert cap["resident_default_reason"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["energy"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["duration"] == "READY"
+    denied = await runtime.executor.execute("drive", "manual_start")
+    assert denied["status"] == "rejected"
+    assert denied["reason"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    hass.states.async_set("sensor.origin_status", "Preparing")
+    await hass.async_block_till_done()
+    assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    first = runtime.executor.connection_confirmation(charger, at)
+    assert first is not None
+    before = runtime.performance_snapshot()["full_refresh"]["count"]
+    freezer.move_to(at + timedelta(seconds=5))
+    hass.states.async_set("sensor.origin_status", "unavailable")
+    await hass.async_block_till_done()
+    assert runtime.performance_snapshot()["full_refresh"]["count"] > before
+    assert runtime.observations["chargers"]["drive"]["connected"].quality == "unavailable"
+    cap = runtime.executor.capabilities()["drive"]
+    assert cap["resident_default_reason"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["energy"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["duration"] == "READY"
+    freezer.move_to(at + timedelta(seconds=10))
+    hass.states.async_set("sensor.origin_status", "Preparing")
+    await hass.async_block_till_done()
+    assert runtime.observations["chargers"]["drive"]["connected"].value is True
+    assert runtime.executor.capabilities()["drive"]["resident_default_reason"] == "READY"
+    next_epoch = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=10))
+    assert next_epoch["connected_at"] != first["connected_at"]
+
+    # A normal represented native substate update retains the same plug.
+    freezer.move_to(at + timedelta(seconds=15))
+    hass.states.async_set("sensor.origin_status", "Charging")
+    hass.states.async_set("sensor.semantic_cable", "connected",
+                          {**attrs, "raw_status": "Charging"})
+    await hass.async_block_till_done()
+    represented = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=15))
+    assert represented["connected_at"] == next_epoch["connected_at"]
+
+    # A native disconnect/reconnect can be entirely coalesced out of the
+    # semantic bridge. Old confirmation must not survive the round-trip.
+    assert runtime.executor.confirm_current_connection("drive", at=at + timedelta(seconds=15))["status"] == "confirmed"
+    freezer.move_to(at + timedelta(seconds=20))
+    hass.states.async_set("sensor.origin_status", "Available")
+    freezer.move_to(at + timedelta(seconds=21))
+    hass.states.async_set("sensor.origin_status", "Charging")
+    await hass.async_block_till_done()
+    recovered = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=21))
+    assert recovered["connected_at"] != represented["connected_at"]
+    assert recovered["basis"] == "user_assignment"
+
+    # Divergence visible in a refresh also breaks the old identity even
+    # though the bridge's own state and last_changed never changed.
+    freezer.move_to(at + timedelta(seconds=25))
+    hass.states.async_set("sensor.origin_status", "Available")
+    await hass.async_block_till_done()
+    assert not runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    assert runtime.observations["chargers"]["drive"]["connected"].reason == "BRIDGE_SOURCE_STATUS_DIVERGED"
+    freezer.move_to(at + timedelta(seconds=26))
+    hass.states.async_set("sensor.origin_status", "Charging")
+    await hass.async_block_till_done()
+    after_gap = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=26))
+    assert after_gap["connected_at"] != recovered["connected_at"]
+    assert runtime.executor.capabilities()["drive"]["resident_default_reason"] == "READY"
+    assert runtime.executor.session_snapshot() == {}
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -3854,7 +4091,20 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
     }))
     runtime.statistics_namespace = "split-entry"
     civil_day = whole_start.astimezone(ZoneInfo(hass.config.time_zone)).date()
+    # A previous empty raw-history check is not permanent negative evidence.
+    # Recover the actual native statistics on this explicit read.
+    from custom_components.robotix_multicharge.history import _cost_bucket
+    day_key = civil_day.isoformat()
+    empty = _cost_bucket()
+    empty["expected_seconds"] = 86400
+    original = {"controller": {"site": empty}, "charger": {}, "asset": {}}
+    runtime._cost_time_zone = hass.config.time_zone
+    runtime._daily_costs[day_key] = original
+    runtime._archive_checked_days.add(day_key)
+    runtime._closed_cost_days.add(day_key)
     projection = await runtime.read_finance_period(civil_day, civil_day)
+    assert runtime._daily_costs[day_key] is original
+    assert empty["observed_seconds"] == 0
     site_row = projection["period_costs"]["controller"]["site"]["selected"]
     asset_row = projection["period_costs"]["asset"]["retired_vehicle"]["selected"]
     assert site_row["observed_energy_kwh"] == pytest.approx(3.0)

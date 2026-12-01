@@ -2557,6 +2557,78 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.executor.effective_charger(charger)["max_current_a"], 16)
         self.assertEqual(services.calls, [])
 
+    async def test_late_native_controls_requalify_without_reload_or_write(self):
+        rt, states, services = rig(group_kw=7.5, mode="Automatic")
+        charger = rt.configuration["chargers"][0]
+        charger.update(kind="variable_current", rated_power_kw=3.68,
+                       voltage_v=230, phase_count=1, min_current_a=6,
+                       max_current_a=16, current_step_a=1,
+                       current_control_entity="number.charge_limit")
+        switch_id, power_id, cable_id = (charger[k] for k in (
+            "control_entity", "power_entity", "connected_entity"))
+        original = {key: states.pop(key) for key in (switch_id, power_id, cable_id)}
+        ex = rt.executor
+        def capability():
+            rt.refresh()
+            return ex.capabilities()["evse"]
+
+        self.assertEqual(capability()["resident_default_reason"], "NATIVE_SWITCH_UNAVAILABLE")
+        states[switch_id] = original[switch_id]
+        self.assertFalse(capability()["resident_start_allowed"])
+        states[cable_id] = original[cable_id]
+        self.assertFalse(capability()["resident_start_allowed"])
+        native = state(6, "A")
+        native.attributes.update(min=6, max=16, step=1)
+        states["number.charge_limit"] = native
+        self.assertFalse(capability()["resident_start_allowed"])
+        states[power_id] = original[power_id]
+        self.assertTrue(capability()["resident_start_allowed"])
+        states[switch_id] = state("unavailable")
+        self.assertEqual(capability()["resident_default_reason"], "NATIVE_SWITCH_UNAVAILABLE")
+        states[switch_id] = original[switch_id]
+        self.assertTrue(capability()["resident_start_allowed"])
+        self.assertEqual(services.calls, [])
+
+    async def test_unselected_connection_never_queries_native_state_with_none(self):
+        rt, states, services = rig()
+        charger = rt.configuration["chargers"][0]
+        charger.pop("connected_entity")
+
+        def get(entity_id):
+            # Real HA StateMachine.get requires a string, unlike dict.get.
+            self.assertIsInstance(entity_id, str)
+            return states.get(entity_id)
+
+        rt.hass.states.get = get
+        at = datetime.now(timezone.utc)
+        self.assertIsNone(rt.executor.connection_confirmation(charger, at))
+        self.assertEqual(services.calls, [])
+
+    async def test_observed_origin_outage_replaces_unchanged_bridge_epoch(self):
+        rt, states, services = rig()
+        charger = rt.configuration["chargers"][0]
+        charger["connected_entity"] = "sensor.bridge"
+        bridge = state("connected")
+        native = state("Preparing")
+        bridge.attributes.update(source_type="native_charger_status",
+                                 source_entity_id="sensor.native", raw_status="Preparing")
+        states.update({"sensor.bridge": bridge, "sensor.native": native})
+        at = datetime.now(timezone.utc)
+        ex = rt.executor
+        first = ex.connection_confirmation(charger, at)
+        self.assertIsNotNone(first)
+        ex.invalidate_connection_origin(charger)
+        native.state = "unavailable"
+        self.assertIsNone(ex.connection_confirmation(charger, at))
+        native.state = "Preparing"
+        native.last_updated = at + timedelta(seconds=1)
+        native.last_changed = native.last_updated
+        result = ex.connection_confirmation(charger, at + timedelta(seconds=1))
+        self.assertIsNotNone(result)
+        self.assertNotEqual(first["connected_at"], result["connected_at"])
+        self.assertEqual(ex.connection_confirmation(charger, at + timedelta(seconds=2)), result)
+        self.assertEqual(services.calls, [])
+
     async def test_wrong_native_current_unit_rejected_before_service(self):
         rt, states, services = rig(group_kw=3.6)
         charger = rt.configuration["chargers"][0]
@@ -3423,6 +3495,52 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("evse", rt.executor._start_pending)
         rt.executor.schedule_pending_protection(asyncio.create_task, "binary_sensor.other_cable")
         rt.executor.schedule_pending_protection(asyncio.create_task, "binary_sensor.other_cable")
+        await asyncio.sleep(0.03)
+        self.assertEqual(states["switch.other"].state, "off")
+        self.assertFalse(first.done())
+        await first
+        await asyncio.gather(*rt.executor._source_stop_tasks.values())
+        self.assertEqual(sum(call[1] == "turn_off" and call[2]["entity_id"] == "switch.other"
+                             for call in services.calls), 1)
+
+    async def test_peer_bridge_origin_dispatches_stop_during_pending_start(self):
+        rt, states, services = rig(group_kw=8)
+        rt.configuration["controller"]["max_parallel"] = 2
+        rt.configuration["chargers"].append({
+            "id": "other", "name": "Other", "kind": "on_off",
+            "rated_power_kw": 2, "phase_count": 1, "control_owner": "multicharge",
+            "physical_commissioned": True, "control_entity": "switch.other",
+            "power_entity": "sensor.other_power", "connected_entity": "sensor.other_bridge",
+        })
+        states["switch.other"] = state("on")
+        states["sensor.other_power"] = state(1600, "W")
+        bridge = state("connected")
+        bridge.attributes.update(source_type="native_charger_status",
+                                 source_entity_id="sensor.other_native", raw_status="Preparing")
+        states["sensor.other_bridge"] = bridge
+        states["sensor.other_native"] = state("Available")
+        original = services.async_call
+        async def readback(domain, service, data, **kwargs):
+            if data["entity_id"] == "switch.other":
+                services.calls.append((domain, service, dict(data), True, None))
+                states["switch.other"].state = "off"
+                states["sensor.other_power"].state = "0"
+                states["sensor.other_power"].last_updated = datetime.now(timezone.utc)
+            else:
+                await original(domain, service, data, **kwargs)
+        services.reconcile_observations = False
+        services.async_call = readback
+        first = asyncio.create_task(rt.executor.execute("evse", "start", readback_seconds=0.6))
+        for _ in range(80):
+            if rt.executor._start_pending:
+                break
+            await asyncio.sleep(0.005)
+        self.assertIn("evse", rt.executor._start_pending)
+        rt.executor.schedule_pending_protection(asyncio.create_task, "sensor.unrelated")
+        await asyncio.sleep(0)
+        self.assertEqual(states["switch.other"].state, "on")
+        rt.executor.schedule_pending_protection(asyncio.create_task, "sensor.other_native")
+        rt.executor.schedule_pending_protection(asyncio.create_task, "sensor.other_native")
         await asyncio.sleep(0.03)
         self.assertEqual(states["switch.other"].state, "off")
         self.assertFalse(first.done())

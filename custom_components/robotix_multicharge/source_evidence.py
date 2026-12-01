@@ -183,31 +183,53 @@ def live_price(hass, entity_id: str | None, now: datetime):
                     "CURRENT_PRICE_ONLY"), currency
 
 
+def native_connection_origin(entity_id, state):
+    """Only the existing explicitly declared semantic native-status bridge."""
+    attrs = getattr(state, "attributes", {}) or {}
+    origin = attrs.get("source_entity_id")
+    if (attrs.get("source_type") == "native_charger_status"
+            and isinstance(origin, str) and origin.startswith("sensor.")
+            and origin != entity_id):
+        return origin
+    return None
+
+
+def native_connection_matches(bridge, origin):
+    raw = (getattr(bridge, "attributes", {}) or {}).get("raw_status")
+    return (origin is not None and isinstance(raw, str)
+            and raw.strip().casefold() == str(origin.state).strip().casefold())
+
+
+def native_connection_gap(bridge, old, new):
+    """Recognize loss or a round-trip not represented by the semantic bridge."""
+    if any(s is None or s.state in ("unknown", "unavailable", "") for s in (old, new)):
+        return True
+    # A bridge which has just caught up with a normal substate change is
+    # not evidence of an unrepresented round-trip. Its update cannot predate
+    # that native transition; a retained older bridge can.
+    return (native_connection_matches(bridge, new)
+            and not native_connection_matches(bridge, old)
+            and bridge.last_updated < new.last_updated)
+
+
 def connection(hass, entity_id: str | None, now: datetime, *,
                connected_states=None, disconnected_states=None) -> Evidence:
     obj, evidence = _state(hass, entity_id, now, timedelta(minutes=30))
-    if obj is None and evidence.reason == "SOURCE_STALE":
-        # A site-owned semantic cable template can remain *unchanged* in HA
-        # even while its native hardware source reports an identical physical
-        # state periodically. Never freshen it with now(); instead require an
-        # actually fresh native source and exact matching raw source status.
-        # Unknown manual-confirmation templates do NOT qualify by this path.
-        bridge = hass.states.get(entity_id)
-        attrs = getattr(bridge, "attributes", {}) or {}
-        origin_id = attrs.get("source_entity_id")
-        if (attrs.get("source_type") == "native_charger_status"
-                and isinstance(origin_id, str)
-                and origin_id.startswith("sensor.")
-                and origin_id != entity_id):
+    if obj is not None or evidence.reason == "SOURCE_STALE":
+        # A declared native-status bridge is evidence only while its actual
+        # origin is qualified and agrees, even if the bridge itself just
+        # reported. Do not mask an origin outage during a provider restart.
+        # An explicitly unavailable bridge cannot be revived by its origin.
+        # Manual-confirmation templates do not qualify by this path.
+        bridge = obj if obj is not None else hass.states.get(entity_id)
+        origin_id = native_connection_origin(entity_id, bridge)
+        if origin_id:
             origin, observed = _state(
                 hass, origin_id, now, timedelta(minutes=30)
             )
             if origin is None:
                 return observed
-            original_raw = attrs.get("raw_status")
-            if (not isinstance(original_raw, str)
-                    or original_raw.strip().casefold()
-                    != str(origin.state).strip().casefold()):
+            if not native_connection_matches(bridge, origin):
                 return Evidence(
                     None, "invalid", observed.observed_at,
                     "BRIDGE_SOURCE_STATUS_DIVERGED",

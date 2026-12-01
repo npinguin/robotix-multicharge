@@ -138,7 +138,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         print(f"BROWSER PASS {label}: reviewed native setup, observed session, busy refusal and retry")
         return
     if view == "manual":
-        required = ("direct", "adjusted", "opensWithoutWrite", "bounded", "active", "sameControl", "stopped", "automatic", "denied", "cancelled", "liveDraft")
+        required = ("direct", "adjusted", "opensWithoutWrite", "bounded", "active", "sameControl", "stopped", "automatic", "denied", "cancelled", "liveDraft", "capabilityRecovery")
         if not all(row.get(key) is True for key in required):
             raise AssertionError(f"{label}: manual resident journey failed: {row}")
         if upgrade_tag and row.get("upgradeVersion") is not True:

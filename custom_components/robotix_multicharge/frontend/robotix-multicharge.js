@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.40";
+const MC_FRONTEND_VERSION="0.1.41";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -1504,6 +1504,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     for(const row of [cfg.controller,...(cfg.assets||[]),...(cfg.chargers||[])]){
       for(const [key,value] of Object.entries(row||{}))
         if(key.endsWith("_entity")&&typeof value==="string")ids.add(value);
+      const connected=row?.connected_entity;
+      const attrs=this._hass?.states?.[connected]?.attributes;
+      const origin=attrs?.source_entity_id;
+      if(attrs?.source_type==="native_charger_status"&&typeof origin==="string"&&
+          origin.startsWith("sensor.")&&origin!==connected)ids.add(origin);
     }
     for(const row of [refs.controller,...Object.values(refs.assets||{}),
                       ...Object.values(refs.chargers||{})])
@@ -1583,7 +1588,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._refreshTimer=null;
       if(this._loading){this._refreshPending=true;return;}
       this._last=0;this.load();
-    },this._error?5000:Math.max(350, 2500-(Date.now()-this._last)));
+    },this._noEntry?30000:this._error?5000:Math.max(350, 2500-(Date.now()-this._last)));
     // Does nothing in browsers; lets the source-only Node fixture exit.
     this._refreshTimer?.unref?.();
   }
@@ -1791,7 +1796,10 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._filter="";this.rememberViewPreferences();this._refreshPending=true;
       }
       this._last=Date.now();
-      if(!this._noEntry)this._refreshPending=true;
+      // The config entry can still be loading or temporarily reloading.
+      // Reuse the one existing bounded read retry even without HA state
+      // changes; never retry a physical command or touch another integration.
+      this._refreshPending=true;
     }finally{
       this._loading=false;this.passiveRender();
       if(!this._detached&&this._refreshPending){

@@ -575,6 +575,16 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     card._tab="Chargeable Assets";card.render();
     const root=card.shadowRoot,button=name=>[...root.querySelectorAll("button")].find(x=>x.textContent===name);
     const field=label=>[...root.querySelectorAll(".manual-editor .field")].find(x=>x.querySelector("label")?.textContent===label)?.querySelector("input, select");
+    // A real open browser must show an unavailable native capability without
+    // removing its resident control or issuing any command on recovery.
+    cap.resident_start_allowed=false;cap.resident_default_reason="NATIVE_SWITCH_UNAVAILABLE";
+    await card.load();
+    const unavailable=button("Start charging");
+    const visibleBlocked=!!unavailable&&unavailable.disabled&&!!unavailable.title&&unavailable.getBoundingClientRect().height>0;
+    unavailable?.click();
+    cap.resident_start_allowed=true;cap.resident_default_reason="READY";
+    await card.load();
+    const capabilityRecovery=visibleBlocked&&commands.length===0&&!!button("Start charging")&&!button("Start charging").disabled;
     button("Start charging").click();
     await new Promise(resolve=>setTimeout(resolve,100));
     const direct=commands.length===1&&commands[0].action==="manual_start"&&commands[0].duration_minutes===undefined&&commands[0].current_a===undefined&&!root.querySelector(".manual-editor");
@@ -621,7 +631,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const cancelAvailable=!!manualCancel&&!manualCancel.disabled&&manualCancel.getBoundingClientRect().height>0;
     if(cancelAvailable)manualCancel.click();
     const cancelled=cancelAvailable&&commands.length===7&&!root.querySelector(".manual-editor")&&!card._manualDrafts[c.id];
-    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,adjusted,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,liveDraft,upgradeVersion});
+    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,adjusted,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,liveDraft,capabilityRecovery,upgradeVersion});
     return;
   }
   if(view==="goal"){
