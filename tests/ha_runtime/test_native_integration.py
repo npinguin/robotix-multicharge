@@ -2143,6 +2143,88 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.asyncio
+async def test_installed_late_native_controls_recover_without_reload(hass: HomeAssistant):
+    """Native source lifecycle, not provider management or physical acceptance."""
+    from homeassistant.helpers import entity_registry as er
+
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Recovery", "mode": "Automatic",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [{"id": "car", "name": "Car", "kind": "car",
+                    "soc_entity": "sensor.late_soc", "target_soc": 80,
+                    "capacity_kwh": 30, "charge_efficiency": 0.9}],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "variable_current",
+                      "asset": "car", "rated_power_kw": 3.6, "phase_count": 1,
+                      "voltage_v": 230, "min_current_a": 6, "max_current_a": 16,
+                      "current_step_a": 1, "control_owner": "multicharge",
+                      "physical_commissioned": True,
+                      "control_entity": "switch.late_drive",
+                      "current_control_entity": "number.late_current",
+                      "connected_entity": "binary_sensor.late_cable",
+                      "power_entity": "sensor.late_power", "energy_entity": "sensor.late_meter"}],
+    })
+    commands = []
+
+    async def record(call):
+        commands.append(call.service)
+
+    for domain, service in (("switch", "turn_on"), ("switch", "turn_off"), ("number", "set_value")):
+        hass.services.async_register(domain, service, record)
+    entry = MockConfigEntry(domain=DOMAIN, title="Late source recovery",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    registry = er.async_get(hass)
+    uid = f"{DOMAIN}:charger:drive:power"
+    entity = registry.async_get_entity_id("sensor", DOMAIN, uid)
+    assert entity is not None
+
+    def cap():
+        return runtime.executor.capabilities()["drive"]
+
+    assert cap()["resident_default_reason"] == "NATIVE_SWITCH_UNAVAILABLE"
+    assert not cap()["resident_start_allowed"]
+    current = {"unit_of_measurement": "A", "min": 6, "max": 16, "step": 1}
+    for entity_id, value, attrs in (
+        ("number.late_current", "6", current),
+        ("sensor.late_soc", "50", {"unit_of_measurement": "%"}),
+        ("sensor.late_meter", "5", {"unit_of_measurement": "kWh"}),
+        ("switch.late_drive", "off", {}),
+        ("binary_sensor.late_cable", "on", {}),
+    ):
+        hass.states.async_set(entity_id, value, attrs)
+        await hass.async_block_till_done()
+        assert not cap()["resident_start_allowed"]
+    hass.states.async_set("sensor.late_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert cap()["resident_start_allowed"]
+    assert float(hass.states.get(entity).state) == 0
+    for entity_id, value, attrs in (
+        ("switch.late_drive", "off", {}),
+        ("number.late_current", "6", current),
+        ("binary_sensor.late_cable", "on", {}),
+        ("sensor.late_power", "0", {"unit_of_measurement": "W"}),
+    ):
+        hass.states.async_set(entity_id, "unavailable", attrs)
+        await hass.async_block_till_done()
+        assert not cap()["resident_start_allowed"]
+        hass.states.async_set(entity_id, value, attrs)
+        await hass.async_block_till_done()
+        assert cap()["resident_start_allowed"]
+        assert hass.data[DOMAIN][entry.entry_id] is runtime
+        assert registry.async_get_entity_id("sensor", DOMAIN, uid) == entity
+    assert commands == []
+    assert runtime.executor.completed_sessions() == []
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 @pytest.mark.parametrize(("source_first", "lower_grant", "binding_loss"), [
     (False, False, False), (True, False, False), (True, True, False), (True, True, True),
 ])
