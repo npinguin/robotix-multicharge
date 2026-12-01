@@ -221,22 +221,33 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
                 or (expected_revision is not None and
                     expected_revision != configuration_revision(desired))):
             raise ValueError("stale_settings")
-        if "ready_by_local" in changes:
-            # Transport-only wall clock; persist the existing aware anchor.
-            if scope != "asset" or action != "save" or "ready_by" in changes:
+        local_fields = ("ready_by", "expires_at", "earliest_start_at", "expected_connection_at")
+        if any(field + "_local" in changes for field in local_fields):
+            # One transport-only wall-clock resolver; persist the existing
+            # aware Config Entry values, not a second local-time model.
+            if scope != "asset" or action != "save":
                 raise ValueError("invalid_schedule")
             changes = dict(changes)
-            local = changes.pop("ready_by_local")
-            wall = datetime.fromisoformat(local)
-            if wall.tzinfo is not None:
-                raise ValueError("invalid_schedule")
             zone = ZoneInfo(hass.config.time_zone)
-            first, second = wall.replace(tzinfo=zone, fold=0), wall.replace(tzinfo=zone, fold=1)
-            if first.utcoffset() != second.utcoffset():
-                raise ValueError("deadline_dst_unresolved")
-            if changes.get("ready_by_repeat", "none") == "none" and first <= datetime.now(zone):
-                raise ValueError("deadline_must_be_future")
-            changes["ready_by"] = first.isoformat()
+            for field in local_fields:
+                key = field + "_local"
+                if key not in changes:
+                    continue
+                if field in changes:
+                    raise ValueError("invalid_schedule")
+                local = changes.pop(key)
+                if not isinstance(local, str):
+                    raise ValueError("invalid_schedule")
+                wall = datetime.fromisoformat(local)
+                if wall.tzinfo is not None:
+                    raise ValueError("invalid_schedule")
+                first, second = wall.replace(tzinfo=zone, fold=0), wall.replace(tzinfo=zone, fold=1)
+                if first.utcoffset() != second.utcoffset():
+                    raise ValueError("deadline_dst_unresolved")
+                if (field == "ready_by" and changes.get("ready_by_repeat", "none") == "none"
+                        and first <= datetime.now(zone)):
+                    raise ValueError("deadline_must_be_future")
+                changes[field] = first.isoformat()
         updated = (
             apply_dashboard_structure(
                 desired, scope, target_id, changes, action,
