@@ -1196,6 +1196,25 @@ async def test_new_asset_from_dashboard_gets_its_own_native_inputs(
     saved = entry.options["configuration"]["assets"][0]
     assert saved["ready_by_repeat"] == "daily"
     assert saved["target_soc"] == 80
+    # All owner date/time pickers reuse the existing native local-time writer.
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(hass.config.time_zone)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+        "earliest_start_at_local": "2026-12-03T21:15:00",
+        "expected_connection_at_local": "2026-12-03T19:00:00",
+    }, structural=True)
+    await hass.async_block_till_done()
+    saved = entry.options["configuration"]["assets"][0]
+    assert saved["earliest_start_at"] == datetime(2026, 12, 3, 21, 15, tzinfo=zone).isoformat()
+    assert saved["expected_connection_at"] == datetime(2026, 12, 3, 19, tzinfo=zone).isoformat()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    with pytest.raises(ValueError, match="invalid_schedule"):
+        await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+            "expected_connection_at_local": "2026-12-03T19:00:00+01:00",
+        }, structural=True)
+    assert entry.options["configuration"]["assets"][0] == saved
     for day in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
         entity_id = registry.async_get_entity_id(
             "select", DOMAIN, f"{DOMAIN}:asset:fresh_car:ready_day_{day}"

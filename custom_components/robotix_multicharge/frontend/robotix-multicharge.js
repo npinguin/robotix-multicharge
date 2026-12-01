@@ -716,9 +716,14 @@ function mcApexCommon(from,until,height,title,withPrice=false){
 }
 // Shared interval projection for both chart levels. Endpoints keep a single
 // quarter visible; null breaks separate genuinely missing intervals.
+function mcPlanDimension(data){
+  const controller=data.configuration?.controller||{};
+  const labels=controller.plan_label_mode||"both";
+  return data.plan_view_dimension||(labels==="both"?(controller.plan_color_by||"vehicle"):labels);
+}
 function mcPlanOwnerColor(data,assetId,chargerId){
   const config=data.configuration||{};
-  const byCharger=config.controller?.plan_color_by==="charger";
+  const byCharger=mcPlanDimension(data)==="charger";
   const color=mcOwnerColor(byCharger?"charger":"asset",byCharger?chargerId:assetId,
     config,data.plan_palette);
   return color.startsWith("var(")?"#757d87":color;
@@ -755,7 +760,7 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
   const visible=new Set(visibleChargers.map(c=>c.id));
   const config=data.configuration||{};
   const labels=config.controller?.plan_label_mode||"both";
-  const byCharger=labels==="charger"||(labels==="both"&&config.controller?.plan_color_by==="charger");
+  const byCharger=mcPlanDimension(data)==="charger";
   const groups=new Map();
   // Backend-owned disjoint portions replace their physical parent only for
   // rendering; never plot or add the physical quarter twice.
@@ -778,10 +783,9 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
       const ownerKey=byCharger?"charger:"+row.charger_id:assetId?"asset:"+assetId:"unidentified";
       const ownerLabel=byCharger?(knownCharger?.name||row.charger_id):
         (knownAsset?.name||assetId||mcTr("Vehicle unknown"));
-      const label=technical&&labels==="both"?
+      const label=technical&&labels==="both"&&!data.plan_view_dimension?
         mcPlanName({...row,asset_id:assetId},config,labels):ownerLabel;
-      const ownerColor=mcOwnerColor(byCharger?"charger":"asset",byCharger?row.charger_id:assetId,config,data.plan_palette);
-      const color=!byCharger&&!assetId?"#757d87":ownerColor.startsWith("var(")?"#757d87":ownerColor;
+      const color=!byCharger&&!assetId?"#757d87":mcPlanOwnerColor(data,assetId,row.charger_id);
       const meterAverage=index===2&&row.quality==="measured_energy_delta";
       const id=JSON.stringify([index,row.charger_id,assetId,meterAverage]);
       const seriesLabel=meterAverage?"Meter-derived average":!technical&&index===0?"Planned":!technical&&index===2?"Actual":status;
@@ -835,7 +839,7 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
       points.push({x:q.start,y:q.power},{x:q.end-1,y:q.power});
       if(intervals[i+1]?.start!==q.end)points.push({x:q.end,y:null});
     }
-    const base=usedNames.has(g.name)&&technical&&labels==="both"?g.name+" · "+((config.chargers||[]).find(c=>c.id===g.chargerId)?.name||mcTr("Unknown")):g.name;
+    const base=usedNames.has(g.name)&&technical&&labels==="both"&&!data.plan_view_dimension?g.name+" · "+((config.chargers||[]).find(c=>c.id===g.chargerId)?.name||mcTr("Unknown")):g.name;
     let name=base,ordinal=2;
     while(usedNames.has(name))name=base+" #"+ordinal++;
     usedNames.add(name);
@@ -2852,7 +2856,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     return card;
   }
   plan(container){
-    const d=this._data,c=d.configuration||{},controller=c.controller||{};
+    const d=this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data;
+    const c=d.configuration||{},controller=c.controller||{};
     const cars=c.assets||[],chargers=c.chargers||[];
     const labelMode=controller.plan_label_mode||"both";
     const colorBy=controller.plan_color_by||"vehicle";
@@ -2884,6 +2889,14 @@ class RobotixMultiChargeCard extends HTMLElement {
     filter.addEventListener("change",()=>{this.selectViewRange(this._day,filter.value);});
     day.append(filter);
     if(this._filter)day.append(mcButton("All chargers",()=>this.selectViewRange(this._day,"")));
+    const perspective=mcEl("select");
+    perspective.setAttribute("aria-label",mcTr("Group by"));
+    for(const [value,title] of [["vehicle","Vehicle"],["charger","Charger"]]){
+      const option=mcEl("option","",mcTr(title));option.value=value;perspective.append(option);
+    }
+    perspective.value=mcPlanDimension(d);
+    perspective.addEventListener("change",()=>{this._planPerspective=perspective.value;this.render();});
+    day.append(perspective);
     container.append(day);
     const visibleCosts=[[d.view_planned_cost,"Planned charging cost"],
         [forecastVisible?d.view_indicative_cost:null,"Indicative charging cost"]]
@@ -3346,7 +3359,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     });
   }
   vehicleSummary(card,asset,charger){
-    const d=this._data,obs=d.observations?.assets?.[asset.id]||{};
+    const d=this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,obs=d.observations?.assets?.[asset.id]||{};
     const chargerState=d.charger_states?.[charger?.id];
     const connection=charger?mcTr(chargerState?.connection_state==="asset_connected"?"Connected":
       chargerState?.connection_state==="no_asset_connected"?"Disconnected":"Connection unknown"):mcTr("Not assigned");
@@ -3451,7 +3464,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     technical.append(metrics);
     if((goal.timeline_windows||[]).length&&
         (!goal.conditional||this._data.configuration?.controller?.show_indicative_forecast!==false))
-      this.goalTimeline(this._tab==="Charging Plan"?result:technical,goal,mcPlanOwnerColor(this._data,asset.id,charger.id));
+      this.goalTimeline(this._tab==="Charging Plan"?result:technical,goal,mcPlanOwnerColor(this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,asset.id,charger.id));
     const timing=[];
     if(goal.next_charge_at)timing.push(mcTr("Next charge")+" · "+mcTime(goal.next_charge_at,this._data.timezone));
     if(goal.planned_finish_at)timing.push(mcTr("Planned finish")+" · "+mcTime(goal.planned_finish_at,this._data.timezone));
@@ -3894,7 +3907,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     const d=this._data;
     const card=mcEl("div","card object-card topic-card");card.setAttribute("data-mc-object","asset:"+a.id);const folds=mcEl("div");const charger=chargers.find(x=>x.asset===a.id);
     const obs=((d.observations||{}).assets||{})[a.id]||{};
-    const compact=this._detailLevel==="Basic"&&this.compactOwner(charger,a);
     const header=mcEl("div","row");header.append(mcIconLabel(mcEl("h3","",a.name),a.name,mcAssetIcon(a)),this.operationalIndicator(charger,a));
     if(this._open==="asset:"+a.id||this._goalEditor===a.id||this._scheduleEditor===a.id||
         this._assignmentEditor===a.id||this._batteryEditor===a.id||this._editingField.startsWith("asset:"+a.id+":"))card.className+=" expanded";
