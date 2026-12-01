@@ -2004,8 +2004,9 @@ async def test_dashboard_native_energy_source_mapping_no_shadow_settings(
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("bridge", [False, True])
 async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
-    hass: HomeAssistant, freezer,
+    hass: HomeAssistant, freezer, bridge,
 ):
     """End-to-end native HA time/events, one writer, no repeated resident actions."""
     from datetime import datetime, timezone
@@ -2027,14 +2028,27 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
                       "asset": "car", "rated_power_kw": 2, "phase_count": 1,
                       "control_owner": "multicharge", "physical_commissioned": True,
                       "control_entity": "switch.auto_drive",
-                      "connected_entity": "binary_sensor.auto_cable",
+                      "connected_entity": "sensor.auto_bridge" if bridge else "binary_sensor.auto_cable",
                       "power_entity": "sensor.auto_power", "energy_entity": "sensor.auto_meter"}],
     })
     def power(watts):
         hass.states.async_set("sensor.auto_power", str(watts), {"unit_of_measurement": "W"})
 
+    def cable(value):
+        if not bridge:
+            hass.states.async_set("binary_sensor.auto_cable", value)
+            return
+        hass.states.async_set("sensor.auto_origin", "Preparing" if value == "on" else value)
+        # Keep the semantic bridge unchanged across the native outage.
+        # The origin itself must revoke and later restore its qualification.
+        if value == "on":
+            hass.states.async_set("sensor.auto_bridge", "connected", {
+                "source_type": "native_charger_status", "source_entity_id": "sensor.auto_origin",
+                "raw_status": "Preparing",
+            })
+
     hass.states.async_set("switch.auto_drive", "off")
-    hass.states.async_set("binary_sensor.auto_cable", "on")
+    cable("on")
     hass.states.async_set("sensor.auto_soc", "50", {"unit_of_measurement": "%"})
     hass.states.async_set("sensor.auto_meter", "5", {"unit_of_measurement": "kWh"})
     power(0)
@@ -2076,7 +2090,7 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
         when = initial.replace(minute=minute)
         freezer.move_to(when)
         # Refresh independent provider evidence before the actual HA timer.
-        hass.states.async_set("binary_sensor.auto_cable", "on")
+        cable("on")
         hass.states.async_set("sensor.auto_soc", "50", {"unit_of_measurement": "%"})
         power(0)
         await hass.async_block_till_done()
@@ -2103,13 +2117,13 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
 
     await quarter(30)
     freezer.move_to(initial.replace(minute=31))
-    hass.states.async_set("binary_sensor.auto_cable", "unavailable")
+    cable("unavailable")
     await hass.async_block_till_done()
     assert hass.states.get("switch.auto_drive").state == "off"
     assert commands == ["turn_on", "turn_on", "turn_off"]
     assert not runtime.executor._inflight
     freezer.move_to(initial.replace(minute=32))
-    hass.states.async_set("binary_sensor.auto_cable", "on")
+    cable("on")
     await hass.async_block_till_done()
     assert commands[-1] == "turn_off"  # next eligible quarter owns admission
 
@@ -3994,7 +4008,20 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
     }))
     runtime.statistics_namespace = "split-entry"
     civil_day = whole_start.astimezone(ZoneInfo(hass.config.time_zone)).date()
+    # A previous empty raw-history check is not permanent negative evidence.
+    # Recover the actual native statistics on this explicit read.
+    from custom_components.robotix_multicharge.history import _cost_bucket
+    day_key = civil_day.isoformat()
+    empty = _cost_bucket()
+    empty["expected_seconds"] = 86400
+    original = {"controller": {"site": empty}, "charger": {}, "asset": {}}
+    runtime._cost_time_zone = hass.config.time_zone
+    runtime._daily_costs[day_key] = original
+    runtime._archive_checked_days.add(day_key)
+    runtime._closed_cost_days.add(day_key)
     projection = await runtime.read_finance_period(civil_day, civil_day)
+    assert runtime._daily_costs[day_key] is original
+    assert empty["observed_seconds"] == 0
     site_row = projection["period_costs"]["controller"]["site"]["selected"]
     asset_row = projection["period_costs"]["asset"]["retired_vehicle"]["selected"]
     assert site_row["observed_energy_kwh"] == pytest.approx(3.0)
