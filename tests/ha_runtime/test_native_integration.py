@@ -2168,10 +2168,11 @@ async def test_installed_late_native_controls_recover_without_reload(hass: HomeA
         shutil.copytree(source, installed)
     cfg = validate_configuration({
         "controller": {"id": "site", "name": "Recovery", "mode": "Automatic",
-                       "max_parallel": 1, "max_power_kw": 3.6},
+                       "max_parallel": 2, "max_power_kw": 6},
         "assets": [{"id": "car", "name": "Car", "kind": "car",
                     "soc_entity": "sensor.late_soc", "target_soc": 80,
-                    "capacity_kwh": 30, "charge_efficiency": 0.9}],
+                    "capacity_kwh": 30, "charge_efficiency": 0.9},
+                   {"id": "peer_car", "name": "Peer car", "kind": "car", "requested_kwh": 1}],
         "chargers": [{"id": "drive", "name": "Drive", "kind": "variable_current",
                       "asset": "car", "rated_power_kw": 3.6, "phase_count": 1,
                       "voltage_v": 230, "min_current_a": 6, "max_current_a": 16,
@@ -2180,12 +2181,27 @@ async def test_installed_late_native_controls_recover_without_reload(hass: HomeA
                       "control_entity": "switch.late_drive",
                       "current_control_entity": "number.late_current",
                       "connected_entity": "binary_sensor.late_cable",
-                      "power_entity": "sensor.late_power", "energy_entity": "sensor.late_meter"}],
+                      "power_entity": "sensor.late_power", "energy_entity": "sensor.late_meter"},
+                     {"id": "peer", "name": "Peer", "kind": "on_off", "asset": "peer_car",
+                      "rated_power_kw": 2, "phase_count": 1, "control_owner": "multicharge",
+                      "physical_commissioned": True, "control_entity": "switch.peer_drive",
+                      "connected_entity": "binary_sensor.peer_cable",
+                      "power_entity": "sensor.peer_power", "energy_entity": "sensor.peer_meter"}],
     })
     commands = []
 
+    hass.states.async_set("switch.peer_drive", "off")
+    hass.states.async_set("binary_sensor.peer_cable", "on")
+    hass.states.async_set("sensor.peer_power", "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.peer_meter", "5", {"unit_of_measurement": "kWh"})
+
     async def record(call):
         commands.append(call.service)
+        if call.data.get("entity_id") in ("switch.peer_drive", ["switch.peer_drive"]):
+            on = call.service == "turn_on"
+            hass.states.async_set("switch.peer_drive", "on" if on else "off")
+            hass.states.async_set("sensor.peer_power", "1600" if on else "0",
+                                  {"unit_of_measurement": "W"})
 
     for domain, service in (("switch", "turn_on"), ("switch", "turn_off"), ("number", "set_value")):
         hass.services.async_register(domain, service, record)
@@ -2236,6 +2252,25 @@ async def test_installed_late_native_controls_recover_without_reload(hass: HomeA
         assert registry.async_get_entity_id("sensor", DOMAIN, uid) == entity
     assert commands == []
     assert runtime.executor.completed_sessions() == []
+
+    # Unreadable managed peer reserves its full rating and a parallel slot.
+    # The independent charger can still start and stop within the site limit.
+    hass.states.async_set("switch.late_drive", "unavailable")
+    await hass.async_block_till_done()
+    assert not cap()["resident_start_allowed"]
+    assert runtime.executor.capabilities()["peer"]["resident_start_allowed"]
+    started = await runtime.executor.execute("peer", "start")
+    assert started["status"] == "confirmed", started
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.peer_drive").state == "on"
+    stopped = await runtime.executor.execute("peer", "stop")
+    assert stopped["status"] == "confirmed", stopped
+    await hass.async_block_till_done()
+    assert commands == ["turn_on", "turn_off"]
+    hass.states.async_set("switch.late_drive", "off")
+    await hass.async_block_till_done()
+    assert cap()["resident_start_allowed"]
+    assert commands == ["turn_on", "turn_off"]
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
