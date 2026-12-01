@@ -290,9 +290,18 @@ class MultiChargeRuntime:
             else:
                 days[today] = (days[today][0], cutoff)
         incomplete_days = self._incomplete_finance_days(days)
-        # Existing daily projections take precedence; native statistics may
-        # provide older closed days, read in the same 31-day bound as backfill.
-        missing = [day for day in days if day not in available and day != today]
+        # Observed and pending/partial original projections take precedence.
+        # A checked but wholly unobserved day is not permanent negative
+        # evidence: an explicit query may discover restored native statistics.
+        # Reuse the same bounded calendar windows, without mutating the cache.
+        missing = [
+            day for day in days if day != today and (
+                day not in available or (
+                    day not in self._archive_pending and day not in self._archive_partial
+                    and available[day]["controller"]["site"]["observed_seconds"] <= 0
+                )
+            )
+        ]
         single_archive = None
         while missing:
             # Consecutive date windows bound the native statistic time range
