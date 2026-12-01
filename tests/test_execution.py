@@ -2589,6 +2589,21 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(capability()["resident_start_allowed"])
         self.assertEqual(services.calls, [])
 
+    async def test_unselected_connection_never_queries_native_state_with_none(self):
+        rt, states, services = rig()
+        charger = rt.configuration["chargers"][0]
+        charger.pop("connected_entity")
+
+        def get(entity_id):
+            # Real HA StateMachine.get requires a string, unlike dict.get.
+            self.assertIsInstance(entity_id, str)
+            return states.get(entity_id)
+
+        rt.hass.states.get = get
+        at = datetime.now(timezone.utc)
+        self.assertIsNone(rt.executor.connection_confirmation(charger, at))
+        self.assertEqual(services.calls, [])
+
     async def test_observed_origin_outage_replaces_unchanged_bridge_epoch(self):
         rt, states, services = rig()
         charger = rt.configuration["chargers"][0]

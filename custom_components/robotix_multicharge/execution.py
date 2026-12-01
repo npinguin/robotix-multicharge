@@ -345,7 +345,7 @@ class NativeSwitchExecutor:
         """
         uid = charger["id"]
         entity = charger.get("connected_entity")
-        source = self.runtime.hass.states.get(entity)
+        source = self.runtime.hass.states.get(entity) if entity else None
         if observed.quality != "ok" or observed.value is not True:
             if observed.quality != "ok" and native_connection_origin(entity, source):
                 self.invalidate_connection_origin(charger)

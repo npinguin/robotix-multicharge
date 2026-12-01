@@ -2259,12 +2259,13 @@ async def test_installed_late_native_controls_recover_without_reload(hass: HomeA
     await hass.async_block_till_done()
     assert not cap()["resident_start_allowed"]
     assert runtime.executor.capabilities()["peer"]["resident_start_allowed"]
-    started = await runtime.executor.execute("peer", "start")
-    assert started["status"] == "confirmed", started
+    # Resident-local intent, not the legacy Force Charge command.
+    started = await runtime.executor.execute("peer", "manual_start")
+    assert started["status"] == "confirmed", started["reason"]
     await hass.async_block_till_done()
     assert hass.states.get("switch.peer_drive").state == "on"
-    stopped = await runtime.executor.execute("peer", "stop")
-    assert stopped["status"] == "confirmed", stopped
+    stopped = await runtime.executor.execute("peer", "manual_stop")
+    assert stopped["status"] == "confirmed", stopped["reason"]
     await hass.async_block_till_done()
     assert commands == ["turn_on", "turn_off"]
     hass.states.async_set("switch.late_drive", "off")
@@ -2308,7 +2309,16 @@ async def test_installed_declared_origin_updates_semantic_bridge_without_reload(
              "raw_status": "Preparing"}
     hass.states.async_set("sensor.semantic_cable", "connected", attrs)
     await hass.async_block_till_done()
-    assert not runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    cap = runtime.executor.capabilities()["drive"]
+    # The configured kWh goal requires a qualified physical connection.
+    # An explicitly requested finite switch-only duration is independent.
+    assert cap["resident_default_kind"] == "goal"
+    assert cap["resident_default_reason"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["energy"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["duration"] == "READY"
+    denied = await runtime.executor.execute("drive", "manual_start")
+    assert denied["status"] == "rejected"
+    assert denied["reason"] == "PHYSICAL_CONNECTION_UNVERIFIED"
     hass.states.async_set("sensor.origin_status", "Preparing")
     await hass.async_block_till_done()
     assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
@@ -2320,12 +2330,15 @@ async def test_installed_declared_origin_updates_semantic_bridge_without_reload(
     await hass.async_block_till_done()
     assert runtime.performance_snapshot()["full_refresh"]["count"] > before
     assert runtime.observations["chargers"]["drive"]["connected"].quality == "unavailable"
-    assert not runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    cap = runtime.executor.capabilities()["drive"]
+    assert cap["resident_default_reason"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["energy"] == "PHYSICAL_CONNECTION_UNVERIFIED"
+    assert cap["resident_goal_reasons"]["duration"] == "READY"
     freezer.move_to(at + timedelta(seconds=10))
     hass.states.async_set("sensor.origin_status", "Preparing")
     await hass.async_block_till_done()
     assert runtime.observations["chargers"]["drive"]["connected"].value is True
-    assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    assert runtime.executor.capabilities()["drive"]["resident_default_reason"] == "READY"
     next_epoch = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=10))
     assert next_epoch["connected_at"] != first["connected_at"]
 
@@ -2362,7 +2375,7 @@ async def test_installed_declared_origin_updates_semantic_bridge_without_reload(
     await hass.async_block_till_done()
     after_gap = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=26))
     assert after_gap["connected_at"] != recovered["connected_at"]
-    assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    assert runtime.executor.capabilities()["drive"]["resident_default_reason"] == "READY"
     assert runtime.executor.session_snapshot() == {}
     assert await hass.config_entries.async_unload(entry.entry_id)
 
