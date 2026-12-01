@@ -1487,6 +1487,30 @@ async function main(){
   assert.ok(!lifecycleCard.watchedEntities().includes("sensor.lifecycle_home"));
   lifecycleCard.disconnectedCallback();
 
+  // A dashboard opened before its runtime is ready must retry the read,
+  // with no state-event dependency, command replay or page reload.
+  const recoveringCard=new Card(),recoveryRequests=[];
+  let runtimeReady=false,retryCallback=null,retryDelay=null;
+  const realTimeout=global.setTimeout;
+  recoveringCard._hass={user:{is_admin:true},states:{},callWS:async req=>{
+    recoveryRequests.push(req);
+    if(!runtimeReady)throw Error("NO_CONFIG_ENTRY");
+    return lifecycleData;
+  }};
+  try{
+    global.setTimeout=(fn,delay)=>{retryCallback=fn;retryDelay=delay;return {unref(){}};};
+    await recoveringCard.load();
+    assert.equal(recoveringCard._noEntry,true);
+    assert.equal(retryDelay,30000);
+    assert.equal(typeof retryCallback,"function");
+    runtimeReady=true;
+    retryCallback();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(recoveringCard._noEntry,false);
+    assert.equal(recoveringCard._data,lifecycleData);
+    assert.ok(recoveryRequests.every(req=>req.type==="robotix_multicharge/get_plan"));
+  }finally{global.setTimeout=realTimeout;recoveringCard.disconnectedCallback();}
+
   // UC14-UX-INPUT-PERSISTENCE-01: passive HA/Sensor refresh must never
   // unmount an editor or discard a typed field, even after input blur.
   const typingData=JSON.parse(JSON.stringify(fixture));

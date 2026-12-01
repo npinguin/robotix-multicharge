@@ -402,6 +402,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     reconcile_frontend(hass, entry)
     await register_sidebar_panel(hass, entry)
     runtime._record_performance("setup_frontend", frontend_started)
+    # Provider states can arrive while HA forwards platforms and registers
+    # the panel. Reconcile the current sources once more before supervision,
+    # even with no tariff selected. Never start automatically from setup.
+    runtime.refresh()
     supervisor_started = perf_counter()
     await runtime.executor.supervise()
     runtime._record_performance("setup_supervision", supervisor_started)

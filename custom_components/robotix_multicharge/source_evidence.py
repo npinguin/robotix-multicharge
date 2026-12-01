@@ -186,13 +186,13 @@ def live_price(hass, entity_id: str | None, now: datetime):
 def connection(hass, entity_id: str | None, now: datetime, *,
                connected_states=None, disconnected_states=None) -> Evidence:
     obj, evidence = _state(hass, entity_id, now, timedelta(minutes=30))
-    if obj is None and evidence.reason == "SOURCE_STALE":
-        # A site-owned semantic cable template can remain *unchanged* in HA
-        # even while its native hardware source reports an identical physical
-        # state periodically. Never freshen it with now(); instead require an
-        # actually fresh native source and exact matching raw source status.
-        # Unknown manual-confirmation templates do NOT qualify by this path.
-        bridge = hass.states.get(entity_id)
+    if obj is not None or evidence.reason == "SOURCE_STALE":
+        # A declared native-status bridge is evidence only while its actual
+        # origin is qualified and agrees, even if the bridge itself just
+        # reported. Do not mask an origin outage during a provider restart.
+        # An explicitly unavailable bridge cannot be revived by its origin.
+        # Manual-confirmation templates do not qualify by this path.
+        bridge = obj if obj is not None else hass.states.get(entity_id)
         attrs = getattr(bridge, "attributes", {}) or {}
         origin_id = attrs.get("source_entity_id")
         if (attrs.get("source_type") == "native_charger_status"

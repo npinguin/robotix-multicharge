@@ -238,6 +238,32 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(connection(src, "sensor.semantic_cable", NOW).quality,
                          "stale")
 
+    def test_fresh_bridge_never_masks_native_origin_loss_or_divergence(self):
+        bridge = state("connected", source_type="native_charger_status",
+                       source_entity_id="sensor.native", raw_status="Preparing")
+        native = state("Preparing")
+        data = {"sensor.bridge": bridge, "sensor.native": native}
+        src = hass(data)
+        self.assertIs(connection(src, "sensor.bridge", NOW).value, True)
+        for value in ("unknown", "unavailable"):
+            native.state = value
+            denied = connection(src, "sensor.bridge", NOW)
+            self.assertEqual(denied.reason, "SOURCE_UNAVAILABLE")
+            self.assertIsNone(denied.value)
+        native.state = "Available"
+        self.assertEqual(connection(src, "sensor.bridge", NOW).reason,
+                         "BRIDGE_SOURCE_STATUS_DIVERGED")
+        native.state = "Preparing"
+        native.last_updated = NOW - timedelta(hours=1)
+        self.assertEqual(connection(src, "sensor.bridge", NOW).quality, "stale")
+        data.pop("sensor.native")
+        self.assertEqual(connection(src, "sensor.bridge", NOW).reason, "SOURCE_MISSING")
+        data["sensor.native"] = state("Preparing")
+        self.assertIs(connection(src, "sensor.bridge", NOW).value, True)
+        # Native recovery never overwrites an explicitly unavailable bridge.
+        bridge.state = "unavailable"
+        self.assertIsNone(connection(src, "sensor.bridge", NOW).value)
+
     def test_switch_on_is_not_physical_connection(self):
         obj = hass({
             "switch.plug": state("on"),

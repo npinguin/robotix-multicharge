@@ -2557,6 +2557,38 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.executor.effective_charger(charger)["max_current_a"], 16)
         self.assertEqual(services.calls, [])
 
+    async def test_late_native_controls_requalify_without_reload_or_write(self):
+        rt, states, services = rig(group_kw=7.5, mode="Automatic")
+        charger = rt.configuration["chargers"][0]
+        charger.update(kind="variable_current", rated_power_kw=3.68,
+                       voltage_v=230, phase_count=1, min_current_a=6,
+                       max_current_a=16, current_step_a=1,
+                       current_control_entity="number.charge_limit")
+        switch_id, power_id, cable_id = (charger[k] for k in (
+            "control_entity", "power_entity", "connected_entity"))
+        original = {key: states.pop(key) for key in (switch_id, power_id, cable_id)}
+        ex = rt.executor
+        def capability():
+            rt.refresh()
+            return ex.capabilities()["evse"]
+
+        self.assertEqual(capability()["resident_default_reason"], "NATIVE_SWITCH_UNAVAILABLE")
+        states[switch_id] = original[switch_id]
+        self.assertFalse(capability()["resident_start_allowed"])
+        states[cable_id] = original[cable_id]
+        self.assertFalse(capability()["resident_start_allowed"])
+        native = state(6, "A")
+        native.attributes.update(min=6, max=16, step=1)
+        states["number.charge_limit"] = native
+        self.assertFalse(capability()["resident_start_allowed"])
+        states[power_id] = original[power_id]
+        self.assertTrue(capability()["resident_start_allowed"])
+        states[switch_id] = state("unavailable")
+        self.assertEqual(capability()["resident_default_reason"], "NATIVE_SWITCH_UNAVAILABLE")
+        states[switch_id] = original[switch_id]
+        self.assertTrue(capability()["resident_start_allowed"])
+        self.assertEqual(services.calls, [])
+
     async def test_wrong_native_current_unit_rejected_before_service(self):
         rt, states, services = rig(group_kw=3.6)
         charger = rt.configuration["chargers"][0]

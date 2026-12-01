@@ -1583,7 +1583,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._refreshTimer=null;
       if(this._loading){this._refreshPending=true;return;}
       this._last=0;this.load();
-    },this._error?5000:Math.max(350, 2500-(Date.now()-this._last)));
+    },this._noEntry?30000:this._error?5000:Math.max(350, 2500-(Date.now()-this._last)));
     // Does nothing in browsers; lets the source-only Node fixture exit.
     this._refreshTimer?.unref?.();
   }
@@ -1791,7 +1791,10 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._filter="";this.rememberViewPreferences();this._refreshPending=true;
       }
       this._last=Date.now();
-      if(!this._noEntry)this._refreshPending=true;
+      // The config entry can still be loading or temporarily reloading.
+      // Reuse the one existing bounded read retry even without HA state
+      // changes; never retry a physical command or touch another integration.
+      this._refreshPending=true;
     }finally{
       this._loading=false;this.passiveRender();
       if(!this._detached&&this._refreshPending){
