@@ -29,7 +29,9 @@ from .configuration import (
 )
 from .const import DOMAIN
 from .runtime import MultiChargeRuntime, display_only_power_sources
-from .source_evidence import async_native_nordpool_prices, native_connection_origin
+from .source_evidence import (
+    async_native_nordpool_prices, native_connection_origin, native_connection_gap,
+)
 from .plan_query import register_plan_query
 from .command_query import register_command_query, register_settings_query, apply_pending_configuration
 from .history import reconcile_power_bindings
@@ -320,10 +322,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                             runtime.executor.invalidate_connection_origin(charger)
                     runtime.executor.observe_connection_event(charger, old, new)
                 elif entity == bridge_origins.get(charger["id"]):
-                    # An explicitly observed native outage breaks continuity
-                    # even when the semantic bridge retains its old state.
-                    if (new is None or new.state in ("unknown", "unavailable", "")
-                            or old is None or old.state in ("unknown", "unavailable", "")):
+                    # A native outage or unrepresented round-trip breaks
+                    # continuity even when the bridge retains its old state.
+                    if native_connection_gap(hass.states.get(connected), old, new):
                         runtime.executor.invalidate_connection_origin(charger)
             if origins_changed:
                 resubscribe_sources()

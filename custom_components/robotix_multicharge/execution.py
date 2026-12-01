@@ -336,12 +336,15 @@ class NativeSwitchExecutor:
         restart clear the transient epoch; no previous identity is persisted.
         """
         uid = charger["id"]
-        if observed.quality != "ok" or observed.value is not True:
-            self._plug_epochs.pop(uid, None)
-            self._plug_confirmations.pop(uid, None)
-            return None
         entity = charger.get("connected_entity")
         source = self.runtime.hass.states.get(entity)
+        if observed.quality != "ok" or observed.value is not True:
+            if observed.quality != "ok" and native_connection_origin(entity, source):
+                self.invalidate_connection_origin(charger)
+            else:
+                self._plug_epochs.pop(uid, None)
+                self._plug_confirmations.pop(uid, None)
+            return None
         changed = getattr(source, "last_changed", None)
         if not isinstance(changed, datetime) or changed.utcoffset() is None:
             self._plug_epochs.pop(uid, None)

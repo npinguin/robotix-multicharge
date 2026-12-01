@@ -2328,6 +2328,41 @@ async def test_installed_declared_origin_updates_semantic_bridge_without_reload(
     assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
     next_epoch = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=10))
     assert next_epoch["connected_at"] != first["connected_at"]
+
+    # A normal represented native substate update retains the same plug.
+    freezer.move_to(at + timedelta(seconds=15))
+    hass.states.async_set("sensor.origin_status", "Charging")
+    hass.states.async_set("sensor.semantic_cable", "connected",
+                          {**attrs, "raw_status": "Charging"})
+    await hass.async_block_till_done()
+    represented = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=15))
+    assert represented["connected_at"] == next_epoch["connected_at"]
+
+    # A native disconnect/reconnect can be entirely coalesced out of the
+    # semantic bridge. Old confirmation must not survive the round-trip.
+    assert runtime.executor.confirm_current_connection("drive", at=at + timedelta(seconds=15))["status"] == "confirmed"
+    freezer.move_to(at + timedelta(seconds=20))
+    hass.states.async_set("sensor.origin_status", "Available")
+    freezer.move_to(at + timedelta(seconds=21))
+    hass.states.async_set("sensor.origin_status", "Charging")
+    await hass.async_block_till_done()
+    recovered = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=21))
+    assert recovered["connected_at"] != represented["connected_at"]
+    assert recovered["basis"] == "user_assignment"
+
+    # Divergence visible in a refresh also breaks the old identity even
+    # though the bridge's own state and last_changed never changed.
+    freezer.move_to(at + timedelta(seconds=25))
+    hass.states.async_set("sensor.origin_status", "Available")
+    await hass.async_block_till_done()
+    assert not runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    assert runtime.observations["chargers"]["drive"]["connected"].reason == "BRIDGE_SOURCE_STATUS_DIVERGED"
+    freezer.move_to(at + timedelta(seconds=26))
+    hass.states.async_set("sensor.origin_status", "Charging")
+    await hass.async_block_till_done()
+    after_gap = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=26))
+    assert after_gap["connected_at"] != recovered["connected_at"]
+    assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
     assert runtime.executor.session_snapshot() == {}
     assert await hass.config_entries.async_unload(entry.entry_id)
 

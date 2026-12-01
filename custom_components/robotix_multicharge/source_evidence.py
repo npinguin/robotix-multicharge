@@ -194,6 +194,24 @@ def native_connection_origin(entity_id, state):
     return None
 
 
+def native_connection_matches(bridge, origin):
+    raw = (getattr(bridge, "attributes", {}) or {}).get("raw_status")
+    return (origin is not None and isinstance(raw, str)
+            and raw.strip().casefold() == str(origin.state).strip().casefold())
+
+
+def native_connection_gap(bridge, old, new):
+    """Recognize loss or a round-trip not represented by the semantic bridge."""
+    if any(s is None or s.state in ("unknown", "unavailable", "") for s in (old, new)):
+        return True
+    # A bridge which has just caught up with a normal substate change is
+    # not evidence of an unrepresented round-trip. Its update cannot predate
+    # that native transition; a retained older bridge can.
+    return (native_connection_matches(bridge, new)
+            and not native_connection_matches(bridge, old)
+            and bridge.last_updated < new.last_updated)
+
+
 def connection(hass, entity_id: str | None, now: datetime, *,
                connected_states=None, disconnected_states=None) -> Evidence:
     obj, evidence = _state(hass, entity_id, now, timedelta(minutes=30))
@@ -204,7 +222,6 @@ def connection(hass, entity_id: str | None, now: datetime, *,
         # An explicitly unavailable bridge cannot be revived by its origin.
         # Manual-confirmation templates do not qualify by this path.
         bridge = obj if obj is not None else hass.states.get(entity_id)
-        attrs = getattr(bridge, "attributes", {}) or {}
         origin_id = native_connection_origin(entity_id, bridge)
         if origin_id:
             origin, observed = _state(
@@ -212,10 +229,7 @@ def connection(hass, entity_id: str | None, now: datetime, *,
             )
             if origin is None:
                 return observed
-            original_raw = attrs.get("raw_status")
-            if (not isinstance(original_raw, str)
-                    or original_raw.strip().casefold()
-                    != str(origin.state).strip().casefold()):
+            if not native_connection_matches(bridge, origin):
                 return Evidence(
                     None, "invalid", observed.observed_at,
                     "BRIDGE_SOURCE_STATUS_DIVERGED",
