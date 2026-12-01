@@ -1196,11 +1196,56 @@ async def test_new_asset_from_dashboard_gets_its_own_native_inputs(
     saved = entry.options["configuration"]["assets"][0]
     assert saved["ready_by_repeat"] == "daily"
     assert saved["target_soc"] == 80
+    # All owner date/time pickers reuse the existing native local-time writer.
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(hass.config.time_zone)
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+        "earliest_start_at_local": "2026-12-03T21:15:00",
+        "expected_connection_at_local": "2026-12-03T19:00:00",
+    }, structural=True)
+    await hass.async_block_till_done()
+    saved = entry.options["configuration"]["assets"][0]
+    assert saved["earliest_start_at"] == datetime(2026, 12, 3, 21, 15, tzinfo=zone).isoformat()
+    assert saved["expected_connection_at"] == datetime(2026, 12, 3, 19, tzinfo=zone).isoformat()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    with pytest.raises(ValueError, match="invalid_schedule"):
+        await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+            "expected_connection_at_local": "2026-12-03T19:00:00+01:00",
+        }, structural=True)
+    assert entry.options["configuration"]["assets"][0] == saved
+    # The HA instance can use any timezone. Exercise DST rejection whenever
+    # the configured zone actually has a fold/gap in this test year.
+    from datetime import timedelta
+    for day_offset in range(365):
+        day_start = datetime(2026, 1, 1) + timedelta(days=day_offset)
+        if day_start.replace(tzinfo=zone).utcoffset() == (day_start + timedelta(days=1)).replace(tzinfo=zone).utcoffset():
+            continue
+        for half_hour in range(48):
+            wall = day_start + timedelta(minutes=30 * half_hour)
+            if wall.replace(tzinfo=zone, fold=0).utcoffset() != wall.replace(tzinfo=zone, fold=1).utcoffset():
+                with pytest.raises(ValueError, match="deadline_dst_unresolved"):
+                    await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+                        "expected_connection_at_local": wall.isoformat(),
+                    }, structural=True)
+                break
+    assert entry.options["configuration"]["assets"][0] == saved
     for day in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
         entity_id = registry.async_get_entity_id(
             "select", DOMAIN, f"{DOMAIN}:asset:fresh_car:ready_day_{day}"
         )
         assert hass.states.get(entity_id).state == "07:00"
+    # Editing only the typed anchor keeps the already saved recurrence.
+    # An anchor in the past is valid for a repeating deadline.
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+        "ready_by_local": "2026-11-25T07:30:00",
+    }, structural=True)
+    await hass.async_block_till_done()
+    saved = entry.options["configuration"]["assets"][0]
+    assert saved["ready_by_repeat"] == "daily"
+    assert saved["ready_by"] == datetime(2026, 11, 25, 7, 30, tzinfo=zone).isoformat()
     runtime = hass.data[DOMAIN][entry.entry_id]
     await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
         "ready_by_repeat": "none", "ready_by": None, "ready_by_weekdays": None,

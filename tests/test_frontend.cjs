@@ -417,7 +417,8 @@ async function main(){
   const phases=ownerDraftField(siteEditor,"controller:site:phase_limits_a");
   assert.equal(find(phases,"input").value,"25","Verified phase limit remains editable");
   const gridField=ownerDraftField(siteEditor,"controller:site:grid_power_entity");
-  assert.equal(find(gridField,"input").value,"sensor.site_grid");
+  assert.equal(find(gridField,"select").value,"sensor.site_grid");
+  assert.ok(!find(gridField,"input"),"Source field never accepts an arbitrary entity ID");
   const sourceType=find(ownerDraftField(siteEditor,"controller:site:solar_source_kind"),"select");
   const meterSign=find(ownerDraftField(siteEditor,"controller:site:grid_power_direction"),"select");
   assert.ok(sourceType&&meterSign);
@@ -460,7 +461,28 @@ async function main(){
     "Novice Goal is not hidden in a technical fold");
   const vehicleEditor=ownerDraft(vehicle.shadowRoot,"asset:car");
   assert.ok(vehicleEditor);
-  assert.equal(find(ownerDraftField(vehicleEditor,"asset:car:soc_stale_entity"),"input").value,"binary_sensor.car_soc_stale");
+  for(const field of ["ready_by","expires_at","earliest_start_at","expected_connection_at"]){
+    const input=find(ownerDraftField(vehicleEditor,"asset:car:"+field),"input");
+    assert.equal(input.attributes.type,"datetime-local",field+" uses native date/time input");
+  }
+  const guest=find(ownerDraftField(vehicleEditor,"asset:car:temporary"),"select");
+  assert.ok(guest.children.some(option=>option.value==="false"&&option.textContent==="No"));
+  const direct=new Element("div");
+  const stored="2026-10-25T02:30:00+01:00";
+  const readDate=vehicle.dashboardFieldControl(direct,"asset",{id:"car",expires_at:stored},"expires_at");
+  assert.equal(readDate(),stored,"Unchanged ambiguous wall-clock date retains original offset");
+  const dateInput=find(direct,"input");dateInput.value="2026-12-03T08:30";
+  assert.equal(readDate(),"2026-12-03T08:30","Edited date goes through native site-local admission");
+  const missing=new Element("div");
+  const readSource=vehicle.dashboardFieldControl(missing,"asset",{id:"car",soc_entity:"sensor.absent"},"soc_entity");
+  assert.equal(readSource(),"sensor.absent","Unavailable bound entity remains selected");
+  assert.ok(content(missing).includes("Unavailable"));
+  const statusList=new Element("div");
+  const readStatuses=vehicle.dashboardFieldControl(statusList,"charger",{id:"drive",connected_states:["Preparing","Charging"]},"connected_states");
+  assert.deepEqual(readStatuses(),["Preparing","Charging"],"Structured status list preserves exact values");
+  find(statusList,"button","Remove").click();
+  assert.deepEqual(readStatuses(),["Charging"]);
+  assert.equal(find(ownerDraftField(vehicleEditor,"asset:car:soc_stale_entity"),"select").value,"binary_sensor.car_soc_stale");
   const weekday=ownerDraftField(vehicleEditor,"asset:car:ready_by_weekdays");
   let fridayTime;visit(weekday,node=>{if(node.tag==="input"&&node.attributes.id?.startsWith("multicharge-fri-"))fridayTime=node;});
   assert.equal(fridayTime.value,"18:00","Per-day Ready By remains under owning Vehicle");
@@ -499,7 +521,7 @@ async function main(){
   assert.ok(!evseText.includes("historical_guest"),"Operational cards do not duplicate historical receipt detail");
   const chargerEditor=ownerDraft(evse.shadowRoot,"charger:drive");
   assert.ok(chargerEditor);
-  assert.equal(find(ownerDraftField(chargerEditor,"charger:drive:energy_entity"),"input").value,"sensor.charge_energy");
+  assert.equal(find(ownerDraftField(chargerEditor,"charger:drive:energy_entity"),"select").value,"sensor.charge_energy");
   assert.equal(find(ownerDraftField(chargerEditor,"charger:drive:circuit_id"),"input").value,"garage");
   find(evse.shadowRoot,"button","Last charging session").click();
   await new Promise(resolve=>setImmediate(resolve));
@@ -1521,7 +1543,7 @@ async function main(){
   let reads=0;
   const makeHass=power=>({
     user:{is_admin:true},
-    states:{"sensor.first":{state:String(power)}},
+    states:{"sensor.first":{state:String(power)},"sensor.other_source":{state:"2"}},
     callWS:async message=>{
       assert.equal(message.type,"robotix_multicharge/get_plan");
       reads++;return received;
@@ -1534,9 +1556,9 @@ async function main(){
   typingCard.render();
   const inputPanel=ownerDraft(typingCard.shadowRoot,"controller:site");
   assert.ok(inputPanel,"Settings has direct grouped owner form");
-  const typedDraft=find(ownerDraftField(inputPanel,"controller:site:solar_power_entity"),"input");
+  const typedDraft=find(ownerDraftField(inputPanel,"controller:site:solar_power_entity"),"select");
   assert.ok(typedDraft);
-  typedDraft.value="sensor.user_is_typing_slowly";
+  typedDraft.value="sensor.other_source";
   typingCard.shadowRoot.activeElement=typedDraft;
   const originalNodes=typingCard.shadowRoot.children;
   received={...typingData,observations:{
@@ -1549,7 +1571,7 @@ async function main(){
   assert.equal(typingCard._data.observations.sources.tariff_quality,"SOURCE_LATE");
   assert.equal(typingCard.shadowRoot.children,originalNodes,
     "Focus must retain the exact DOM and keyboard during background source refresh");
-  assert.equal(typedDraft.value,"sensor.user_is_typing_slowly");
+  assert.equal(typedDraft.value,"sensor.other_source");
   assert.equal(ownerDraftField(typingCard.shadowRoot,"controller:site:solar_power_entity"),ownerDraftField(inputPanel,"controller:site:solar_power_entity"),
     "The open editor never auto closes");
   typingCard.shadowRoot.activeElement=null;
@@ -1561,7 +1583,7 @@ async function main(){
   typingCard.scheduleSourceRefresh();
   await new Promise(resolve=>setTimeout(resolve,420));
   assert.equal(typingCard.shadowRoot.children,originalNodes);
-  assert.equal(typedDraft.value,"sensor.user_is_typing_slowly");
+  assert.equal(typedDraft.value,"sensor.other_source");
   // A user-initiated Cancel or navigation is the only exit from an edit.
   typingCard._editingField="";
   typingCard.render();
@@ -1708,7 +1730,7 @@ async function main(){
     "exactly one power/price overview, not separate duplicate graphs");
   assert.ok(content(combined[0]).includes("All charging · Power & price"));
   assert.ok(content(card.shadowRoot).includes("Charging per vehicle and charger"));
-  assert.ok(content(card.shadowRoot).includes("Family car · Driveway"));
+  assert.ok(content(card.shadowRoot).includes("Driveway · Family car"),"Lane retains context without mixed owner chart labels");
   find(card.shadowRoot,"button","48h").click();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(commands.at(-1).day,"both",
@@ -1757,7 +1779,16 @@ async function main(){
   let residentPlot;
   visit(plot,node=>{if(node._mcSignature)residentPlot=node;});
   const residentOptions=JSON.parse(residentPlot._mcSignature);
-  assert.ok(residentOptions._mcLegendOwners.some(x=>x.key==="unidentified:drive"),"Unattributed history uses stable anonymous owner identity, not today\'s assignment");
+  assert.ok(residentOptions._mcLegendOwners.some(x=>x.key==="unidentified"&&x.label==="Vehicle unknown"),"Unattributed history uses a single anonymous vehicle legend, not today's assignment");
+  assert.ok(!residentOptions._mcLegendOwners.some(x=>x.label.includes("Driveway")),"Vehicle legend contains no Charger labels");
+  let perspective;visit(many.shadowRoot,node=>{if(node.attributes["aria-label"]==="Group by")perspective=node;});
+  assert.ok(perspective);perspective.value="charger";perspective.events.change();
+  let chargerPlot;visit(many.shadowRoot,node=>{if(node._mcSignature&&node.attributes["aria-label"]==="MultiCharge combined power and price")chargerPlot=node;});
+  const chargerOptions=JSON.parse(chargerPlot._mcSignature);
+  assert.ok(chargerOptions._mcLegendOwners.some(x=>x.key==="charger:drive"&&x.label==="Driveway"));
+  assert.ok(!chargerOptions._mcLegendOwners.some(x=>x.label.includes("Vehicle unknown")||x.label.includes("Family car")));
+  assert.ok(chargerOptions.series.some(x=>x.name.startsWith("Actual ·")&&x.data.some(p=>p.y===2.2)),"Anonymous physical measurements retained in Charger view");
+  many._planPerspective=null;many.render();
   assert.ok(residentOptions.series.some(x=>x.name.startsWith("Actual ·")&&x.data.some(p=>p.y===2.2)),
     "Actual measured kW remains independent and is not relabeled as a plan");
   assert.ok(!residentOptions.series.some(x=>/^(Proposed|Accepted) ·/.test(x.name)),
@@ -1868,7 +1899,12 @@ async function main(){
     "Forecast must never imply a power reservation");
   const planHosts=[];
   visit(card.shadowRoot,node=>{if(node.attributes?.["data-chart-engine"])planHosts.push(node);});
-  assert.equal(planHosts.length,2,"Combined and individual interval plots");
+  assert.equal(planHosts.length,1,"Only main chart is mounted by default");
+  let detailChart;visit(card.shadowRoot,node=>{if(node.attributes["data-disclosure"]==="plan:chart:drive")detailChart=node;});
+  assert.ok(detailChart&&!detailChart.open,"Detailed chart is initially closed");
+  detailChart.open=true;detailChart.events.toggle();
+  planHosts.length=0;visit(card.shadowRoot,node=>{if(node.attributes?.["data-chart-engine"])planHosts.push(node);});
+  assert.equal(planHosts.length,2,"Individual chart mounts only when opened");
   for(const host of planHosts){
     const options=JSON.parse(host._mcSignature);
     assert.equal(options.xaxis.min,Date.parse(fixture.start));
@@ -2328,7 +2364,7 @@ async function main(){
   find(liveForm,"button","Cancel").click();
   assert.equal(liveCard._ownerDraftDirty,null);
 
-  // Compact unused assets retain discoverable finance, goal and schedule,
+  // Compact unused assets retain visible Quick Status, goal and schedule,
   // while switching depth changes no configuration or physical state.
   liveData.configuration.chargers[0].asset=undefined;
   liveCard._tab="Chargeable Assets";liveCard._open="";liveCard._focusAsset="";
@@ -2341,10 +2377,13 @@ async function main(){
     if(node.attributes["data-disclosure"]==="asset:car:finance")financeFold=node;
     if(node.attributes["data-disclosure"]==="asset:car:planning")planningFold=node;
   });
-  assert.ok(financeFold&&!financeFold.open&&!planningFold);
+  assert.ok(!financeFold&&!planningFold,"Quick Status is no longer hidden for unassigned assets");
   assert.ok(find(compactCard,"button","Set charging goal")&&find(compactCard,"button","Schedule charging"));
   assert.ok(find(compactCard,"button","Assign charger"));
-  assert.ok(find(financeFold,"button"));
+  const statusIndex=compactCard.children.findIndex(node=>node.className==="financial-headline");
+  const actionIndex=compactCard.children.findIndex(node=>node.className==="topic-quick");
+  assert.ok(statusIndex>=0&&actionIndex>statusIndex,"Finance always precedes owner actions");
+  assert.ok(find(compactCard.children[statusIndex],"button"));
   const beforeDepth=liveRequests.length;
   liveCard.setDetailLevel("Advanced");
   assert.equal(liveRequests.length,beforeDepth,"Presentation depth is not a configuration write");

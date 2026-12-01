@@ -457,7 +457,12 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     let writes=0,busy=true,historyDate=null;
     const activationWrites=[];
     data.snapshot_at="2026-11-23T14:00:00+01:00";
-    card.hass={user:{is_admin:true},language:"en",states:{},
+    card.hass={user:{is_admin:true},language:"en",states:{
+      "switch.native_evse":{state:"on",attributes:{friendly_name:"Native EVSE"}},
+      "sensor.native_power":{state:"2000",attributes:{friendly_name:"Native power",unit_of_measurement:"W"}},
+      "number.native_current":{state:"16",attributes:{friendly_name:"Native current",min:6,max:32,step:1}},
+      "switch.unrelated":{state:"off",attributes:{friendly_name:"Unrelated switch"}}
+    },
       callWS:async msg=>{
         if(msg.finance_start&&msg.finance_end)return {finance_start:msg.finance_start,finance_end:msg.finance_end,configuration_revision:data.configuration_revision,snapshot_at:data.snapshot_at,period_costs:{},period_reconciliation:{},finance_slices:[]};
         if(msg.history_date){historyDate=msg.history_date;return {...data,actual_history_quality:"SESSION_HISTORY"};}
@@ -496,14 +501,19 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const visibleSetup=!!review&&review.getBoundingClientRect().height>0;
     review.click();
     const editor=root.querySelector(".dashboard-field-edit");
-    const prefilled=editor.getBoundingClientRect().height>0&&[...editor.querySelectorAll("input")].some(x=>x.value==="sensor.native_power");
+    const selectedPower=()=>[...editor.querySelectorAll("select")].find(x=>x.value==="sensor.native_power");
+    const powerSelect=selectedPower();
+    const prefilled=editor.getBoundingClientRect().height>0&&!!powerSelect&&
+      powerSelect.selectedOptions[0]?.textContent.includes("Native power")&&
+      [...powerSelect.options].every(option=>!option.value||option.value.startsWith("sensor."))&&
+      ![...editor.querySelectorAll("input")].some(x=>x.value==="sensor.native_power");
     const progressive=editor.querySelector("details")?.open===false;
     const noWrite=writes===0;
     const originalRevision=card._data.configuration_revision;
     card._data.configuration_revision="concurrent-setup";
     btn("Save charger setup",editor).click();
     await new Promise(resolve=>setTimeout(resolve,20));
-    const staleSetup=writes===0&&root.querySelector(".dashboard-field-edit")===editor&&editor.textContent.includes("Settings changed; refresh and retry")&&[...editor.querySelectorAll("input")].some(x=>x.value==="sensor.native_power");
+    const staleSetup=writes===0&&root.querySelector(".dashboard-field-edit")===editor&&editor.textContent.includes("Settings changed; refresh and retry")&&selectedPower()===powerSelect;
     card._data.configuration_revision=originalRevision;
     btn("Save charger setup",editor).click();
     await new Promise(resolve=>setTimeout(resolve,150));
@@ -721,11 +731,13 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     card.render();
     const root=card.shadowRoot;
     const editors=root.querySelectorAll('[data-owner-editor="controller:home"]');
-    const fields=root.querySelectorAll('[data-owner-field="controller:home:solar_power_entity"] input');
+    const fields=root.querySelectorAll('[data-owner-field="controller:home:name"] input');
+    const sourceField=root.querySelector('[data-owner-field="controller:home:solar_power_entity"] select');
+    if(!sourceField||sourceField.value!=="sensor.fixture_solar_power")throw Error("Typed native source selector lost existing binding");
     const field=fields[0];
     if(!field||editors.length!==1||fields.length!==1)throw Error("Expected exactly one Controller owner/source field");
     field.focus();
-    field.value="sensor.user_is_still_typing";
+    field.value="Still typing site name";
     field.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
     const originalRoot=root.querySelector(".root");
     let backendResponses=0;
@@ -753,16 +765,16 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const focused=root.activeElement===field;
     const backgroundSaved=card._data?.observations?.sources?.tariff_quality===
       "SOURCE_CHANGED_DURING_TYPING";
-    const inputRetained=field.isConnected&&field.value==="sensor.user_is_still_typing"&&
+    const inputRetained=field.isConnected&&field.value==="Still typing site name"&&
       root.querySelector(".root")===originalRoot;
     field.blur();
     await card.load();
-    const dirtyRetained=field.isConnected&&field.value==="sensor.user_is_still_typing";
+    const dirtyRetained=field.isConnected&&field.value==="Still typing site name";
     const save=root.querySelector("[data-owner-editor] .owner-draft-actions button");
     if(!save)throw Error("Typed source Save missing");
     save.click();
     await new Promise(resolve=>setTimeout(resolve,90));
-    const rejectedRetained=field.isConnected&&field.value==="sensor.user_is_still_typing"&&
+    const rejectedRetained=field.isConnected&&field.value==="Still typing site name"&&
       !!root.querySelector("[data-mc-edit-error]");
     // Explicit Cancel/view navigation may repaint; no hidden timeout may.
     card._editingField="";
@@ -869,7 +881,10 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const action=c.querySelector(":scope > .topic-quick");
     const fold=c.querySelector(":scope > details");
     const summary=c.querySelector(":scope > .financial-headline");
-    return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||action.getBoundingClientRect().bottom<=summary.getBoundingClientRect().top+2);
+    return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
+  })&&[...card.shadowRoot.querySelectorAll(".charging-site-overview")].every(site=>{
+    const finance=site.querySelector(":scope > .site-finance"),actions=site.querySelector(":scope > .site-actions");
+    return !actions||!!finance&&finance.getBoundingClientRect().bottom<=actions.getBoundingClientRect().top+2;
   });
   let stableFoldWidth=true,ownerTechnicalReadable=false;
   // Capture the untouched Basic disclosure state before the geometry
@@ -916,14 +931,20 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       const relevant=[...(data.slots||[]),...(data.forecast_slots||[]),...(data.actual_slots||[])].some(row=>row.charger_id===uid&&[row.proposed_power_kw,row.accepted_power_kw,row.indicative_power_kw,row.actual_power_kw].some(v=>Number.isFinite(v)&&v>0));
       if(relevant||data.active_sessions?.[uid])throw Error("Relevant charging lane hidden: "+uid);
     }
+    const detail=[...card.shadowRoot.querySelectorAll('details[data-disclosure^="plan:chart:"]')];
+    if(detail.some(f=>f.open||f.querySelector(".mc-apex")))throw Error("Detail charts eagerly rendered");
     defaultChartHosts=card.shadowRoot.querySelectorAll(".mc-apex").length;
+    if(defaultChartHosts!==1)throw Error("Only the main plan chart should mount initially");
     for(const f of compact)f.querySelector("summary").click();
+    for(const f of detail)f.querySelector("summary").click();
     await new Promise(resolve=>setTimeout(resolve,120));
     foldedChartHosts=card.shadowRoot.querySelectorAll(".mc-apex").length;
+    for(const f of detail)f.querySelector("summary").click();
     for(const f of compact)f.querySelector("summary").click();
     await new Promise(resolve=>setTimeout(resolve,80));
-    chartLifecycle=compact.every(f=>!f.open&&!f.querySelector(".mc-apex"))&&card.shadowRoot.querySelectorAll(".mc-apex").length===defaultChartHosts;
+    chartLifecycle=detail.every(f=>!f.open&&!f.querySelector(".mc-apex"))&&compact.every(f=>!f.open&&!f.querySelector(".mc-apex"))&&card.shadowRoot.querySelectorAll(".mc-apex").length===defaultChartHosts;
     for(const f of compact)f.querySelector("summary").click();
+    for(const f of detail)f.querySelector("summary").click();
   }
   // The chart must be real Apex-generated SVG, not our previous static SVG
   // or a lightweight Apex-looking replacement.

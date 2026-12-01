@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.41";
+const MC_FRONTEND_VERSION="0.1.42";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -414,7 +414,7 @@ const MC_STYLE = [
   ".quick-assignment{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 0}.quick-assignment label{font-weight:600;font-size:13px}.quick-vehicle-select{flex:1;min-width:155px;max-width:360px;min-height:38px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#1f2937);border:1px solid var(--divider-color,#d6dce4);border-radius:8px;padding:6px 12px;cursor:pointer}.quick-vehicle-select:disabled{opacity:.65;cursor:default}",
   ".quick-owner-panel{margin:12px 0}.quick-owner-line{display:grid;grid-template-columns:minmax(140px,1fr) minmax(210px,2fr) minmax(110px,1fr);align-items:center;gap:16px;padding:7px 0;border-bottom:1px solid var(--divider-color,#e7e9ed)}.quick-owner-line:last-child{border-bottom:0}.quick-owner-line .quick-assignment{margin:0;padding:3px 0}.quick-owner-line .quick-assignment label{display:none}.mc-apex{position:relative;isolation:isolate;min-height:165px;max-width:100%;overflow:hidden}.mc-apex svg{min-width:0!important}.mc-apex .apexcharts-legend{position:absolute;max-width:100%;overflow:hidden}.combined-plan .mc-apex{min-height:290px}",
   "@media(max-width:650px){.quick-owner-line{grid-template-columns:1fr;gap:3px}.quick-owner-line .quick-vehicle-select{max-width:none}.quick-assignment{align-items:flex-start}.quick-assignment label{flex:0 0 100%}}",
-  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:auto}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
+  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
 ].join("");
 
 function mcEl(tag, css, text) {
@@ -716,9 +716,14 @@ function mcApexCommon(from,until,height,title,withPrice=false){
 }
 // Shared interval projection for both chart levels. Endpoints keep a single
 // quarter visible; null breaks separate genuinely missing intervals.
+function mcPlanDimension(data){
+  const controller=data.configuration?.controller||{};
+  const labels=controller.plan_label_mode||"both";
+  return data.plan_view_dimension||(labels==="both"?(controller.plan_color_by||"vehicle"):labels);
+}
 function mcPlanOwnerColor(data,assetId,chargerId){
   const config=data.configuration||{};
-  const byCharger=config.controller?.plan_color_by==="charger";
+  const byCharger=mcPlanDimension(data)==="charger";
   const color=mcOwnerColor(byCharger?"charger":"asset",byCharger?chargerId:assetId,
     config,data.plan_palette);
   return color.startsWith("var(")?"#757d87":color;
@@ -755,6 +760,7 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
   const visible=new Set(visibleChargers.map(c=>c.id));
   const config=data.configuration||{};
   const labels=config.controller?.plan_label_mode||"both";
+  const byCharger=mcPlanDimension(data)==="charger";
   const groups=new Map();
   // Backend-owned disjoint portions replace their physical parent only for
   // rendering; never plot or add the physical quarter twice.
@@ -772,14 +778,14 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
       const a=Date.parse(row.start),b=Date.parse(row.end);
       if(!Number.isFinite(a)||!Number.isFinite(b)||b<=a||b<=from||a>=until)continue;
       const assetId=index===2&&row.asset_provenance!=="confirmed_closed_session"?null:row.asset_id;
-      const anonymous=index===2&&!assetId;
-      const color=!technical&&anonymous?"#757d87":mcPlanOwnerColor(data,assetId,row.charger_id);
       const knownAsset=(config.assets||[]).find(a=>a.id===assetId);
       const knownCharger=(config.chargers||[]).find(c=>c.id===row.charger_id);
-      const label=mcPlanName({...row,asset_id:assetId},config,labels);
-      const groupByCharger=config.controller?.plan_color_by==="charger";
-      const ownerKey=anonymous?"unidentified:"+row.charger_id:groupByCharger?"charger:"+row.charger_id:assetId?"asset:"+assetId:"unidentified:"+row.charger_id;
-      const ownerLabel=anonymous?mcTr("Vehicle unknown")+" · "+(knownCharger?.name||mcTr("Unknown")):groupByCharger?knownCharger?.name:knownAsset?.name;
+      const ownerKey=byCharger?"charger:"+row.charger_id:assetId?"asset:"+assetId:"unidentified";
+      const ownerLabel=byCharger?(knownCharger?.name||row.charger_id):
+        (knownAsset?.name||assetId||mcTr("Vehicle unknown"));
+      const label=technical&&labels==="both"&&!data.plan_view_dimension?
+        mcPlanName({...row,asset_id:assetId},config,labels):ownerLabel;
+      const color=!byCharger&&!assetId?"#757d87":mcPlanOwnerColor(data,assetId,row.charger_id);
       const meterAverage=index===2&&row.quality==="measured_energy_delta";
       const id=JSON.stringify([index,row.charger_id,assetId,meterAverage]);
       const seriesLabel=meterAverage?"Meter-derived average":!technical&&index===0?"Planned":!technical&&index===2?"Actual":status;
@@ -833,7 +839,7 @@ function mcPlanSeries(data,visibleChargers,rows,actuals,forecast,includeTotals=f
       points.push({x:q.start,y:q.power},{x:q.end-1,y:q.power});
       if(intervals[i+1]?.start!==q.end)points.push({x:q.end,y:null});
     }
-    const base=usedNames.has(g.name)?g.name+" · "+((config.chargers||[]).find(c=>c.id===g.chargerId)?.name||mcTr("Unknown")):g.name;
+    const base=usedNames.has(g.name)&&technical&&labels==="both"&&!data.plan_view_dimension?g.name+" · "+((config.chargers||[]).find(c=>c.id===g.chargerId)?.name||mcTr("Unknown")):g.name;
     let name=base,ordinal=2;
     while(usedNames.has(name))name=base+" #"+ordinal++;
     usedNames.add(name);
@@ -1876,9 +1882,16 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!preserveDraft)this.render();
     let admitted=false;
     try{
+      const transportChanges={...changes};
+      if(scope==="asset")for(const field of MC_EDIT_DATES){
+        const value=transportChanges[field];
+        if(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value)){
+          delete transportChanges[field];transportChanges[field+"_local"]=value;
+        }
+      }
       const receipt=await this._hass.callWS({
         type:"robotix_multicharge/update_settings",
-        scope,target_id:targetId,changes,action:action||"save",
+        scope,target_id:targetId,changes:transportChanges,action:action||"save",
         structural,
         expected_revision:expectedRevision
       });
@@ -1987,12 +2000,49 @@ class RobotixMultiChargeCard extends HTMLElement {
       };
     }
     if(field==="connected_states"||field==="disconnected_states"){
-      const inp=this.field(container,"Native status names (comma separated)",
-        Array.isArray(prior)?prior.join(", "):"","text");
+      const list=mcEl("div"),entries=[];
+      const add=value=>{
+        const row=mcEl("div","row"),input=this.field(row,"Native status",value,"text");
+        const entry={input,removed:false};
+        row.append(mcButton("Remove",()=>{entry.removed=true;row.hidden=true;input.value="";input.dispatchEvent?.(new Event("change",{bubbles:true}));}));
+        entries.push(entry);list.append(row);
+      };
+      for(const value of Array.isArray(prior)?prior:[])add(value);
+      container.append(list,mcButton("Add",()=>add("")));
       return ()=>{
-        const values=inp.value.split(",").map(x=>x.trim()).filter(Boolean);
+        const values=entries.filter(entry=>!entry.removed).map(entry=>entry.input.value.trim()).filter(Boolean);
         return values.length?values:null;
       };
+    }
+    if(MC_EDIT_DATES.has(field)){
+      const zone=this._data?.timezone||"UTC";
+      const local=value=>{
+        if(!value||!Number.isFinite(Date.parse(value)))return "";
+        const p=Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(new Date(value)).map(p=>[p.type,p.value]));
+        return p.year+"-"+p.month+"-"+p.day+"T"+p.hour+":"+p.minute+":"+p.second;
+      };
+      const initial=local(prior),input=this.field(container,mcTr(MC_OWNER_NAMES[field])+" ("+zone+")",initial,"datetime-local");
+      input.setAttribute("step","1");
+      // Browsers normalize zero seconds away. Compare the normalized form
+      // and retain the original absolute timestamp, including its DST fold.
+      const unchanged=input.value;
+      const read=()=>input.value===unchanged?(prior??null):input.value||null;
+      read.setValue=value=>{input.value=local(value);};return read;
+    }
+    if(MC_EDIT_SOURCE_DOMAINS[field]){
+      const domains=MC_EDIT_SOURCE_DOMAINS[field],states=this._hass?.states||{};
+      const sources=Object.keys(states).filter(name=>domains.includes(name.split(".")[0])).sort();
+      const pairs=[["",mcTr("Not configured")],...sources.map(name=>[name,(states[name]?.attributes?.friendly_name?states[name].attributes.friendly_name+" · ":"")+name])];
+      if(prior&&!sources.includes(prior))pairs.push([prior,prior+" · "+mcTr("Unavailable")]);
+      const choice=this.field(container,MC_OWNER_NAMES[field]||field,prior??"",null,pairs);
+      const read=()=>choice.value||null;
+      read.setValue=value=>{
+        if(value&&!pairs.some(pair=>pair[0]===value)&&domains.includes(String(value).split(".")[0])){
+          const opt=mcEl("option","",value+" · "+mcTr("Unavailable"));opt.value=value;choice.append(opt);pairs.push([value,value]);
+        }
+        choice.value=value??"";
+      };
+      return read;
     }
     let options=null;
     if(field==="kind")options=scope==="charger"?
@@ -2002,16 +2052,19 @@ class RobotixMultiChargeCard extends HTMLElement {
     else if(field==="dedicated_asset_id")options=["",...(record.asset?[record.asset]:[])];
     else if(field==="plan_color")options=Object.keys(this._data?.plan_palette||{});
     else options=MC_EDIT_ENUM[field]||null;
-    if(MC_EDIT_BOOLEAN.has(field))options=["true","false"];
+    if(MC_EDIT_BOOLEAN.has(field))options=prior===undefined?["","true","false"]:["true","false"];
     if(options){
       const captions={plan_label_mode:{vehicle:"Vehicle",charger:"Charger",both:"Vehicle + Charger"},plan_color_by:{vehicle:"Vehicle",charger:"Charger"},show_indicative_forecast:{true:"Show (not reserved)",false:"Hide"},solar_source_kind:{none:"Not configured",intervals:"Qualified Solar intervals",grid_export:"Measured grid export",direct_surplus:"Measured solar surplus"},grid_power_direction:{import_positive:"Import is positive",export_positive:"Export is positive"}};
-      const pairs=options.map(key=>[key,field==="control_owner"?(key==="multicharge"?mcTr("Active"):mcTr("Inactive")):mcTr(captions[field]?.[key]||key||"No vehicle")]);
+      const pairs=options.map(key=>[key,field==="control_owner"?(key==="multicharge"?mcTr("Active"):mcTr("Inactive")):
+        MC_EDIT_BOOLEAN.has(field)&&field!=="show_indicative_forecast"?mcTr(key==="true"?"Yes":key==="false"?"No":"Not configured"):
+        field==="asset"||field==="dedicated_asset_id"?((this._data?.configuration?.assets||[]).find(row=>row.id===key)?.name||key||mcTr("No vehicle")):
+        mcTr(captions[field]?.[key]||key||"Not configured")]);
       if(prior!==undefined&&!pairs.some(x=>x[0]===String(prior)))
         pairs.unshift([String(prior),String(prior)]);
       const choice=this.field(container,MC_OWNER_NAMES[field]||field,
         prior===undefined?"":String(prior),null,pairs);
       const read=()=>MC_EDIT_BOOLEAN.has(field)?
-        choice.value==="true":MC_EDIT_NUMBERS.has(field)?
+        (choice.value===""?null:choice.value==="true"):MC_EDIT_NUMBERS.has(field)?
         (choice.value===""?null:Number(choice.value)):choice.value||null;
       read.setValue=value=>{choice.value=String(value??"");};return read;
     }
@@ -2025,25 +2078,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       for(const bound of ["min","max"])if(native[bound]!=null&&Number.isFinite(Number(native[bound])))fieldInput.setAttribute(bound,String(native[bound]));
       fieldInput.setAttribute("inputmode","decimal");
     }
-    if(MC_EDIT_SOURCE_DOMAINS[field]){
-      const list=mcEl("datalist");
-      const id="mc-source-"+scope+"-"+record.id+"-"+field;
-      list.setAttribute("id",id);fieldInput.setAttribute("list",id);
-      const domains=MC_EDIT_SOURCE_DOMAINS[field];
-      const sources=Object.keys(this._hass?.states||{}).filter(name=>
-        domains.includes(name.split(".")[0])).sort();
-      for(const name of sources.slice(0,1500)){
-        const option=mcEl("option");option.value=name;list.append(option);
-      }
-      container.append(list);
-      container.append(mcEl("p","muted small",
-        sources.length+" "+mcTr("registered Home Assistant sources")+" · "+
-        mcTr("only existing native entities")));
-    }
-    if(MC_EDIT_DATES.has(field)){
-      fieldInput.setAttribute("placeholder","YYYY-MM-DDTHH:mm:ss+01:00");
-      container.append(mcEl("p","muted small",
-        mcTr("Use an ISO timestamp with an explicit timezone")));
+    if(/currency$/.test(field)){
+      fieldInput.setAttribute("maxlength","3");fieldInput.setAttribute("pattern","[A-Za-z]{3}");
     }
     const read=()=>{
       const value=fieldInput.value.trim();
@@ -2700,10 +2736,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       counts.append(label);this.liveUpdate(renderCount);
     }
     site.append(counts);
-    site.append(chips);
     const finance=mcEl("div","grid site-finance");
     this.financialSummary(finance,"controller","site",folds);
-    site.append(finance);
+    site.append(finance,chips);
     site.append(...Array.from(folds.children));
     const ctl=c.controller||{};
     const configRows=mcEl("div","configuration-rows");
@@ -2804,6 +2839,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     card.append(header);
     this.controlLabel(card,charger);
     this.actualPower(card,charger);
+    const folds=mcEl("div");
+    this.financialSummary(card,"charger",charger.id,folds);
     const controls=mcEl("div","topic-actions charge-controls");
     this.chargingQuickActions(controls,charger);
     if(controls.children.length){const block=mcEl("div","topic-quick");block.append(controls);card.append(block);}
@@ -2811,8 +2848,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.chargingCommandFeedback(card,charger);
     this.activeSessionDetails(card,charger);
     this.observedChargerActivity(card,charger);
-    const folds=mcEl("div");
-    this.financialSummary(card,"charger",charger.id,folds);
     card.append(...Array.from(folds.children));
     card.append(mcButton("Charger settings",()=>{
       this._tab="Chargers";this._open="charger:"+charger.id;this.render();
@@ -2821,7 +2856,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     return card;
   }
   plan(container){
-    const d=this._data,c=d.configuration||{},controller=c.controller||{};
+    const d=this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data;
+    const c=d.configuration||{},controller=c.controller||{};
     const cars=c.assets||[],chargers=c.chargers||[];
     const labelMode=controller.plan_label_mode||"both";
     const colorBy=controller.plan_color_by||"vehicle";
@@ -2853,6 +2889,15 @@ class RobotixMultiChargeCard extends HTMLElement {
     filter.addEventListener("change",()=>{this.selectViewRange(this._day,filter.value);});
     day.append(filter);
     if(this._filter)day.append(mcButton("All chargers",()=>this.selectViewRange(this._day,"")));
+    const perspective=mcEl("select");
+    perspective.setAttribute("aria-label",mcTr("Group by"));
+    perspective.setAttribute("title",mcTr("Group by"));
+    for(const [value,title] of [["vehicle","Vehicle"],["charger","Charger"]]){
+      const option=mcEl("option","",mcTr(title));option.value=value;perspective.append(option);
+    }
+    perspective.value=mcPlanDimension(d);
+    perspective.addEventListener("change",()=>{this._planPerspective=perspective.value;this.render();});
+    day.append(perspective);
     container.append(day);
     const visibleCosts=[[d.view_planned_cost,"Planned charging cost"],
         [forecastVisible?d.view_indicative_cost:null,"Indicative charging cost"]]
@@ -2969,7 +3014,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         card.append(mcEl("p","plan-caution",mcReason(reason)));
       if(!assumptions[charger.id]&&forecastVisible&&d.forecast_reasons?.[charger.id]&&d.forecast_reasons[charger.id]!==reason)
         card.append(mcEl("p","plan-caution",mcTr("Indicative")+" · "+mcReason(d.forecast_reasons[charger.id])));
-      if(actualRows.some(row=>row.asset_provenance!=="confirmed_closed_session"))
+      if(actualRows.some(row=>row.asset_provenance!=="confirmed_closed_session"&&
+          Number.isFinite(row.actual_power_kw)&&row.actual_power_kw>0))
         card.append(mcEl("p","muted small",
           mcTr("Measured power is attributed to this charger; vehicle may be unknown")));
       const laneKey="plan:compact:"+charger.id;
@@ -2984,10 +3030,19 @@ class RobotixMultiChargeCard extends HTMLElement {
         !(selected&&source?.quality==="ok"&&source.value===true);
       const chartSlot=mcEl("div","lane-chart");
       const mountLane=()=>{if(hasData&&!chartSlot.children.length)chartSlot.append(mcApexLane(d,charger,activeRows,actualRows,previewRows,this._folds["plan:technical"]===true));};
+      const unmountLane=()=>{for(const plot of chartSlot.querySelectorAll?.(".mc-apex")||[])mcDisposeChart(plot);chartSlot.replaceChildren();};
+      let chartFold;
       if(!hasData)card.append(mcEl("p","muted small","No qualified slots for this day."));
       else{
-        if(!compactLane||this._folds[laneKey])mountLane();
-        card.append(chartSlot);
+        const chartKey="plan:chart:"+charger.id;
+        chartFold=this.disclosure(card,chartKey,"Charging plan",chartSlot);
+        if(chartFold.open&&(!compactLane||this._folds[laneKey]))mountLane();
+        chartFold.addEventListener("toggle",()=>{
+          this._folds[chartKey]=chartFold.open;
+          if(chartFold.open&&(!compactLane||this._folds[laneKey]))mountLane();
+          else unmountLane();
+          mcSchedulePlanAlignment(this.shadowRoot);
+        });
       }
       if(assumptions[charger.id]&&forecastVisible&&(!hasGoal||!d.goal_assessments[charger.id].conditional)){
         if(previewNext)card.append(mcEl("p","small",mcTr("Indicative")+" · "+mcTime(previewNext.start,d.timezone)+" · "+previewNext.indicative_power_kw+" kW"));
@@ -3006,8 +3061,9 @@ class RobotixMultiChargeCard extends HTMLElement {
         const fold=this.disclosure(compact,laneKey,fullName,card,plugged+(next?" · "+mcTr("Next charge")+" "+mcTime(next.start,d.timezone):""));
         if(!pastOnly)fold.children[0].append(this.operationalIndicator(charger,selected||null));
         fold.addEventListener("toggle",()=>{
-          if(fold.open)mountLane();
-          else{for(const plot of chartSlot.querySelectorAll?.(".mc-apex")||[])mcDisposeChart(plot);chartSlot.replaceChildren();}
+          this._folds[laneKey]=fold.open;
+          if(fold.open&&chartFold?.open)mountLane();
+          else unmountLane();
           mcSchedulePlanAlignment(this.shadowRoot);
         });
         scene.append(compact);
@@ -3304,7 +3360,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     });
   }
   vehicleSummary(card,asset,charger){
-    const d=this._data,obs=d.observations?.assets?.[asset.id]||{};
+    const d=this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,obs=d.observations?.assets?.[asset.id]||{};
     const chargerState=d.charger_states?.[charger?.id];
     const connection=charger?mcTr(chargerState?.connection_state==="asset_connected"?"Connected":
       chargerState?.connection_state==="no_asset_connected"?"Disconnected":"Connection unknown"):mcTr("Not assigned");
@@ -3409,7 +3465,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     technical.append(metrics);
     if((goal.timeline_windows||[]).length&&
         (!goal.conditional||this._data.configuration?.controller?.show_indicative_forecast!==false))
-      this.goalTimeline(this._tab==="Charging Plan"?result:technical,goal,mcPlanOwnerColor(this._data,asset.id,charger.id));
+      this.goalTimeline(this._tab==="Charging Plan"?result:technical,goal,mcPlanOwnerColor(this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,asset.id,charger.id));
     const timing=[];
     if(goal.next_charge_at)timing.push(mcTr("Next charge")+" · "+mcTime(goal.next_charge_at,this._data.timezone));
     if(goal.planned_finish_at)timing.push(mcTr("Planned finish")+" · "+mcTime(goal.planned_finish_at,this._data.timezone));
@@ -3852,7 +3908,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     const d=this._data;
     const card=mcEl("div","card object-card topic-card");card.setAttribute("data-mc-object","asset:"+a.id);const folds=mcEl("div");const charger=chargers.find(x=>x.asset===a.id);
     const obs=((d.observations||{}).assets||{})[a.id]||{};
-    const compact=this._detailLevel==="Basic"&&this.compactOwner(charger,a);
     const header=mcEl("div","row");header.append(mcIconLabel(mcEl("h3","",a.name),a.name,mcAssetIcon(a)),this.operationalIndicator(charger,a));
     if(this._open==="asset:"+a.id||this._goalEditor===a.id||this._scheduleEditor===a.id||
         this._assignmentEditor===a.id||this._batteryEditor===a.id||this._editingField.startsWith("asset:"+a.id+":"))card.className+=" expanded";
@@ -3862,14 +3917,12 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.goalAssessment(card,a,charger,folds);
     if(a.temporary)card.append(mcEl("p","small",mcTr("Guest")+" · "+mcTime(a.expires_at,d.timezone)));
     this.actualPower(card,charger,a.id);
+    this.financialSummary(card,"asset",a.id,folds);
     this.assetDailyActions(card,a,charger,chargers,overview,assignment);
     if(charger){
       this.activeSessionDetails(card,charger,a.id);
       if(overview)this.observedChargerActivity(card,charger,a.id);
     }
-    const financial=compact&&!charger?mcEl("div"):card;
-    this.financialSummary(financial,"asset",a.id,folds);
-    if(financial!==card)this.disclosure(card,"asset:"+a.id+":finance","Finance & Consumption",financial);
     card.append(...Array.from(folds.children));
     return {card,charger,obs};
   }
@@ -4565,7 +4618,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         const day=this.financeDate(latest.ended_at);
         const recent=mcButton("Last charging session",()=>this.openFinance(kind,id,day));
         recent.className="finance-session-link";recent.setAttribute("title",mcTime(latest.ended_at,this._data.timezone));
-        recent.setAttribute("data-finance-session-owner",kind+":"+id);container.append(recent);
+        recent.setAttribute("data-finance-session-owner",kind+":"+id);detailsTarget.append(recent);
       }
     }
   }
@@ -4785,6 +4838,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(states.switch_state==="on"&&activity==="Unknown")
         card.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
       this.actualPower(card,c);
+      this.financialSummary(card,"charger",c.id,folds);
       this.chargerQuickSelection(card,c);
       if(this.canEditSettings()){
         stateDetails.append(mcButton(mcTr("Change activation"),()=>{
@@ -4848,7 +4902,6 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.chargingCommandFeedback(card,c);
       this.activeSessionDetails(card,c);
       this.observedChargerActivity(card,c);
-      this.financialSummary(card,"charger",c.id,folds);
       card.append(...Array.from(folds.children));
       this.ownerDetails(card,"charger",c,detail);
       this.disclosure(card,stateKey,"Technical details",stateDetails);
