@@ -1,9 +1,9 @@
 {
-  "status": "HOLD",
+  "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
   "expected_tag": "v0.1.42",
   "precompile": false,
-  "qualification_scope": "Owner field UX refinement (PR #50, Issue #1, 1 December 2026): uniform Quick Status then Quick Actions then details, one chart owner perspective, independently collapsed detail charts, typed owner inputs with existing native settings authority and timezone validation. All existing safety, identity, configuration, history, financial and physical command behavior retained. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates. Qualification candidate only; new version-specific TEST publication authorization not yet recorded.",
+  "qualification_scope": "Owner field UX refinement (PR #50, Issue #1, 1 December 2026): uniform Quick Status then Quick Actions then details, one chart owner perspective, independently collapsed detail charts, typed owner inputs with existing native settings authority and timezone validation. All existing safety, identity, configuration, history, financial and physical command behavior retained. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates. Owner continuation GO after explicit v0.1.42 TEST closing steps and publication HOLD disclosed on 1 December 2026; scope is exactly this four-item UX batch. Publish only after successful full qualification and exact-main gates. No STABLE or site cutover authorization.",
   "limitations": "Not STABLE or physical site acceptance. Site iPad/Safari, physical EVSE/provider, Recorder reconciliation, measured site workload, endurance and independent consumer/PARITY05/11 acceptance remain separate. No site mapping or writer transfer. Native backup with v0.1.41 required for rollback; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
     "tag": "v0.1.41",
