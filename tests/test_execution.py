@@ -2589,6 +2589,31 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(capability()["resident_start_allowed"])
         self.assertEqual(services.calls, [])
 
+    async def test_observed_origin_outage_replaces_unchanged_bridge_epoch(self):
+        rt, states, services = rig()
+        charger = rt.configuration["chargers"][0]
+        charger["connected_entity"] = "sensor.bridge"
+        bridge = state("connected")
+        native = state("Preparing")
+        bridge.attributes.update(source_type="native_charger_status",
+                                 source_entity_id="sensor.native", raw_status="Preparing")
+        states.update({"sensor.bridge": bridge, "sensor.native": native})
+        at = datetime.now(timezone.utc)
+        ex = rt.executor
+        first = ex.connection_confirmation(charger, at)
+        self.assertIsNotNone(first)
+        ex.invalidate_connection_origin(charger)
+        native.state = "unavailable"
+        self.assertIsNone(ex.connection_confirmation(charger, at))
+        native.state = "Preparing"
+        native.last_updated = at + timedelta(seconds=1)
+        native.last_changed = native.last_updated
+        result = ex.connection_confirmation(charger, at + timedelta(seconds=1))
+        self.assertIsNotNone(result)
+        self.assertNotEqual(first["connected_at"], result["connected_at"])
+        self.assertEqual(ex.connection_confirmation(charger, at + timedelta(seconds=2)), result)
+        self.assertEqual(services.calls, [])
+
     async def test_wrong_native_current_unit_rejected_before_service(self):
         rt, states, services = rig(group_kw=3.6)
         charger = rt.configuration["chargers"][0]

@@ -29,7 +29,7 @@ from .configuration import (
 )
 from .const import DOMAIN
 from .runtime import MultiChargeRuntime, display_only_power_sources
-from .source_evidence import async_native_nordpool_prices
+from .source_evidence import async_native_nordpool_prices, native_connection_origin
 from .plan_query import register_plan_query
 from .command_query import register_command_query, register_settings_query, apply_pending_configuration
 from .history import reconcile_power_bindings
@@ -307,12 +307,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # multiple source updates are coalesced into a single refresh.
             # The callback only updates volatile evidence: no physical writes.
             entity = event.data.get("entity_id")
+            old, new = event.data.get("old_state"), event.data.get("new_state")
+            origins_changed = False
             for charger in runtime.configuration["chargers"]:
-                if charger.get("connected_entity") == entity:
-                    runtime.executor.observe_connection_event(
-                        charger, event.data.get("old_state"),
-                        event.data.get("new_state"),
-                    )
+                connected = charger.get("connected_entity")
+                if connected == entity:
+                    previous_origin = native_connection_origin(entity, old)
+                    next_origin = native_connection_origin(entity, new)
+                    if previous_origin != next_origin:
+                        origins_changed = True
+                        if previous_origin:
+                            runtime.executor.invalidate_connection_origin(charger)
+                    runtime.executor.observe_connection_event(charger, old, new)
+                elif entity == bridge_origins.get(charger["id"]):
+                    # An explicitly observed native outage breaks continuity
+                    # even when the semantic bridge retains its old state.
+                    if (new is None or new.state in ("unknown", "unavailable", "")
+                            or old is None or old.state in ("unknown", "unavailable", "")):
+                        runtime.executor.invalidate_connection_origin(charger)
+            if origins_changed:
+                resubscribe_sources()
         runtime.executor.schedule_pending_protection(
             hass.async_create_task, event.data.get("entity_id") if event is not None else None,
         )
@@ -367,9 +381,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, on_quarter, minute=[0, 15, 30, 45], second=0
     ))
     source_unsubscribe = None
+    bridge_origins = {}
 
     def resubscribe_sources():
-        nonlocal source_unsubscribe, display_only
+        nonlocal source_unsubscribe, display_only, bridge_origins
         if source_unsubscribe is not None:
             source_unsubscribe()
             source_unsubscribe = None
@@ -380,6 +395,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             for key, value in row.items()
             if key.endswith("_entity") and isinstance(value, str)
         }
+        bridge_origins = {
+            charger["id"]: origin for charger in current["chargers"]
+            if charger.get("connected_entity") and (origin := native_connection_origin(
+                charger["connected_entity"], hass.states.get(charger["connected_entity"])))
+        }
+        monitored.update(bridge_origins.values())
+        display_only = display_only.difference(bridge_origins.values())
         if monitored:
             source_unsubscribe = async_track_state_change_event(
                 hass, list(monitored), on_source_change)

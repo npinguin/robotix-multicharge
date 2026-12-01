@@ -2225,6 +2225,64 @@ async def test_installed_late_native_controls_recover_without_reload(hass: HomeA
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
+@pytest.mark.asyncio
+async def test_installed_declared_origin_updates_semantic_bridge_without_reload(hass: HomeAssistant, freezer):
+    """A selected semantic bridge has one explicit native evidence dependency."""
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 1, 10, 1, tzinfo=timezone.utc)
+    freezer.move_to(at)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Origin", "mode": "Automatic",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [{"id": "car", "name": "Car", "kind": "car", "requested_kwh": 1}],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "on_off",
+                      "asset": "car", "rated_power_kw": 2, "phase_count": 1,
+                      "control_owner": "multicharge", "physical_commissioned": True,
+                      "control_entity": "switch.origin_drive",
+                      "connected_entity": "sensor.semantic_cable",
+                      "power_entity": "sensor.origin_power", "energy_entity": "sensor.origin_meter"}],
+    })
+    hass.states.async_set("switch.origin_drive", "off")
+    hass.states.async_set("sensor.origin_power", "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.origin_meter", "5", {"unit_of_measurement": "kWh"})
+    entry = MockConfigEntry(domain=DOMAIN, title="Origin recovery",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    charger = runtime.configuration["chargers"][0]
+    # The bridge is itself published late; the existing subscription must
+    # discover its declared origin without another config-entry setup.
+    attrs = {"source_type": "native_charger_status", "source_entity_id": "sensor.origin_status",
+             "raw_status": "Preparing"}
+    hass.states.async_set("sensor.semantic_cable", "connected", attrs)
+    await hass.async_block_till_done()
+    assert not runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    hass.states.async_set("sensor.origin_status", "Preparing")
+    await hass.async_block_till_done()
+    assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    first = runtime.executor.connection_confirmation(charger, at)
+    assert first is not None
+    before = runtime.performance_snapshot()["full_refresh"]["count"]
+    freezer.move_to(at + timedelta(seconds=5))
+    hass.states.async_set("sensor.origin_status", "unavailable")
+    await hass.async_block_till_done()
+    assert runtime.performance_snapshot()["full_refresh"]["count"] > before
+    assert runtime.observations["chargers"]["drive"]["connected"].quality == "unavailable"
+    assert not runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    freezer.move_to(at + timedelta(seconds=10))
+    hass.states.async_set("sensor.origin_status", "Preparing")
+    await hass.async_block_till_done()
+    assert runtime.observations["chargers"]["drive"]["connected"].value is True
+    assert runtime.executor.capabilities()["drive"]["resident_start_allowed"]
+    next_epoch = runtime.executor.connection_confirmation(charger, at + timedelta(seconds=10))
+    assert next_epoch["connected_at"] != first["connected_at"]
+    assert runtime.executor.session_snapshot() == {}
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
 @pytest.mark.parametrize(("source_first", "lower_grant", "binding_loss"), [
     (False, False, False), (True, False, False), (True, True, False), (True, True, True),
 ])

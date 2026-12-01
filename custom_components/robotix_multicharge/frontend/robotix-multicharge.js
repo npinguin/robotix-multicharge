@@ -1504,6 +1504,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     for(const row of [cfg.controller,...(cfg.assets||[]),...(cfg.chargers||[])]){
       for(const [key,value] of Object.entries(row||{}))
         if(key.endsWith("_entity")&&typeof value==="string")ids.add(value);
+      const connected=row?.connected_entity;
+      const attrs=this._hass?.states?.[connected]?.attributes;
+      const origin=attrs?.source_entity_id;
+      if(attrs?.source_type==="native_charger_status"&&typeof origin==="string"&&
+          origin.startsWith("sensor.")&&origin!==connected)ids.add(origin);
     }
     for(const row of [refs.controller,...Object.values(refs.assets||{}),
                       ...Object.values(refs.chargers||{})])

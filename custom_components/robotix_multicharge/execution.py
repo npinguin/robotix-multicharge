@@ -257,6 +257,9 @@ class NativeSwitchExecutor:
         # dedicated assignment may qualify a new fresh physical connection.
         self._plug_confirmations = {}
         self._plug_epochs = {}
+        # Volatile, per configured Charger; an observed origin outage may
+        # not reuse the older semantic bridge epoch on recovery.
+        self._origin_lost_epochs = {}
 
 
     def _connection(self, charger, at):
@@ -275,6 +278,13 @@ class NativeSwitchExecutor:
         return observed.reason in (
             "SOURCE_NOT_SELECTED", "SOURCE_MISSING", "SOURCE_UNAVAILABLE", "SOURCE_STALE",
         )
+
+    def invalidate_connection_origin(self, charger):
+        uid = charger["id"]
+        previous = self._plug_epochs.pop(uid, None)
+        self._plug_confirmations.pop(uid, None)
+        if previous is not None:
+            self._origin_lost_epochs[uid] = previous["connected_at"]
 
     def observe_connection_event(self, charger, old_state, new_state):
         """Track ordered native HA state transitions before refresh coalescing.
@@ -345,12 +355,22 @@ class NativeSwitchExecutor:
             # solely on the latest snapshot: an unseen disconnect/replug
             # may have occurred. Only observe_connection_event can advance
             # this epoch using the ordered native HA event old/new pair.
+        connected_at = changed_at
+        lost = self._origin_lost_epochs.get(uid)
+        if lost is not None:
+            # The recovered native observation, not wall-clock now(), is
+            # the earliest defensible new identity after an observed gap.
+            observed_at = observed.observed_at
+            if observed_at is None or observed_at <= datetime.fromisoformat(lost):
+                return None
+            connected_at = max(changed, observed_at).astimezone(timezone.utc).isoformat()
+            self._origin_lost_epochs.pop(uid, None)
         self._plug_epochs[uid] = {
-            "entity": entity, "connected_at": changed_at,
+            "entity": entity, "connected_at": connected_at,
             "last_changed": changed_at, "raw_state": raw_state,
         }
         self._plug_confirmations.pop(uid, None)
-        return changed_at
+        return connected_at
 
     def connection_confirmation(self, charger, at):
         """Associate a fresh physical plug with the user's current assignment.

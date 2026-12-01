@@ -183,6 +183,17 @@ def live_price(hass, entity_id: str | None, now: datetime):
                     "CURRENT_PRICE_ONLY"), currency
 
 
+def native_connection_origin(entity_id, state):
+    """Only the existing explicitly declared semantic native-status bridge."""
+    attrs = getattr(state, "attributes", {}) or {}
+    origin = attrs.get("source_entity_id")
+    if (attrs.get("source_type") == "native_charger_status"
+            and isinstance(origin, str) and origin.startswith("sensor.")
+            and origin != entity_id):
+        return origin
+    return None
+
+
 def connection(hass, entity_id: str | None, now: datetime, *,
                connected_states=None, disconnected_states=None) -> Evidence:
     obj, evidence = _state(hass, entity_id, now, timedelta(minutes=30))
@@ -194,11 +205,8 @@ def connection(hass, entity_id: str | None, now: datetime, *,
         # Manual-confirmation templates do not qualify by this path.
         bridge = obj if obj is not None else hass.states.get(entity_id)
         attrs = getattr(bridge, "attributes", {}) or {}
-        origin_id = attrs.get("source_entity_id")
-        if (attrs.get("source_type") == "native_charger_status"
-                and isinstance(origin_id, str)
-                and origin_id.startswith("sensor.")
-                and origin_id != entity_id):
+        origin_id = native_connection_origin(entity_id, bridge)
+        if origin_id:
             origin, observed = _state(
                 hass, origin_id, now, timedelta(minutes=30)
             )
