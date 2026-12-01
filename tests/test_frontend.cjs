@@ -2364,7 +2364,7 @@ async function main(){
   find(liveForm,"button","Cancel").click();
   assert.equal(liveCard._ownerDraftDirty,null);
 
-  // Compact unused assets retain discoverable finance, goal and schedule,
+  // Compact unused assets retain visible Quick Status, goal and schedule,
   // while switching depth changes no configuration or physical state.
   liveData.configuration.chargers[0].asset=undefined;
   liveCard._tab="Chargeable Assets";liveCard._open="";liveCard._focusAsset="";
@@ -2377,10 +2377,13 @@ async function main(){
     if(node.attributes["data-disclosure"]==="asset:car:finance")financeFold=node;
     if(node.attributes["data-disclosure"]==="asset:car:planning")planningFold=node;
   });
-  assert.ok(financeFold&&!financeFold.open&&!planningFold);
+  assert.ok(!financeFold&&!planningFold,"Quick Status is no longer hidden for unassigned assets");
   assert.ok(find(compactCard,"button","Set charging goal")&&find(compactCard,"button","Schedule charging"));
   assert.ok(find(compactCard,"button","Assign charger"));
-  assert.ok(find(financeFold,"button"));
+  const statusIndex=compactCard.children.findIndex(node=>node.className==="financial-headline");
+  const actionIndex=compactCard.children.findIndex(node=>node.className==="topic-quick");
+  assert.ok(statusIndex>=0&&actionIndex>statusIndex,"Finance always precedes owner actions");
+  assert.ok(find(compactCard.children[statusIndex],"button"));
   const beforeDepth=liveRequests.length;
   liveCard.setDetailLevel("Advanced");
   assert.equal(liveRequests.length,beforeDepth,"Presentation depth is not a configuration write");

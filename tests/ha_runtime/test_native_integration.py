@@ -1215,6 +1215,22 @@ async def test_new_asset_from_dashboard_gets_its_own_native_inputs(
             "expected_connection_at_local": "2026-12-03T19:00:00+01:00",
         }, structural=True)
     assert entry.options["configuration"]["assets"][0] == saved
+    # The HA instance can use any timezone. Exercise DST rejection whenever
+    # the configured zone actually has a fold/gap in this test year.
+    from datetime import timedelta
+    for day_offset in range(365):
+        day_start = datetime(2026, 1, 1) + timedelta(days=day_offset)
+        if day_start.replace(tzinfo=zone).utcoffset() == (day_start + timedelta(days=1)).replace(tzinfo=zone).utcoffset():
+            continue
+        for half_hour in range(48):
+            wall = day_start + timedelta(minutes=30 * half_hour)
+            if wall.replace(tzinfo=zone, fold=0).utcoffset() != wall.replace(tzinfo=zone, fold=1).utcoffset():
+                with pytest.raises(ValueError, match="deadline_dst_unresolved"):
+                    await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+                        "expected_connection_at_local": wall.isoformat(),
+                    }, structural=True)
+                break
+    assert entry.options["configuration"]["assets"][0] == saved
     for day in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"):
         entity_id = registry.async_get_entity_id(
             "select", DOMAIN, f"{DOMAIN}:asset:fresh_car:ready_day_{day}"

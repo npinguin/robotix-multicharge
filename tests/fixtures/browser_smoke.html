@@ -872,6 +872,9 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const fold=c.querySelector(":scope > details");
     const summary=c.querySelector(":scope > .financial-headline");
     return !action||action.getBoundingClientRect().height===0||(!fold||action.getBoundingClientRect().bottom<=fold.getBoundingClientRect().top+2)&&(!summary||summary.getBoundingClientRect().bottom<=action.getBoundingClientRect().top+2);
+  })&&[...card.shadowRoot.querySelectorAll(".charging-site-overview")].every(site=>{
+    const finance=site.querySelector(":scope > .site-finance"),actions=site.querySelector(":scope > .site-actions");
+    return !actions||!!finance&&finance.getBoundingClientRect().bottom<=actions.getBoundingClientRect().top+2;
   });
   let stableFoldWidth=true,ownerTechnicalReadable=false;
   // Capture the untouched Basic disclosure state before the geometry
