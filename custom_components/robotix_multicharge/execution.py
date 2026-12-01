@@ -16,7 +16,7 @@ from uuid import uuid4
 from time import monotonic, perf_counter
 
 from .source_evidence import (
-    Evidence, binding, connection, intervals, native_connection_origin, number,
+    Evidence, binding, connection, intervals, native_connection_matches, native_connection_origin, number,
     soc_with_health, session_status,
 )
 from .configuration import (plan_authority_unchanged, charger_activation_reason,
@@ -307,6 +307,14 @@ class NativeSwitchExecutor:
         raw_new = str(getattr(new_state, "state", "")).strip().casefold()
         new_at = getattr(new_state, "last_changed", None)
         old_at = getattr(old_state, "last_changed", None)
+        origin = native_connection_origin(entity, new_state)
+        if (not mapped and origin and origin == native_connection_origin(entity, old_state)
+                and raw_old == raw_new
+                and raw_new == ("on" if entity.startswith("binary_sensor.") else "connected")
+                and native_connection_matches(new_state, self.runtime.hass.states.get(origin))):
+            # An attribute-only native bridge update represents a substate
+            # change, not a new cable. Reuse the ordered epoch guard below.
+            mapped = (raw_new,)
         if (mapped and existing and existing.get("entity") == entity
                 and raw_old in mapped and raw_new in mapped
                 and existing.get("raw_state") == raw_old
