@@ -1236,6 +1236,16 @@ async def test_new_asset_from_dashboard_gets_its_own_native_inputs(
             "select", DOMAIN, f"{DOMAIN}:asset:fresh_car:ready_day_{day}"
         )
         assert hass.states.get(entity_id).state == "07:00"
+    # Editing only the typed anchor keeps the already saved recurrence.
+    # An anchor in the past is valid for a repeating deadline.
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
+        "ready_by_local": "2026-11-25T07:30:00",
+    }, structural=True)
+    await hass.async_block_till_done()
+    saved = entry.options["configuration"]["assets"][0]
+    assert saved["ready_by_repeat"] == "daily"
+    assert saved["ready_by"] == datetime(2026, 11, 25, 7, 30, tzinfo=zone).isoformat()
     runtime = hass.data[DOMAIN][entry.entry_id]
     await apply_native_preference(hass, entry, runtime, "asset", "fresh_car", {
         "ready_by_repeat": "none", "ready_by": None, "ready_by_weekdays": None,

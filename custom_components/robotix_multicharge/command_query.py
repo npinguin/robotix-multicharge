@@ -229,6 +229,9 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
                 raise ValueError("invalid_schedule")
             changes = dict(changes)
             zone = ZoneInfo(hass.config.time_zone)
+            existing_asset = next((asset for asset in desired["assets"]
+                                   if asset["id"] == target_id), {})
+            repeat = changes.get("ready_by_repeat", existing_asset.get("ready_by_repeat", "none")) or "none"
             for field in local_fields:
                 key = field + "_local"
                 if key not in changes:
@@ -244,7 +247,7 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
                 first, second = wall.replace(tzinfo=zone, fold=0), wall.replace(tzinfo=zone, fold=1)
                 if first.utcoffset() != second.utcoffset():
                     raise ValueError("deadline_dst_unresolved")
-                if (field == "ready_by" and changes.get("ready_by_repeat", "none") == "none"
+                if (field == "ready_by" and repeat == "none"
                         and first <= datetime.now(zone)):
                     raise ValueError("deadline_must_be_future")
                 changes[field] = first.isoformat()

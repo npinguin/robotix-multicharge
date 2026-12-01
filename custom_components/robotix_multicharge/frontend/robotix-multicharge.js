@@ -4838,6 +4838,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(states.switch_state==="on"&&activity==="Unknown")
         card.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
       this.actualPower(card,c);
+      this.financialSummary(card,"charger",c.id,folds);
       this.chargerQuickSelection(card,c);
       if(this.canEditSettings()){
         stateDetails.append(mcButton(mcTr("Change activation"),()=>{
@@ -4892,7 +4893,6 @@ class RobotixMultiChargeCard extends HTMLElement {
         this.ownerFacts(detail,"charger",c,["asset","dedicated_asset_id"]);
       }
 
-      this.financialSummary(card,"charger",c.id,folds);
       const block=mcEl("div","topic-quick");
       const controls=mcEl("div","topic-actions charge-controls");
       this.chargingQuickActions(controls,c);

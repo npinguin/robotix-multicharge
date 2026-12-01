@@ -1,15 +1,15 @@
 {
-  "status": "AUTHORIZED_FOR_TEST",
+  "status": "HOLD",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.41",
+  "expected_tag": "v0.1.42",
   "precompile": false,
-  "qualification_scope": "Owner-requested audit and TEST release continuation (PR #49, Issue #1, 1 December 2026). Native source lifecycle and late controls, declared origin qualification and immediate peer protection, active-session outage/recovery without replay, independent charger isolation within qualified limits, read-only dashboard recovery and responsive control state, explicit financial history recovery from actual native Recorder archive without fabricated coverage. Preserve native physical authority, single writer, electrical safeguards, stable identity, Store and original receipts. Exact developer, installed HA, real Chromium, packaged upgrade and native backup/restore gates. HACS TEST only.",
-  "limitations": "Not STABLE or physical site acceptance. The actual field provider outage was not captured; provider-specific causes/heartbeat, historical Recorder/meter reconciliation, measured site runtime workload, physical EVSE, Safari/iPad and endurance acceptance, independent installed consumer and PARITY05/11 remain separately tracked. No site mapping or writer transfer by this release. No fabricated freshness, capacity, energy or cost. Native backup with v0.1.40 required for rollback; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Owner field UX refinement (PR #50, Issue #1, 1 December 2026): uniform Quick Status then Quick Actions then details, one chart owner perspective, independently collapsed detail charts, typed owner inputs with existing native settings authority and timezone validation. All existing safety, identity, configuration, history, financial and physical command behavior retained. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates. Qualification candidate only; new version-specific TEST publication authorization not yet recorded.",
+  "limitations": "Not STABLE or physical site acceptance. Site iPad/Safari, physical EVSE/provider, Recorder reconciliation, measured site workload, endurance and independent consumer/PARITY05/11 acceptance remain separate. No site mapping or writer transfer. Native backup with v0.1.41 required for rollback; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.40",
-    "source_sha": "003119ec051fccd8de2208b5a68782898401ede4",
-    "artifact": "robotix_multicharge-0.1.40.zip",
-    "sha256": "23e0dba83ce05865997896b12607ef3b9111532f08cfee90dedb9d69d1937768",
+    "tag": "v0.1.41",
+    "source_sha": "b5289e11e7325ac3a1d57ee49502e55764343420",
+    "artifact": "robotix_multicharge-0.1.41.zip",
+    "sha256": "035db6e931938b079ac82c2c4fdd2b9d484ac1117223f460e59aedff2ddbc7d9",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }
