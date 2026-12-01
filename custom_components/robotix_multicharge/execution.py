@@ -15,7 +15,10 @@ from copy import deepcopy
 from uuid import uuid4
 from time import monotonic, perf_counter
 
-from .source_evidence import Evidence, binding, connection, intervals, number, soc_with_health, session_status
+from .source_evidence import (
+    Evidence, binding, connection, intervals, native_connection_origin, number,
+    soc_with_health, session_status,
+)
 from .configuration import (plan_authority_unchanged, charger_activation_reason,
                             charger_is_active, charger_operating_grid,
                             is_plan_presentation_only_change, is_in_place_runtime_preference_change)
@@ -3356,6 +3359,11 @@ class NativeSwitchExecutor:
                 sources = {v for row in (cfg["controller"], configured, asset)
                            for k, v in row.items()
                            if k.endswith("_entity") and isinstance(v, str)}
+                connected = configured.get("connected_entity")
+                if connected:
+                    origin = native_connection_origin(connected, self.runtime.hass.states.get(connected))
+                    if origin:
+                        sources.add(origin)
                 if source_entity not in sources:
                     continue
             switch = self._switch(self.runtime.hass, configured.get("control_entity"))

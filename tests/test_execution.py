@@ -3488,6 +3488,52 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(call[1] == "turn_off" and call[2]["entity_id"] == "switch.other"
                              for call in services.calls), 1)
 
+    async def test_peer_bridge_origin_dispatches_stop_during_pending_start(self):
+        rt, states, services = rig(group_kw=8)
+        rt.configuration["controller"]["max_parallel"] = 2
+        rt.configuration["chargers"].append({
+            "id": "other", "name": "Other", "kind": "on_off",
+            "rated_power_kw": 2, "phase_count": 1, "control_owner": "multicharge",
+            "physical_commissioned": True, "control_entity": "switch.other",
+            "power_entity": "sensor.other_power", "connected_entity": "sensor.other_bridge",
+        })
+        states["switch.other"] = state("on")
+        states["sensor.other_power"] = state(1600, "W")
+        bridge = state("connected")
+        bridge.attributes.update(source_type="native_charger_status",
+                                 source_entity_id="sensor.other_native", raw_status="Preparing")
+        states["sensor.other_bridge"] = bridge
+        states["sensor.other_native"] = state("Available")
+        original = services.async_call
+        async def readback(domain, service, data, **kwargs):
+            if data["entity_id"] == "switch.other":
+                services.calls.append((domain, service, dict(data), True, None))
+                states["switch.other"].state = "off"
+                states["sensor.other_power"].state = "0"
+                states["sensor.other_power"].last_updated = datetime.now(timezone.utc)
+            else:
+                await original(domain, service, data, **kwargs)
+        services.reconcile_observations = False
+        services.async_call = readback
+        first = asyncio.create_task(rt.executor.execute("evse", "start", readback_seconds=0.6))
+        for _ in range(80):
+            if rt.executor._start_pending:
+                break
+            await asyncio.sleep(0.005)
+        self.assertIn("evse", rt.executor._start_pending)
+        rt.executor.schedule_pending_protection(asyncio.create_task, "sensor.unrelated")
+        await asyncio.sleep(0)
+        self.assertEqual(states["switch.other"].state, "on")
+        rt.executor.schedule_pending_protection(asyncio.create_task, "sensor.other_native")
+        rt.executor.schedule_pending_protection(asyncio.create_task, "sensor.other_native")
+        await asyncio.sleep(0.03)
+        self.assertEqual(states["switch.other"].state, "off")
+        self.assertFalse(first.done())
+        await first
+        await asyncio.gather(*rt.executor._source_stop_tasks.values())
+        self.assertEqual(sum(call[1] == "turn_off" and call[2]["entity_id"] == "switch.other"
+                             for call in services.calls), 1)
+
     async def test_pause_during_start_persistence_prevents_energization(self):
         rt, states, services = rig()
         entered, release = asyncio.Event(), asyncio.Event()
