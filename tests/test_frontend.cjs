@@ -2390,6 +2390,15 @@ async function main(){
 
   liveCard._tab="Overview";liveCard._open="";liveData.live={active_chargers:1,connected_chargers:null,charging_chargers:null,actual_power_kw:null};
   liveCard.render();
+  let siteStatus;
+  visit(liveCard.shadowRoot,node=>{if(node.className==="card charging-site-overview")siteStatus=node;});
+  assert.ok(siteStatus,"Site status card exists");
+  const siteOrder=siteStatus.children.map(node=>node.className);
+  const primaryIndex=siteOrder.indexOf("grid site-metrics");
+  const financeIndex=siteOrder.indexOf("grid site-finance");
+  const countsIndex=siteOrder.indexOf("row site-counts");
+  const actionsIndex=siteOrder.indexOf("site-actions");
+  assert.ok(primaryIndex>=0&&financeIndex===primaryIndex+1&&countsIndex===financeIndex+1&&actionsIndex===countsIndex+1,"All four site status tiles precede charger counts and Quick Actions");
   assert.ok(content(liveCard.shadowRoot).includes("Connected chargers · Unknown"));
   assert.ok(content(liveCard.shadowRoot).includes("Charging now · Unknown"));
   liveData.live={active_chargers:1,connected_chargers:null,charging_chargers:null,actual_power_kw:null,observed_power_subtotal_kw:1.25,observed_power_chargers:1,configured_chargers:4};

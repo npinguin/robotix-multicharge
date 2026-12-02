@@ -2735,10 +2735,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       };
       counts.append(label);this.liveUpdate(renderCount);
     }
-    site.append(counts);
     const finance=mcEl("div","grid site-finance");
     this.financialSummary(finance,"controller","site",folds);
-    site.append(finance,chips);
+    site.append(finance,counts,chips);
     site.append(...Array.from(folds.children));
     const ctl=c.controller||{};
     const configRows=mcEl("div","configuration-rows");
