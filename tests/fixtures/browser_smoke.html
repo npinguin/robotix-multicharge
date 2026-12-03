@@ -610,7 +610,11 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     options?.click();
     const alternativeReady=promoted&&field("Charging goal")?.value==="duration"&&
       !button("Start manual charging").disabled&&commands.length===0;
-    root.querySelector(".manual-editor button:last-child")?.click();
+    const alternateCancel=[...root.querySelectorAll(".manual-editor button")]
+      .find(x=>x.textContent==="Cancel");
+    if(!alternateCancel||alternateCancel.disabled)throw Error("Alternative Cancel unavailable");
+    alternateCancel.click();
+    if(root.querySelector(".manual-editor")||commands.length)throw Error("Alternative Cancel must not write");
     cap.resident_goal_reasons.goal="READY";
     cap.resident_start_allowed=true;cap.resident_default_reason="READY";
     await card.load();
