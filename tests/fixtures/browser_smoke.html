@@ -599,6 +599,19 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const unavailable=button("Start charging");
     const visibleBlocked=!!unavailable&&unavailable.disabled&&!!unavailable.title&&unavailable.getBoundingClientRect().height>0;
     unavailable?.click();
+    // Recover a qualified duration without silently replacing the SoC goal.
+    cap.resident_start_allowed=true;
+    cap.resident_default_reason="SOC_SOURCE_UNAVAILABLE";
+    cap.resident_goal_reasons.goal="SOC_SOURCE_UNAVAILABLE";
+    await card.load();
+    const options=button("Charging options");
+    const promoted=!!options&&!options.disabled&&
+      options.getAttribute("data-primary-action")==="true"&&button("Start charging").disabled;
+    options?.click();
+    const alternativeReady=promoted&&field("Charging goal")?.value==="duration"&&
+      !button("Start manual charging").disabled&&commands.length===0;
+    root.querySelector(".manual-editor button:last-child")?.click();
+    cap.resident_goal_reasons.goal="READY";
     cap.resident_start_allowed=true;cap.resident_default_reason="READY";
     await card.load();
     const capabilityRecovery=visibleBlocked&&commands.length===0&&!!button("Start charging")&&!button("Start charging").disabled;
@@ -648,7 +661,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const cancelAvailable=!!manualCancel&&!manualCancel.disabled&&manualCancel.getBoundingClientRect().height>0;
     if(cancelAvailable)manualCancel.click();
     const cancelled=cancelAvailable&&commands.length===7&&!root.querySelector(".manual-editor")&&!card._manualDrafts[c.id];
-    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,adjusted,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,liveDraft,capabilityRecovery,upgradeVersion});
+    document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,adjusted,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,liveDraft,capabilityRecovery,alternativeReady,upgradeVersion});
     return;
   }
   if(view==="goal"){
