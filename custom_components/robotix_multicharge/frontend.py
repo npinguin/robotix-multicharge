@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 from homeassistant.components import frontend, panel_custom
-from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 
 from .const import DOMAIN
 
@@ -63,30 +63,15 @@ class MultiChargeApexView(HomeAssistantView):
                                      "X-Content-Type-Options": "nosniff"})
 
 
-class MultiChargeBrandView(HomeAssistantView):
-    """Serve the existing bundled integration icon, never arbitrary files."""
-
-    url = BRAND_RESOURCE
-    name = "robotix_multicharge:brand"
-    requires_auth = False
-
-    def __init__(self, hass):
-        self.hass = hass
-
-    async def get(self, request):
-        data = await self.hass.async_add_executor_job(BRAND_ICON.read_bytes)
-        return web.Response(body=data, content_type="image/png",
-                            headers={"Cache-Control": "public, max-age=86400",
-                                     "X-Content-Type-Options": "nosniff"})
-
-
-def register_frontend(hass):
+async def async_register_frontend(hass):
     """Register the fixed bundled resources for card and standalone panel."""
     if getattr(hass, "http", None) is None or hass.data.get(KEY + "_route"):
         return
     hass.http.register_view(MultiChargeApexView(hass))
     hass.http.register_view(MultiChargeScriptView(hass))
-    hass.http.register_view(MultiChargeBrandView(hass))
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(BRAND_RESOURCE, str(BRAND_ICON)),
+    ])
     hass.data[KEY + "_route"] = True
 
 def reconcile_frontend(hass, entry=None):

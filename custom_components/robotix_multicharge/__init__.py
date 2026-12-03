@@ -37,7 +37,7 @@ from .command_query import register_command_query, register_settings_query, appl
 from .history import reconcile_power_bindings
 from .execution import _assert_safe_yaml_ui_commit
 from .frontend import (
-    register_frontend, reconcile_frontend, register_sidebar_panel,
+    async_register_frontend, reconcile_frontend, register_sidebar_panel,
     unregister_sidebar_panel,
 )
 
@@ -141,7 +141,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     register_plan_query(hass)
     register_command_query(hass)
     register_settings_query(hass)
-    register_frontend(hass)
+    await async_register_frontend(hass)
     # An imported YAML-owned entry must never silently replay a historic
     # persisted configuration if its authoritative YAML was removed.
     hass.data[f"{DOMAIN}_source_present"] = DOMAIN in config

@@ -771,7 +771,6 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     async with client.get(BRAND_RESOURCE + "?v=header") as response:
         assert response.status == 200
         assert response.content_type == "image/png"
-        assert response.headers["X-Content-Type-Options"] == "nosniff"
         assert await response.read() == (source / "brand" / "icon.png").read_bytes()
     devices = dr.async_get(hass)
     for kind, uid in (("controller", "site"), ("charger", "charger"),

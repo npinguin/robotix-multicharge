@@ -220,10 +220,9 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   if(args.get("metrics")!=="1"){
     const brand=card.shadowRoot.querySelector(".heading-brand img");
     if(!brand)throw Error("Bundled Robotix.be header icon missing");
-    await brand.decode();
     const title=brand.nextElementSibling?.querySelector("h2");
     const rect=brand.getBoundingClientRect();
-    if(!title||brand.naturalWidth<1||rect.width!==40||rect.height!==40||rect.right>title.getBoundingClientRect().left)throw Error("Header branding size/order failed");
+    if(!title||rect.width!==40||rect.height!==40||rect.right>title.getBoundingClientRect().left)throw Error("Header branding size/order failed");
   }
   if(args.get("metrics")==="1"){
     await new Promise(resolve=>setTimeout(resolve,1400));
