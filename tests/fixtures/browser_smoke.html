@@ -743,6 +743,24 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     if(!sourceField||sourceField.value!=="sensor.fixture_solar_power")throw Error("Typed native source selector lost existing binding");
     const field=fields[0];
     if(!field||editors.length!==1||fields.length!==1)throw Error("Expected exactly one Controller owner/source field");
+    // Exercise native composed event propagation out of the real shadow DOM.
+    const sourceRow=sourceField.closest("[data-owner-field]");
+    const nativeReference=()=>sourceRow.querySelector("button[data-entity-reference]");
+    const events=[];
+    const capture=event=>events.push({id:event.detail.entityId,bubbles:event.bubbles,composed:event.composed});
+    card.addEventListener("hass-more-info",capture);
+    nativeReference()?.click();
+    const inspectedWithoutEdit=!card._unsavedInput;
+    sourceField.value="";
+    sourceField.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+    const cleared=!nativeReference()&&card._unsavedInput;
+    sourceField.value="sensor.fixture_solar_power";
+    sourceField.dispatchEvent(new Event("change",{bubbles:true,composed:true}));
+    nativeReference()?.click();
+    card.removeEventListener("hass-more-info",capture);
+    if(!inspectedWithoutEdit||!cleared||card._unsavedInput||events.length!==2||
+       !events.every(e=>e.id==="sensor.fixture_solar_power"&&e.bubbles&&e.composed))
+      throw Error("Native More info event or source draft behavior failed");
     field.focus();
     field.value="Still typing site name";
     field.dispatchEvent(new Event("input",{bubbles:true,composed:true}));
