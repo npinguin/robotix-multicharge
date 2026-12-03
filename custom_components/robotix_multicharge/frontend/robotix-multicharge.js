@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.42";
+const MC_FRONTEND_VERSION="0.1.43";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -362,7 +362,7 @@ const MC_MODES = ["Automatic", "Solar", "Economy", "Ready By", "Force Charge", "
 const MC_STYLE = [
   ":host{display:block;color:var(--primary-text-color,#20252b);font:inherit}",
   ".root{background:var(--ha-card-background,var(--card-background-color,#fff));border:1px solid var(--divider-color,#e5e7eb);border-radius:14px;padding:20px;box-shadow:0 1px 4px #0000000b}",
-  ".heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}",
+  ".heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.heading-brand{display:flex;align-items:center;gap:10px;min-width:0}.heading-brand img{display:block;width:40px;height:40px;flex:0 0 40px;object-fit:contain;border-radius:4px}",
   "h2{font-size:20px;font-weight:650;line-height:1.4;margin:0 0 8px}h3{font-size:15px;font-weight:600;margin:0}p{margin:5px 0;line-height:1.5}",
   ".muted{color:var(--secondary-text-color,#65717e)}.small{font-size:12px}.value{font-weight:700;font-size:22px}",
   ".tabs,.controls,.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.tabs{gap:3px;border-bottom:1px solid var(--divider-color,#e5e7eb);margin-bottom:20px}",
@@ -2548,8 +2548,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._fieldSequence=0;
     const style=mcEl("style");style.textContent=MC_STYLE;root.append(style);
     const shell=mcEl("section","root");
-    const head=mcEl("div","heading");const heading=mcEl("div");
-    heading.append(mcEl("h2","","MultiCharge"),mcEl("p","muted small","v"+MC_FRONTEND_VERSION));
+    const head=mcEl("div","heading");const heading=mcEl("div","heading-brand");
+    const brand=mcEl("img");brand.setAttribute("src","/robotix_multicharge/frontend/brand/icon.png?v="+MC_FRONTEND_VERSION);
+    brand.setAttribute("alt","Robotix.be");brand.setAttribute("width","40");brand.setAttribute("height","40");
+    const title=mcEl("div");title.append(mcEl("h2","","MultiCharge"),mcEl("p","muted small","v"+MC_FRONTEND_VERSION));
+    heading.append(brand,title);
     const headerActions=mcEl("div","row header-actions");
     const depth=mcEl("div","detail-level");depth.setAttribute("role","group");depth.setAttribute("aria-label",mcTr("Detail level"));
     for(const level of MC_DEPTHS){const button=mcButton(level,()=>this.setDetailLevel(level),level===this._detailLevel?"active":"");button.setAttribute("aria-pressed",String(level===this._detailLevel));button.disabled=this.editingInProgress();depth.append(button);}

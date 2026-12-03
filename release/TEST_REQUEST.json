@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.42",
+  "expected_tag": "v0.1.43",
   "precompile": false,
-  "qualification_scope": "Owner field UX refinement (PR #50, Issue #1, 1 December 2026): uniform Quick Status then Quick Actions then details, one chart owner perspective, independently collapsed detail charts, typed owner inputs with existing native settings authority and timezone validation. All existing safety, identity, configuration, history, financial and physical command behavior retained. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates. Owner continuation GO after explicit v0.1.42 TEST closing steps and publication HOLD disclosed on 1 December 2026; scope is exactly this four-item UX batch. Publish only after successful full qualification and exact-main gates. No STABLE or site cutover authorization.",
-  "limitations": "Not STABLE or physical site acceptance. Site iPad/Safari, physical EVSE/provider, Recorder reconciliation, measured site workload, endurance and independent consumer/PARITY05/11 acceptance remain separate. No site mapping or writer transfer. Native backup with v0.1.41 required for rollback; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Owner-approved clean HACS TEST release (3 December 2026, PR #51, Issue #1): four site Quick Status tiles grouped before the existing charger counts and strategy actions; existing bundled Robotix.be integration icon left of MultiCharge title/version. Presentation only; all native observations, coverage, configuration, commands, safety, history and financial behavior retained. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates. Owner GO: 'Exact now go for a clean release'. No STABLE or site cutover authorization.",
+  "limitations": "Not STABLE or physical site acceptance. Site iPad/Safari, physical EVSE/provider, Recorder reconciliation, measured site workload, endurance and independent consumer/PARITY05/11 acceptance remain separate. No site mapping or writer transfer. Native backup with v0.1.42 required for rollback; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.41",
-    "source_sha": "b5289e11e7325ac3a1d57ee49502e55764343420",
-    "artifact": "robotix_multicharge-0.1.41.zip",
-    "sha256": "035db6e931938b079ac82c2c4fdd2b9d484ac1117223f460e59aedff2ddbc7d9",
+    "tag": "v0.1.42",
+    "source_sha": "62423279416d2b7c8c05b244152e87be51c6c1ff",
+    "artifact": "robotix_multicharge-0.1.42.zip",
+    "sha256": "d5a08f24739002c576099a8f53c913d6de76a0ee43e1cb9736aa2cb104d31b42",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }
