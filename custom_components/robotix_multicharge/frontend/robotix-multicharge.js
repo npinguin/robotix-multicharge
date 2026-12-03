@@ -480,6 +480,14 @@ function mcMetric(label,value,qualification="",tone="",action=null){
   if(qualification)cell.append(mcEl("p","muted small",mcTr(qualification)));
   return cell;
 }
+function mcNativeSourceValue(id,state){
+  const raw=state?.state;
+  if(!id)return mcTr("Not configured");
+  if(!state)return mcTr("Source missing");
+  if(raw==null||raw===""||raw==="unknown")return mcTr("Unknown");
+  if(raw==="unavailable")return mcTr("Unavailable");
+  return String(raw)+(state.attributes?.unit_of_measurement?" "+state.attributes.unit_of_measurement:"");
+}
 function mcObservationMissing(observation){
   if(observation?.reason==="SOURCE_NOT_SELECTED")return mcTr("Not configured");
   if(observation?.quality==="stale")return mcTr("Data not up to date");
@@ -2041,7 +2049,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(MC_EDIT_SOURCE_DOMAINS[field]){
       const domains=MC_EDIT_SOURCE_DOMAINS[field],states=this._hass?.states||{};
       const sources=Object.keys(states).filter(name=>domains.includes(name.split(".")[0])).sort();
-      const pairs=[["",mcTr("Not configured")],...sources.map(name=>[name,(states[name]?.attributes?.friendly_name?states[name].attributes.friendly_name+" · ":"")+name])];
+      const pairs=[["",mcTr("Not configured")],...sources.map(name=>[name,(states[name]?.attributes?.friendly_name?states[name].attributes.friendly_name+" · ":"")+name+" · "+mcNativeSourceValue(name,states[name])])];
       if(prior&&!sources.includes(prior))pairs.push([prior,prior+" · "+mcTr("Unavailable")]);
       const choice=this.field(container,MC_OWNER_NAMES[field]||field,prior??"",null,pairs);
       const read=()=>choice.value||null;
@@ -3927,6 +3935,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.controlLabel(card,charger,a.id);
     const assignment=this.vehicleSummary(card,a,charger);
     const check=mcButton("Check sources",()=>this.openSourceCheck("asset",a.id));
+    check.setAttribute("data-source-check-target","asset:"+a.id);
     this.liveUpdate(()=>{
       const current=this._data.configuration?.assets?.find(row=>row.id===a.id);
       check.hidden=!current||current.target_soc==null||this._data.observations?.assets?.[a.id]?.soc?.quality==="ok";
@@ -5049,9 +5058,9 @@ class RobotixMultiChargeCard extends HTMLElement {
         this.liveUpdate(()=>{
           const data=this._data,active=data.configuration||{};
           const record=scope==="controller"?active.controller:(active[scope==="asset"?"assets":"chargers"]||[]).find(item=>item.id===owner.id);
-          const id=record?.[field],state=this._hass?.states?.[id],raw=state?.state;
+          const id=record?.[field],state=this._hass?.states?.[id];
           entity.textContent=id||mcTr("Not configured");
-          const value=!id?mcTr("Not configured"):!state?mcTr("Source missing"):raw===null||raw===undefined||raw===""?mcTr("Unknown"):["unknown","unavailable"].includes(raw)?mcTr(raw==="unknown"?"Unknown":"Unavailable"):String(raw)+(state.attributes?.unit_of_measurement?" "+state.attributes.unit_of_measurement:"");
+          const value=mcNativeSourceValue(id,state);
           const stamp=state?.last_reported||state?.last_updated;
           native.textContent=mcTr("Native value")+" · "+value+(stamp?" · "+mcTr("Last report")+" · "+mcTime(stamp,data.timezone):"");
           let observation,unit="";
