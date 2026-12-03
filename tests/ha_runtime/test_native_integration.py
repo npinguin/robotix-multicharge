@@ -723,7 +723,7 @@ async def test_direct_native_ha_electricity_price_reference_without_robotix_brid
 
 
 @pytest.mark.asyncio
-async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant):
+async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant, hass_client):
     # Real copied custom integration under a standard HA config path.
     source = (Path(__file__).resolve().parents[2] / "custom_components" /
               "robotix_multicharge")
@@ -763,6 +763,13 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant)
     assert frontend.async_panel_exists(hass, "robotix-multicharge"), (
         "Native MultiCharge sidebar missing from real Home Assistant panel registry"
     )
+    from custom_components.robotix_multicharge.frontend import BRAND_RESOURCE
+    client = await hass_client()
+    async with client.get(BRAND_RESOURCE + "?v=header") as response:
+        assert response.status == 200
+        assert response.content_type == "image/png"
+        assert response.headers["X-Content-Type-Options"] == "nosniff"
+        assert await response.read() == (source / "brand" / "icon.png").read_bytes()
     devices = dr.async_get(hass)
     for kind, uid in (("controller", "site"), ("charger", "charger"),
                       ("asset", "asset")):
