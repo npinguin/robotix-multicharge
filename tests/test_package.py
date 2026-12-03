@@ -89,6 +89,8 @@ class PackageTest(unittest.TestCase):
             vendor_notice = prefix + "frontend/vendor/apexcharts-license.js"
             self.assertEqual(archive.read("LICENSE"), (ROOT / "LICENSE").read_bytes())
             self.assertEqual(archive.read(vendor_notice), (ROOT / vendor_notice).read_bytes())
+            brand_icon = prefix + "brand/icon.png"
+            self.assertEqual(archive.read(brand_icon), (ROOT / brand_icon).read_bytes())
             self.assertTrue(all(name == "LICENSE" or name.startswith(prefix)
                                 for name in archive.namelist()))
 

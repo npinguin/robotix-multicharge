@@ -221,6 +221,14 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
 
 
 class QuietFiles(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        if path.split("?", 1)[0] == "/robotix_multicharge/frontend/brand/icon.png":
+            root = Path(self.directory)
+            if not (root / "custom_components").is_dir():
+                root = root / "ux-candidate"
+            return str(root / "custom_components" / "robotix_multicharge" / "brand" / "icon.png")
+        return super().translate_path(path)
+
     def log_message(self, format, *args):
         pass
 
@@ -324,6 +332,15 @@ async def verify_keyboard(chrome, base):
                     report = await evaluate('JSON.parse(document.getElementById("smoke-result").textContent)')
                     assert report.get("render") and not report.get("fatal"), report
                     root = 'document.querySelector("robotix-multicharge-card").shadowRoot'
+                    # Observe the actual decoded image in this existing real-time
+                    # browser session, not in every virtual-time task fixture.
+                    brand = root + '.querySelector(".heading-brand img")'
+                    image_loaded = f"Boolean({brand}?.complete && {brand}.naturalWidth > 0)"
+                    for _ in range(100):
+                        if await evaluate(image_loaded):
+                            break
+                        await asyncio.sleep(.1)
+                    assert await evaluate(image_loaded), "Bundled Robotix.be icon did not load"
                     for key in ("charger:charger_0:states", "charger:charger_0:settings"):
                         fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
                         summary = fold + '.querySelector("summary")'

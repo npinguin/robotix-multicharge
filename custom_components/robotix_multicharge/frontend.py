@@ -1,7 +1,7 @@
 """Optional standalone native Home Assistant frontend, independent of backend operation.
 
-Only a fixed, public, bundled JavaScript file is served. No HA data or
-physical commands are exposed by this static endpoint.
+Only fixed public bundled JavaScript and branding assets are served. No HA
+data or physical commands are exposed by these static endpoints.
 """
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 from homeassistant.components import frontend, panel_custom
-from homeassistant.components.http import HomeAssistantView
+from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 
 from .const import DOMAIN
 
@@ -23,6 +23,8 @@ _VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text())["ve
 VERSIONED_RESOURCE = f"{RESOURCE}?v={_VERSION}"
 APEX_RESOURCE = "/robotix_multicharge/frontend/vendor/apexcharts.min.js"
 APEX_SCRIPT = Path(__file__).parent / "frontend" / "vendor" / "apexcharts.min.js"
+BRAND_RESOURCE = "/robotix_multicharge/frontend/brand/icon.png"
+BRAND_ICON = Path(__file__).parent / "brand" / "icon.png"
 KEY = f"{DOMAIN}_frontend"
 PANEL_PATH = "robotix-multicharge"
 PANEL_ELEMENT = f"robotix-multicharge-panel-v{_VERSION.replace('.', '-')}"
@@ -61,12 +63,15 @@ class MultiChargeApexView(HomeAssistantView):
                                      "X-Content-Type-Options": "nosniff"})
 
 
-def register_frontend(hass):
-    """Register one static JavaScript source for card and standalone panel."""
+async def async_register_frontend(hass):
+    """Register the fixed bundled resources for card and standalone panel."""
     if getattr(hass, "http", None) is None or hass.data.get(KEY + "_route"):
         return
     hass.http.register_view(MultiChargeApexView(hass))
     hass.http.register_view(MultiChargeScriptView(hass))
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(BRAND_RESOURCE, str(BRAND_ICON)),
+    ])
     hass.data[KEY + "_route"] = True
 
 def reconcile_frontend(hass, entry=None):
