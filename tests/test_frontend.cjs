@@ -419,6 +419,32 @@ async function main(){
   const gridField=ownerDraftField(siteEditor,"controller:site:grid_power_entity");
   assert.equal(find(gridField,"select").value,"sensor.site_grid");
   assert.ok(!find(gridField,"input"),"Source field never accepts an arbitrary entity ID");
+  const nativeRef=(root,id)=>{let hit;visit(root,node=>{if(node.attributes["data-entity-reference"]===id)hit=node;});return hit;};
+  const inspect=(node,id)=>{
+    assert.ok(node,"Exact native reference must be clickable");
+    assert.equal(node.textContent,id);
+    let event;node.dispatchEvent=emitted=>{event=emitted;return true;};
+    node.click();
+    assert.equal(event.type,"hass-more-info");
+    assert.deepEqual(event.detail,{entityId:id});
+    assert.equal(event.bubbles,true);assert.equal(event.composed,true);
+  };
+  if(typeof global.CustomEvent==="undefined")global.CustomEvent=class extends Event{
+    constructor(type,options){super(type,options);this.detail=options.detail;}
+  };
+  inspect(nativeRef(gridField,"sensor.site_grid"),"sensor.site_grid");
+  assert.equal(siteCommands.length,0,"More info is read-only in MultiCharge");
+  assert.equal(site._unsavedInput,false);
+  const sourceChoice=find(gridField,"select");
+  sourceChoice.value="";sourceChoice.events.change();
+  assert.ok(!nativeRef(gridField,"sensor.site_grid"),"No selected entity, no inspection link");
+  sourceChoice.value="sensor.site_grid";sourceChoice.events.change();
+  inspect(nativeRef(gridField,"sensor.site_grid"),"sensor.site_grid");
+  const readOnly=new Card();readOnly.setConfig({});
+  readOnly._hass={user:{is_admin:false},language:"en",states:{}};
+  readOnly._data=owners;readOnly._tab="Settings";readOnly.render();
+  inspect(nativeRef(readOnly.shadowRoot,"sensor.site_grid"),"sensor.site_grid");
+  assert.equal(siteCommands.length,0);
   const sourceType=find(ownerDraftField(siteEditor,"controller:site:solar_source_kind"),"select");
   const meterSign=find(ownerDraftField(siteEditor,"controller:site:grid_power_direction"),"select");
   assert.ok(sourceType&&meterSign);

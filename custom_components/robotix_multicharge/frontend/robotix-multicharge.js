@@ -409,6 +409,7 @@ const MC_STYLE = [
   ".owner-inventory{margin:16px 0 0;border-top:1px solid var(--divider-color,#d9dce2);padding:12px 0 0}.owner-inventory>h4{font-size:14px;margin:0 0 8px}.owner-group{margin:6px 0;padding:0;overflow:hidden;border-radius:9px;background:var(--card-background-color,#fff)}",
   ".owner-group>summary{cursor:pointer;padding:11px 12px;font-size:13px;font-weight:600;display:list-item;list-style-position:inside;user-select:none}.owner-group>summary:hover{background:var(--secondary-background-color,#f6f8fa)}.owner-group[open]>summary{border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-summary-count{font-size:11px;font-weight:400;color:var(--secondary-text-color,#65717e);margin-left:7px}",
   ".owner-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:0 16px;padding:3px 12px 8px}.owner-field{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0;padding:7px 0;border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-field:last-child{border-bottom:0}.owner-field-info{flex:1;min-width:0;overflow-wrap:anywhere}.owner-field-label{font-size:11px;color:var(--secondary-text-color,#65717e);line-height:1.35}.owner-field-value{font-size:12px;font-weight:550;line-height:1.35;margin-top:3px;overflow-wrap:anywhere}.owner-field button{min-height:27px;padding:3px 8px;font-size:11px;border-radius:6px;white-space:nowrap;background:transparent}",
+  "button.entity-reference,.owner-field button.entity-reference{background:transparent;border:0;color:var(--primary-color);text-decoration:underline;font:inherit;white-space:normal;overflow-wrap:anywhere;max-width:100%;text-align:left;padding:4px 0;min-height:32px}",
   ".owner-inventory>.owner-configure{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.owner-inventory>.owner-configure p{flex-basis:100%}.owner-inventory>button{margin:8px 0;min-height:34px}",
   "@media(max-width:600px){.object-card{padding:11px}.owner-fields{grid-template-columns:1fr}.owner-group>summary{padding:12px 9px}.pair{grid-template-columns:minmax(0,42%) minmax(0,58%);gap:9px}}",
   ".quick-assignment{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 0}.quick-assignment label{font-weight:600;font-size:13px}.quick-vehicle-select{flex:1;min-width:155px;max-width:360px;min-height:38px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#1f2937);border:1px solid var(--divider-color,#d6dce4);border-radius:8px;padding:6px 12px;cursor:pointer}.quick-vehicle-select:disabled{opacity:.65;cursor:default}",
@@ -500,9 +501,22 @@ function mcTime(value, zone) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? mcTr("Unknown") : date.toLocaleString(undefined, {timeZone: zone || "UTC", month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
 }
+// Delegate inspection to Home Assistant, not to another MultiCharge editor.
+function mcEntityReference(entityId){
+  if(typeof entityId!=="string"||!/^\w+\.\w+$/.test(entityId))
+    return mcEl("span","",entityId||"Not configured");
+  const link=mcEl("button","entity-reference");
+  link.type="button";
+  link.textContent=entityId;
+  link.setAttribute("data-entity-reference",entityId);
+  link.addEventListener("click",()=>link.dispatchEvent(new CustomEvent("hass-more-info",{
+    detail:{entityId},bubbles:true,composed:true
+  })));
+  return link;
+}
 function mcPair(target, left, right) {
   const pair=mcEl("div","pair");
-  pair.append(mcIconLabel(mcEl("span","muted",left),left,mcIconFor(left)),mcEl("span","",right));
+  pair.append(mcIconLabel(mcEl("span","muted",left),left,mcIconFor(left)),right?.tagName?right:mcEl("span","",right));
   target.append(pair);
 }
 function mcSVG(tag, attrs, text) {
@@ -2035,12 +2049,16 @@ class RobotixMultiChargeCard extends HTMLElement {
       const pairs=[["",mcTr("Not configured")],...sources.map(name=>[name,(states[name]?.attributes?.friendly_name?states[name].attributes.friendly_name+" · ":"")+name])];
       if(prior&&!sources.includes(prior))pairs.push([prior,prior+" · "+mcTr("Unavailable")]);
       const choice=this.field(container,MC_OWNER_NAMES[field]||field,prior??"",null,pairs);
+      const reference=mcEl("div","owner-field-value");
+      const updateReference=()=>reference.replaceChildren(...(choice.value?[mcEntityReference(choice.value)]:[]));
+      choice.addEventListener("change",updateReference);
+      container.append(reference);updateReference();
       const read=()=>choice.value||null;
       read.setValue=value=>{
         if(value&&!pairs.some(pair=>pair[0]===value)&&domains.includes(String(value).split(".")[0])){
           const opt=mcEl("option","",value+" · "+mcTr("Unavailable"));opt.value=value;choice.append(opt);pairs.push([value,value]);
         }
-        choice.value=value??"";
+        choice.value=value??"";updateReference();
       };
       return read;
     }
@@ -2096,7 +2114,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   contextualField(container,scope,record,field,label,unit=""){
     const key=scope+":"+record.id+":"+field;
     const row=mcEl("div","owner-field"),info=mcEl("div","owner-field-info");
-    info.append(mcEl("div","owner-field-label",mcTr(label)),mcEl("div","owner-field-value",unit&&record[field]!=null?String(record[field])+" "+unit:mcOwnerReadValue(record[field],field,this._data?.timezone)));
+    info.append(mcEl("div","owner-field-label",mcTr(label)),MC_EDIT_SOURCE_DOMAINS[field]&&record[field]?mcEntityReference(record[field]):mcEl("div","owner-field-value",unit&&record[field]!=null?String(record[field])+" "+unit:mcOwnerReadValue(record[field],field,this._data?.timezone)));
     row.append(info);
     if(this.canEditSettings()){
       const edit=mcButton(mcTr("Edit"),()=>{this._editingField=this._editingField===key?"":key;this.render();});
@@ -2753,7 +2771,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     technical.append(configRows);
     const sourcesPanel=mcEl("div","configuration-rows");
     for(const [,fields] of MC_OWNER_GROUPS.controller.filter(([title])=>title==="Sources & bindings"))
-      for(const field of fields)mcPair(sourcesPanel,mcTr(MC_OWNER_NAMES[field]||field),mcOwnerReadValue(ctl[field],field,d.timezone));
+      for(const field of fields)mcPair(sourcesPanel,mcTr(MC_OWNER_NAMES[field]||field),MC_EDIT_SOURCE_DOMAINS[field]&&ctl[field]?mcEntityReference(ctl[field]):mcOwnerReadValue(ctl[field],field,d.timezone));
     if(this.canEditSettings())sourcesPanel.append(mcButton("Sources & bindings",()=>{
       this._tab="Settings";this._settingsOpen="Sources & bindings";this.render();
     }));
@@ -3221,8 +3239,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       const line=mcEl("div","owner-field");
       const info=mcEl("div","owner-field-info");
       info.append(mcEl("div","owner-field-label",mcTr(label)),
-        mcEl("div","owner-field-value",
-          mcOwnerReadValue(record[field],field,this._data?.timezone)));
+        MC_EDIT_SOURCE_DOMAINS[field]&&record[field]?mcEntityReference(record[field]):
+          mcEl("div","owner-field-value",mcOwnerReadValue(record[field],field,this._data?.timezone)));
       line.append(info);
       parent.append(line);
     };
@@ -5010,7 +5028,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const diagnostics=mcEl("div");
     const tariff=d.observations?.sources||{};
-    mcPair(diagnostics,"Forecast source",tariff.tariff_source||mcTr("Not set"));
+    mcPair(diagnostics,"Forecast source",tariff.tariff_source?mcEntityReference(tariff.tariff_source):mcTr("Not set"));
     mcPair(diagnostics,"Forecast intervals",tariff.tariff_slot_count??0);
     mcPair(diagnostics,"Prices available until",tariff.tariff_coverage_until?mcTime(tariff.tariff_coverage_until,d.timezone):mcTr("Unknown"));
     mcPair(diagnostics,"Forecast price basis",tariff.tariff_basis||mcTr("Unknown"));
