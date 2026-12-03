@@ -2393,6 +2393,12 @@ async function main(){
   let siteStatus;
   visit(liveCard.shadowRoot,node=>{if(node.className==="card charging-site-overview")siteStatus=node;});
   assert.ok(siteStatus,"Site status card exists");
+  let brandHeading;
+  visit(liveCard.shadowRoot,node=>{if(node.className==="heading-brand")brandHeading=node;});
+  assert.ok(brandHeading&&brandHeading.children[0].tagName==="IMG","Brand precedes title");
+  assert.equal(brandHeading.children[0].getAttribute("alt"),"Robotix.be");
+  assert.ok(brandHeading.children[0].getAttribute("src").startsWith("/robotix_multicharge/frontend/brand/icon.png?v="));
+  assert.ok(content(brandHeading.children[1]).includes("MultiCharge"));
   const siteOrder=siteStatus.children.map(node=>node.className);
   const primaryIndex=siteOrder.indexOf("grid site-metrics");
   const financeIndex=siteOrder.indexOf("grid site-finance");

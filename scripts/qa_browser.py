@@ -221,6 +221,14 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
 
 
 class QuietFiles(SimpleHTTPRequestHandler):
+    def translate_path(self, path):
+        if path.split("?", 1)[0] == "/robotix_multicharge/frontend/brand/icon.png":
+            root = Path(self.directory)
+            if not (root / "custom_components").is_dir():
+                root = root / "ux-candidate"
+            return str(root / "custom_components" / "robotix_multicharge" / "brand" / "icon.png")
+        return super().translate_path(path)
+
     def log_message(self, format, *args):
         pass
 
