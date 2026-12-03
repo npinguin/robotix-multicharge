@@ -724,6 +724,9 @@ async def test_direct_native_ha_electricity_price_reference_without_robotix_brid
 
 @pytest.mark.asyncio
 async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant, hass_client):
+    # Initialize the actual HA HTTP component before the integration registers
+    # its bundled static routes; hass_client requires hass.http.app.
+    assert await async_setup_component(hass, "http", {"http": {}})
     # Real copied custom integration under a standard HA config path.
     source = (Path(__file__).resolve().parents[2] / "custom_components" /
               "robotix_multicharge")
