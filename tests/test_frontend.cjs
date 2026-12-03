@@ -55,7 +55,10 @@ class Element {
   replaceChildren(...items){this.children=[...items];}
   setAttribute(k,v){this.attributes[k]=v;}
   getAttribute(k){return this.attributes[k]??null;}
-  addEventListener(k,handler){this.events[k]=handler;}
+  addEventListener(k,handler){
+    const previous=this.events[k];
+    this.events[k]=previous?(...args)=>{previous(...args);handler(...args);}:handler;
+  }
   attachShadow(){this.shadowRoot=new Element("shadow");return this.shadowRoot;}
   click(){if(this.events.click)this.events.click();}
 }
@@ -80,7 +83,7 @@ const economicBox=new Element("div");
 costDisplay.planEconomicLine(economicBox,{estimated_cost:0.225,currency:"EUR",price_basis:"effective",
   baseline_comparable:true,estimated_saving:0.05,planned_runs:2,all_goals_covered:true});
 const economicsText=economicBox.children[0].children.map(x=>x.textContent).join(" ");
-assert.ok(economicsText.includes("Full plan")&&economicsText.includes("Difference vs initial plan"));
+assert.ok(economicsText.includes("Modeled plan")&&economicsText.includes("Difference vs initial plan"));
 assert.ok(economicsText.includes("Not a bill or measured saving"));
 const unknownEconomic=new Element("div");
 costDisplay.planEconomicLine(unknownEconomic,{estimated_cost:null,baseline_comparable:false,planned_runs:1});
@@ -419,6 +422,33 @@ async function main(){
   const gridField=ownerDraftField(siteEditor,"controller:site:grid_power_entity");
   assert.equal(find(gridField,"select").value,"sensor.site_grid");
   assert.ok(!find(gridField,"input"),"Source field never accepts an arbitrary entity ID");
+  const nativeRef=(root,id)=>{let hit;visit(root,node=>{if(node.attributes["data-entity-reference"]===id)hit=node;});return hit;};
+  const inspect=(node,id)=>{
+    assert.ok(node,"Exact native reference must be clickable");
+    assert.equal(node.textContent,id);
+    let event;node.dispatchEvent=emitted=>{event=emitted;return true;};
+    node.click();
+    assert.equal(event.type,"hass-more-info");
+    assert.deepEqual(event.detail,{entityId:id});
+    assert.equal(event.bubbles,true);assert.equal(event.composed,true);
+  };
+  if(typeof global.CustomEvent==="undefined")global.CustomEvent=class extends Event{
+    constructor(type,options){super(type,options);this.detail=options.detail;}
+  };
+  inspect(nativeRef(gridField,"sensor.site_grid"),"sensor.site_grid");
+  assert.equal(siteCommands.length,0,"More info is read-only in MultiCharge");
+  assert.equal(site._unsavedInput,false);
+  const sourceChoice=find(gridField,"select");
+  sourceChoice.value="";sourceChoice.events.change();
+  assert.ok(!nativeRef(gridField,"sensor.site_grid"),"No selected entity, no inspection link");
+  assert.equal(site._unsavedInput,true,"Source change must retain existing dirty tracking");
+  sourceChoice.value="sensor.site_grid";sourceChoice.events.change();
+  inspect(nativeRef(gridField,"sensor.site_grid"),"sensor.site_grid");
+  const readOnly=new Card();readOnly.setConfig({});
+  readOnly._hass={user:{is_admin:false},language:"en",states:{}};
+  readOnly._data=owners;readOnly._tab="Settings";readOnly.render();
+  inspect(nativeRef(readOnly.shadowRoot,"sensor.site_grid"),"sensor.site_grid");
+  assert.equal(siteCommands.length,0);
   const sourceType=find(ownerDraftField(siteEditor,"controller:site:solar_source_kind"),"select");
   const meterSign=find(ownerDraftField(siteEditor,"controller:site:grid_power_direction"),"select");
   assert.ok(sourceType&&meterSign);
@@ -2221,6 +2251,26 @@ async function main(){
   const blockedStart=find(card.shadowRoot,"button","Start charging");
   assert.ok(blockedStart,"Uncommissioned hardware exposes preparation, not an optimistic physical action");
   assert.ok(blockedStart.disabled,"No backend default admission means direct Start is disabled");
+  fixture.command_capabilities={drive:{
+    resident_start_allowed:true,resident_default_kind:"goal",
+    resident_default_reason:"SOC_SOURCE_UNAVAILABLE",resident_duration_default_minutes:30,
+    resident_goal_reasons:{goal:"SOC_SOURCE_UNAVAILABLE",duration:"READY"},
+    auto_allowed:true,stop_allowed:true,control_mode:"Stopped"
+  }};
+  card.render();
+  const alternative=find(card.shadowRoot,"button","Charging options");
+  assert.ok(alternative&&!alternative.disabled);
+  assert.equal(alternative.getAttribute("data-primary-action"),"true");
+  assert.ok(find(card.shadowRoot,"button","Start charging").disabled);
+  assert.equal(find(card.shadowRoot,"button","Auto").getAttribute("data-primary-action"),"false");
+  const commandsBeforeAlternative=commands.length;
+  alternative.click();
+  assert.ok(!find(card.shadowRoot,"button","Start manual charging").disabled);
+  assert.equal(commands.length,commandsBeforeAlternative,"Opening an explicit alternative never sends a command");
+  card._manualEditor="";
+  delete card._manualDrafts.drive;
+  card.render();
+
   fixture.command_capabilities={drive:{start_allowed:true,stop_allowed:true,reason:"READY",resident_start_allowed:true,resident_default_kind:"goal",resident_default_reason:"READY",resident_duration_default_minutes:30,resident_goal_reasons:{goal:"READY"},control_mode:"Automatic",auto_allowed:true}};
   const previousAssetObservation=fixture.observations.assets.car.effective_power_kw;
   fixture.observations.assets.car.effective_power_kw={quality:"unknown",value:null};

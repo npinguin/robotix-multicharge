@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.43";
+const MC_FRONTEND_VERSION="0.1.44";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -27,7 +27,7 @@ for(const [lang,label] of Object.entries({
 }))if(MC_TEXT[lang])MC_TEXT[lang]["Save requires Home Assistant administrator permission"]=label;
 for(const [locale,entries] of Object.entries({"nl":{"Elapsed time":"Verstreken tijd","Observed draw time":"Waargenomen laadduur","Confirmed session coverage":"Dekking bevestigde sessies","History days missing":"Historische dagen ontbreken","Archive slices missing":"Archiefintervallen ontbreken","No monitored interval":"Geen gemonitorde periode","Missing measurements":"Metingen ontbreken","Missing tariffs":"Tarieven ontbreken","Unresolved vehicle attribution":"Voertuigtoewijzing onzeker","Session scope incomplete":"Sessiedekking onvolledig"},"fr":{"Elapsed time":"Temps écoulé","Observed draw time":"Durée de charge observée","Confirmed session coverage":"Couverture des sessions confirmées","History days missing":"Jours historiques manquants","Archive slices missing":"Intervalles archivés manquants","No monitored interval":"Aucune période surveillée","Missing measurements":"Mesures manquantes","Missing tariffs":"Tarifs manquants","Unresolved vehicle attribution":"Attribution au véhicule incertaine","Session scope incomplete":"Périmètre des sessions incomplet"},"de":{"Elapsed time":"Verstrichene Zeit","Observed draw time":"Beobachtete Ladedauer","Confirmed session coverage":"Abdeckung bestätigter Sitzungen","History days missing":"Historische Tage fehlen","Archive slices missing":"Archivintervalle fehlen","No monitored interval":"Kein überwachter Zeitraum","Missing measurements":"Messwerte fehlen","Missing tariffs":"Tarife fehlen","Unresolved vehicle attribution":"Fahrzeugzuordnung unklar","Session scope incomplete":"Sitzungsumfang unvollständig"},"es":{"Elapsed time":"Tiempo transcurrido","Observed draw time":"Tiempo de carga observado","Confirmed session coverage":"Cobertura de sesiones confirmadas","History days missing":"Faltan días históricos","Archive slices missing":"Faltan intervalos archivados","No monitored interval":"Sin periodo monitorizado","Missing measurements":"Faltan mediciones","Missing tariffs":"Faltan tarifas","Unresolved vehicle attribution":"Atribución al vehículo incierta","Session scope incomplete":"Alcance de sesiones incompleto"},"da":{"Elapsed time":"Forløbet tid","Observed draw time":"Observeret ladetid","Confirmed session coverage":"Dækning af bekræftede sessioner","History days missing":"Historiske dage mangler","Archive slices missing":"Arkivintervaller mangler","No monitored interval":"Ingen overvåget periode","Missing measurements":"Målinger mangler","Missing tariffs":"Tariffer mangler","Unresolved vehicle attribution":"Usikker køretøjstilknytning","Session scope incomplete":"Sessionsomfang ufuldstændigt"},"nb":{"Elapsed time":"Medgått tid","Observed draw time":"Observert ladetid","Confirmed session coverage":"Dekning av bekreftede økter","History days missing":"Historiske dager mangler","Archive slices missing":"Arkivintervaller mangler","No monitored interval":"Ingen overvåket periode","Missing measurements":"Målinger mangler","Missing tariffs":"Tariffer mangler","Unresolved vehicle attribution":"Usikker kjøretøytilordning","Session scope incomplete":"Øktomfang ufullstendig"},"sv":{"Elapsed time":"Förfluten tid","Observed draw time":"Observerad laddtid","Confirmed session coverage":"Täckning av bekräftade sessioner","History days missing":"Historiska dagar saknas","Archive slices missing":"Arkivintervall saknas","No monitored interval":"Ingen övervakad period","Missing measurements":"Mätvärden saknas","Missing tariffs":"Tariffer saknas","Unresolved vehicle attribution":"Osäker fordonstilldelning","Session scope incomplete":"Sessionsomfattning ofullständig"}}))
   Object.assign(MC_TEXT[locale],entries);
-for(const [locale,entries] of Object.entries({"nl":{"Full plan · modeled energy cost":"Volledig plan · berekende energiekost","Difference vs initial plan":"Verschil met initieel plan","Not a bill or measured saving":"Geen factuur of gemeten besparing","Cost valuation unavailable":"Kostenraming niet beschikbaar","Missing days before entry creation":"Ontbrekende dagen vóór aanmaak integratie","Missing days since entry creation":"Ontbrekende dagen sinds aanmaak integratie","Planned charging runs":"Geplande laadblokken","Owned continuation retained":"Actieve laadsessie behouden"},"fr":{"Full plan · modeled energy cost":"Plan complet · coût énergétique estimé","Difference vs initial plan":"Écart par rapport au plan initial","Not a bill or measured saving":"Ni facture ni économie mesurée","Cost valuation unavailable":"Estimation des coûts indisponible","Missing days before entry creation":"Jours manquants avant la création de l’intégration","Missing days since entry creation":"Jours manquants depuis la création de l’intégration","Planned charging runs":"Séquences de charge prévues","Owned continuation retained":"Continuité de charge conservée"},"de":{"Full plan · modeled energy cost":"Gesamtplan · geschätzte Energiekosten","Difference vs initial plan":"Differenz zum ursprünglichen Plan","Not a bill or measured saving":"Keine Rechnung oder gemessene Einsparung","Cost valuation unavailable":"Kostenschätzung nicht verfügbar","Missing days before entry creation":"Fehlende Tage vor Einrichtung","Missing days since entry creation":"Fehlende Tage seit Einrichtung","Planned charging runs":"Geplante Ladeblöcke","Owned continuation retained":"Laufender Ladevorgang beibehalten"},"es":{"Full plan · modeled energy cost":"Plan completo · coste energético estimado","Difference vs initial plan":"Diferencia respecto al plan inicial","Not a bill or measured saving":"No es una factura ni un ahorro medido","Cost valuation unavailable":"Estimación de costes no disponible","Missing days before entry creation":"Días ausentes antes de crear la integración","Missing days since entry creation":"Días ausentes desde la creación de la integración","Planned charging runs":"Bloques de carga previstos","Owned continuation retained":"Continuidad de carga conservada"},"da":{"Full plan · modeled energy cost":"Hele planen · beregnet energiomkostning","Difference vs initial plan":"Forskel fra oprindelig plan","Not a bill or measured saving":"Ikke en regning eller målt besparelse","Cost valuation unavailable":"Omkostningsestimat utilgængeligt","Missing days before entry creation":"Manglende dage før integrationens oprettelse","Missing days since entry creation":"Manglende dage siden integrationens oprettelse","Planned charging runs":"Planlagte ladeforløb","Owned continuation retained":"Aktivt ladeforløb bevaret"},"nb":{"Full plan · modeled energy cost":"Hele planen · beregnet energikostnad","Difference vs initial plan":"Forskjell fra opprinnelig plan","Not a bill or measured saving":"Ikke en faktura eller målt besparelse","Cost valuation unavailable":"Kostnadsestimat utilgjengelig","Missing days before entry creation":"Manglende dager før integrasjonen ble opprettet","Missing days since entry creation":"Manglende dager siden integrasjonen ble opprettet","Planned charging runs":"Planlagte ladeforløp","Owned continuation retained":"Aktiv lading videreført"},"sv":{"Full plan · modeled energy cost":"Hela planen · beräknad energikostnad","Difference vs initial plan":"Skillnad mot ursprunglig plan","Not a bill or measured saving":"Inte en faktura eller uppmätt besparing","Cost valuation unavailable":"Kostnadsuppskattning saknas","Missing days before entry creation":"Saknade dagar före integrationens skapande","Missing days since entry creation":"Saknade dagar sedan integrationens skapande","Planned charging runs":"Planerade laddblock","Owned continuation retained":"Pågående laddning bibehållen"}}))
+for(const [locale,entries] of Object.entries({"nl":{"Modeled plan · energy cost":"Berekend plan · energiekost","Difference vs initial plan":"Verschil met initieel plan","Not a bill or measured saving":"Geen factuur of gemeten besparing","Cost valuation unavailable":"Kostenraming niet beschikbaar","Missing days before entry creation":"Ontbrekende dagen vóór aanmaak integratie","Missing days since entry creation":"Ontbrekende dagen sinds aanmaak integratie","Planned charging runs":"Geplande laadblokken","Owned continuation retained":"Actieve laadsessie behouden"},"fr":{"Modeled plan · energy cost":"Plan modélisé · coût énergétique","Difference vs initial plan":"Écart par rapport au plan initial","Not a bill or measured saving":"Ni facture ni économie mesurée","Cost valuation unavailable":"Estimation des coûts indisponible","Missing days before entry creation":"Jours manquants avant la création de l’intégration","Missing days since entry creation":"Jours manquants depuis la création de l’intégration","Planned charging runs":"Séquences de charge prévues","Owned continuation retained":"Continuité de charge conservée"},"de":{"Modeled plan · energy cost":"Modellierter Plan · Energiekosten","Difference vs initial plan":"Differenz zum ursprünglichen Plan","Not a bill or measured saving":"Keine Rechnung oder gemessene Einsparung","Cost valuation unavailable":"Kostenschätzung nicht verfügbar","Missing days before entry creation":"Fehlende Tage vor Einrichtung","Missing days since entry creation":"Fehlende Tage seit Einrichtung","Planned charging runs":"Geplante Ladeblöcke","Owned continuation retained":"Laufender Ladevorgang beibehalten"},"es":{"Modeled plan · energy cost":"Plan modelado · coste energético","Difference vs initial plan":"Diferencia respecto al plan inicial","Not a bill or measured saving":"No es una factura ni un ahorro medido","Cost valuation unavailable":"Estimación de costes no disponible","Missing days before entry creation":"Días ausentes antes de crear la integración","Missing days since entry creation":"Días ausentes desde la creación de la integración","Planned charging runs":"Bloques de carga previstos","Owned continuation retained":"Continuidad de carga conservada"},"da":{"Modeled plan · energy cost":"Beregnet plan · energiomkostning","Difference vs initial plan":"Forskel fra oprindelig plan","Not a bill or measured saving":"Ikke en regning eller målt besparelse","Cost valuation unavailable":"Omkostningsestimat utilgængeligt","Missing days before entry creation":"Manglende dage før integrationens oprettelse","Missing days since entry creation":"Manglende dage siden integrationens oprettelse","Planned charging runs":"Planlagte ladeforløb","Owned continuation retained":"Aktivt ladeforløb bevaret"},"nb":{"Modeled plan · energy cost":"Beregnet plan · energikostnad","Difference vs initial plan":"Forskjell fra opprinnelig plan","Not a bill or measured saving":"Ikke en faktura eller målt besparelse","Cost valuation unavailable":"Kostnadsestimat utilgjengelig","Missing days before entry creation":"Manglende dager før integrasjonen ble opprettet","Missing days since entry creation":"Manglende dager siden integrasjonen ble opprettet","Planned charging runs":"Planlagte ladeforløp","Owned continuation retained":"Aktiv lading videreført"},"sv":{"Modeled plan · energy cost":"Beräknad plan · energikostnad","Difference vs initial plan":"Skillnad mot ursprunglig plan","Not a bill or measured saving":"Inte en faktura eller uppmätt besparing","Cost valuation unavailable":"Kostnadsuppskattning saknas","Missing days before entry creation":"Saknade dagar före integrationens skapande","Missing days since entry creation":"Saknade dagar sedan integrationens skapande","Planned charging runs":"Planerade laddblock","Owned continuation retained":"Pågående laddning bibehållen"}}))
   Object.assign(MC_TEXT[locale],entries);
 function mcTr(value){
   const raw=String(value);
@@ -409,12 +409,13 @@ const MC_STYLE = [
   ".owner-inventory{margin:16px 0 0;border-top:1px solid var(--divider-color,#d9dce2);padding:12px 0 0}.owner-inventory>h4{font-size:14px;margin:0 0 8px}.owner-group{margin:6px 0;padding:0;overflow:hidden;border-radius:9px;background:var(--card-background-color,#fff)}",
   ".owner-group>summary{cursor:pointer;padding:11px 12px;font-size:13px;font-weight:600;display:list-item;list-style-position:inside;user-select:none}.owner-group>summary:hover{background:var(--secondary-background-color,#f6f8fa)}.owner-group[open]>summary{border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-summary-count{font-size:11px;font-weight:400;color:var(--secondary-text-color,#65717e);margin-left:7px}",
   ".owner-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:0 16px;padding:3px 12px 8px}.owner-field{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0;padding:7px 0;border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-field:last-child{border-bottom:0}.owner-field-info{flex:1;min-width:0;overflow-wrap:anywhere}.owner-field-label{font-size:11px;color:var(--secondary-text-color,#65717e);line-height:1.35}.owner-field-value{font-size:12px;font-weight:550;line-height:1.35;margin-top:3px;overflow-wrap:anywhere}.owner-field button{min-height:27px;padding:3px 8px;font-size:11px;border-radius:6px;white-space:nowrap;background:transparent}",
+  "button.entity-reference,.owner-field button.entity-reference{background:transparent;border:0;color:var(--primary-color);text-decoration:underline;font:inherit;white-space:normal;overflow-wrap:anywhere;max-width:100%;text-align:left;padding:4px 0;min-height:32px}",
   ".owner-inventory>.owner-configure{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.owner-inventory>.owner-configure p{flex-basis:100%}.owner-inventory>button{margin:8px 0;min-height:34px}",
   "@media(max-width:600px){.object-card{padding:11px}.owner-fields{grid-template-columns:1fr}.owner-group>summary{padding:12px 9px}.pair{grid-template-columns:minmax(0,42%) minmax(0,58%);gap:9px}}",
   ".quick-assignment{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 0}.quick-assignment label{font-weight:600;font-size:13px}.quick-vehicle-select{flex:1;min-width:155px;max-width:360px;min-height:38px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#1f2937);border:1px solid var(--divider-color,#d6dce4);border-radius:8px;padding:6px 12px;cursor:pointer}.quick-vehicle-select:disabled{opacity:.65;cursor:default}",
   ".quick-owner-panel{margin:12px 0}.quick-owner-line{display:grid;grid-template-columns:minmax(140px,1fr) minmax(210px,2fr) minmax(110px,1fr);align-items:center;gap:16px;padding:7px 0;border-bottom:1px solid var(--divider-color,#e7e9ed)}.quick-owner-line:last-child{border-bottom:0}.quick-owner-line .quick-assignment{margin:0;padding:3px 0}.quick-owner-line .quick-assignment label{display:none}.mc-apex{position:relative;isolation:isolate;min-height:165px;max-width:100%;overflow:hidden}.mc-apex svg{min-width:0!important}.mc-apex .apexcharts-legend{position:absolute;max-width:100%;overflow:hidden}.combined-plan .mc-apex{min-height:290px}",
   "@media(max-width:650px){.quick-owner-line{grid-template-columns:1fr;gap:3px}.quick-owner-line .quick-vehicle-select{max-width:none}.quick-assignment{align-items:flex-start}.quick-assignment label{flex:0 0 100%}}",
-  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
+  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled),button[data-mc-charging-options][data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
 ].join("");
 
 function mcEl(tag, css, text) {
@@ -500,9 +501,22 @@ function mcTime(value, zone) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? mcTr("Unknown") : date.toLocaleString(undefined, {timeZone: zone || "UTC", month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"});
 }
+// Delegate inspection to Home Assistant, not to another MultiCharge editor.
+function mcEntityReference(entityId){
+  if(typeof entityId!=="string"||!/^\w+\.\w+$/.test(entityId))
+    return mcEl("span","",entityId||"Not configured");
+  const link=mcEl("button","entity-reference");
+  link.type="button";
+  link.textContent=entityId;
+  link.setAttribute("data-entity-reference",entityId);
+  link.addEventListener("click",()=>link.dispatchEvent(new CustomEvent("hass-more-info",{
+    detail:{entityId},bubbles:true,composed:true
+  })));
+  return link;
+}
 function mcPair(target, left, right) {
   const pair=mcEl("div","pair");
-  pair.append(mcIconLabel(mcEl("span","muted",left),left,mcIconFor(left)),mcEl("span","",right));
+  pair.append(mcIconLabel(mcEl("span","muted",left),left,mcIconFor(left)),right?.tagName?right:mcEl("span","",right));
   target.append(pair);
 }
 function mcSVG(tag, attrs, text) {
@@ -2035,12 +2049,16 @@ class RobotixMultiChargeCard extends HTMLElement {
       const pairs=[["",mcTr("Not configured")],...sources.map(name=>[name,(states[name]?.attributes?.friendly_name?states[name].attributes.friendly_name+" · ":"")+name])];
       if(prior&&!sources.includes(prior))pairs.push([prior,prior+" · "+mcTr("Unavailable")]);
       const choice=this.field(container,MC_OWNER_NAMES[field]||field,prior??"",null,pairs);
+      const reference=mcEl("div","owner-field-value");
+      const updateReference=()=>reference.replaceChildren(...(choice.value?[mcEntityReference(choice.value)]:[]));
+      choice.addEventListener("change",updateReference);
+      container.append(reference);updateReference();
       const read=()=>choice.value||null;
       read.setValue=value=>{
         if(value&&!pairs.some(pair=>pair[0]===value)&&domains.includes(String(value).split(".")[0])){
           const opt=mcEl("option","",value+" · "+mcTr("Unavailable"));opt.value=value;choice.append(opt);pairs.push([value,value]);
         }
-        choice.value=value??"";
+        choice.value=value??"";updateReference();
       };
       return read;
     }
@@ -2096,7 +2114,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   contextualField(container,scope,record,field,label,unit=""){
     const key=scope+":"+record.id+":"+field;
     const row=mcEl("div","owner-field"),info=mcEl("div","owner-field-info");
-    info.append(mcEl("div","owner-field-label",mcTr(label)),mcEl("div","owner-field-value",unit&&record[field]!=null?String(record[field])+" "+unit:mcOwnerReadValue(record[field],field,this._data?.timezone)));
+    info.append(mcEl("div","owner-field-label",mcTr(label)),MC_EDIT_SOURCE_DOMAINS[field]&&record[field]?mcEntityReference(record[field]):mcEl("div","owner-field-value",unit&&record[field]!=null?String(record[field])+" "+unit:mcOwnerReadValue(record[field],field,this._data?.timezone)));
     row.append(info);
     if(this.canEditSettings()){
       const edit=mcButton(mcTr("Edit"),()=>{this._editingField=this._editingField===key?"":key;this.render();});
@@ -2753,7 +2771,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     technical.append(configRows);
     const sourcesPanel=mcEl("div","configuration-rows");
     for(const [,fields] of MC_OWNER_GROUPS.controller.filter(([title])=>title==="Sources & bindings"))
-      for(const field of fields)mcPair(sourcesPanel,mcTr(MC_OWNER_NAMES[field]||field),mcOwnerReadValue(ctl[field],field,d.timezone));
+      for(const field of fields)mcPair(sourcesPanel,mcTr(MC_OWNER_NAMES[field]||field),MC_EDIT_SOURCE_DOMAINS[field]&&ctl[field]?mcEntityReference(ctl[field]):mcOwnerReadValue(ctl[field],field,d.timezone));
     if(this.canEditSettings())sourcesPanel.append(mcButton("Sources & bindings",()=>{
       this._tab="Settings";this._settingsOpen="Sources & bindings";this.render();
     }));
@@ -3221,8 +3239,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       const line=mcEl("div","owner-field");
       const info=mcEl("div","owner-field-info");
       info.append(mcEl("div","owner-field-label",mcTr(label)),
-        mcEl("div","owner-field-value",
-          mcOwnerReadValue(record[field],field,this._data?.timezone)));
+        MC_EDIT_SOURCE_DOMAINS[field]&&record[field]?mcEntityReference(record[field]):
+          mcEl("div","owner-field-value",mcOwnerReadValue(record[field],field,this._data?.timezone)));
       line.append(info);
       parent.append(line);
     };
@@ -3677,7 +3695,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       const active=Boolean(this._data.active_sessions?.[charger.id])||this._data.charger_states?.[charger.id]?.operational_status?.status==="charging";
       start.setAttribute("data-primary-action",String(!active&&!start.disabled));
       stop.setAttribute("data-primary-action",String(active&&!stop.disabled));
-      auto.setAttribute("data-primary-action",String(!active&&start.disabled&&!auto.disabled));
+      const alternativeReady = capability.resident_start_allowed === true && reason !== "READY" && !unavailable;
+      auto.setAttribute("data-primary-action",String(!active&&start.disabled&&!auto.disabled&&!alternativeReady));
     });
   }
   chargingCommandFeedback(card,charger,assetId=null){
@@ -3730,11 +3749,17 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
       });
       options.setAttribute("aria-expanded",String(this._manualEditor===charger.id));
+      options.setAttribute("data-mc-charging-options","");
       const note=mcEl("p","muted small");card.append(options,note);
       this.liveUpdate(()=>{
         const fresh=this._data.command_capabilities?.[charger.id]||{},active=this._data.active_sessions?.[charger.id];
         const current=this.liveCharger(charger,assetId);
         options.disabled=!current||!this.canManage()||current.control_owner==="external"||Boolean(active?.resident_override)!==adjusting||Boolean(active&&!active.resident_override)||this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!fresh.resident_adjust_allowed);
+        // A qualified alternative is an invitation to choose a goal, not
+        // permission to silently replace the backend's default START intent.
+        const alternativeReady = !adjusting && !active && !options.disabled &&
+          fresh.resident_start_allowed === true && fresh.resident_default_reason !== "READY";
+        options.setAttribute("data-primary-action",String(alternativeReady));
         note.hidden=Boolean(active)||!fresh.resident_default_reason||fresh.resident_default_reason==="READY";
         note.textContent=note.hidden?"":mcTr("Start unavailable")+" · "+mcReason(fresh.resident_default_reason);
       });
@@ -4137,7 +4162,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const money=value=>Number.isFinite(value)&&/^[A-Z]{3}$/.test(row.currency||"")?
       new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(value):
       mcTr("Cost valuation unavailable");
-    const label=mcTr("Full plan · modeled energy cost");
+    const label=mcTr("Modeled plan · energy cost");
     item.append(mcEl("strong","",label+" · "+money(row.estimated_cost)));
     const pieces=[mcTr("Not a bill or measured saving")];
     if(row.price_basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",
@@ -5010,7 +5035,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const diagnostics=mcEl("div");
     const tariff=d.observations?.sources||{};
-    mcPair(diagnostics,"Forecast source",tariff.tariff_source||mcTr("Not set"));
+    mcPair(diagnostics,"Forecast source",tariff.tariff_source?mcEntityReference(tariff.tariff_source):mcTr("Not set"));
     mcPair(diagnostics,"Forecast intervals",tariff.tariff_slot_count??0);
     mcPair(diagnostics,"Prices available until",tariff.tariff_coverage_until?mcTime(tariff.tariff_coverage_until,d.timezone):mcTr("Unknown"));
     mcPair(diagnostics,"Forecast price basis",tariff.tariff_basis||mcTr("Unknown"));

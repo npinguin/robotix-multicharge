@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.43",
+  "expected_tag": "v0.1.44",
   "precompile": false,
-  "qualification_scope": "Owner-approved clean HACS TEST release (3 December 2026, PR #51, Issue #1): four site Quick Status tiles grouped before the existing charger counts and strategy actions; existing bundled Robotix.be integration icon left of MultiCharge title/version. Presentation only; all native observations, coverage, configuration, commands, safety, history and financial behavior retained. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates. Owner GO: 'Exact now go for a clean release'. No STABLE or site cutover authorization.",
-  "limitations": "Not STABLE or physical site acceptance. Site iPad/Safari, physical EVSE/provider, Recorder reconciliation, measured site workload, endurance and independent consumer/PARITY05/11 acceptance remain separate. No site mapping or writer transfer. Native backup with v0.1.42 required for rollback; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Native Home Assistant More info for existing selected/read-only entity references; clearer explicit charging alternatives when the default goal is unavailable; one shared Ready By occurrence per asset per refresh, including DST rejection; accurately labeled modeled energy cost in all eight locales. Existing guarded commands, ownership, configuration, identity and history are retained. Owner authorized continuation to a new TEST on 3 December 2026. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates.",
+  "limitations": "TEST, not STABLE or physical commissioning. Provider recovery, real site Recorder reconciliation and workload, iPad/Safari, physical EVSE/readback, endurance, independent consumer and remaining parity acceptance are separate. No site mapping or writer transfer. Roll back using v0.1.43 and the matching pre-upgrade native HA backup; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.42",
-    "source_sha": "62423279416d2b7c8c05b244152e87be51c6c1ff",
-    "artifact": "robotix_multicharge-0.1.42.zip",
-    "sha256": "d5a08f24739002c576099a8f53c913d6de76a0ee43e1cb9736aa2cb104d31b42",
+    "tag": "v0.1.43",
+    "source_sha": "f9721a187197c0ddf6acee48a789592583e3709f",
+    "artifact": "robotix_multicharge-0.1.43.zip",
+    "sha256": "08a61cb9f37cf275c6ad7fc364b05cf072bdfb760aca1ed27f303c4b4cc45634",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }

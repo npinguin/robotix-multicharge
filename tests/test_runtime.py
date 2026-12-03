@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -280,7 +281,13 @@ class RuntimeTests(unittest.TestCase):
         )
         rt = _ProductionRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get),
                       config=SimpleNamespace(time_zone="Europe/Brussels")), cfg)
-        rt.refresh(at)
+        from multicharge_runtime_test import runtime
+        with patch.object(runtime, "resolve_recurring_ready_by",
+                          wraps=runtime.resolve_recurring_ready_by) as resolver:
+            rt.refresh(at)
+        self.assertEqual(resolver.call_count, 1)
+        self.assertEqual(rt.goal_assessments["drive"]["deadline"],
+                         rt.observations["assets"]["car"]["next_ready_by"])
         self.assertEqual(len(rt.price_slots), 192)
         result = rt.read_plan(first, first+timedelta(days=2))
         self.assertEqual(result["slots"], [])
@@ -307,6 +314,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(rt.goal_assessments["drive"]["status"], "cannot_assess")
         self.assertIsNone(rt.goal_assessments["drive"]["shortfall_grid_kwh"])
         self.assertGreater(rt.forecast_assessment.shortfall_kwh["drive"], 0)
+        self.assertFalse(rt.assessment.plan.slots)
+
+    def test_unresolved_dst_deadline_never_becomes_unrestricted_demand(self):
+        zone = ZoneInfo("Europe/Brussels")
+        at = datetime(2027, 3, 27, 21, tzinfo=timezone.utc)
+        cfg = sample()
+        cfg["assets"][0].update(
+            ready_by=datetime(2027, 3, 27, 2, 30, tzinfo=zone).isoformat(),
+            ready_by_repeat="daily",
+        )
+        data = {"sensor.soc": state("65", "%"), "sensor.power": state("0", "W"),
+                "binary_sensor.cable": state("on")}
+        for source in data.values():
+            source.last_updated = source.last_changed = at
+        rt = MultiChargeRuntime(SimpleNamespace(
+            states=SimpleNamespace(get=data.get),
+            config=SimpleNamespace(time_zone="Europe/Brussels")), cfg)
+        rt.refresh(at)
+        observed = rt.observations["assets"]["car"]
+        self.assertIsNone(observed["next_ready_by"])
+        self.assertEqual(observed["deadline_quality"], "DEADLINE_DST_UNRESOLVED")
+        self.assertEqual(rt.excluded["drive"], observed["deadline_quality"])
+        self.assertEqual(rt.forecast_excluded["drive"], observed["deadline_quality"])
         self.assertFalse(rt.assessment.plan.slots)
 
     def test_prior_session_draw_forecast_matches_goal_energy(self):
