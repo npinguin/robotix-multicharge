@@ -480,14 +480,6 @@ function mcMetric(label,value,qualification="",tone="",action=null){
   if(qualification)cell.append(mcEl("p","muted small",mcTr(qualification)));
   return cell;
 }
-function mcNativeSourceValue(id,state){
-  const raw=state?.state;
-  if(!id)return mcTr("Not configured");
-  if(!state)return mcTr("Source missing");
-  if(raw==null||raw===""||raw==="unknown")return mcTr("Unknown");
-  if(raw==="unavailable")return mcTr("Unavailable");
-  return String(raw)+(state.attributes?.unit_of_measurement?" "+state.attributes.unit_of_measurement:"");
-}
 function mcObservationMissing(observation){
   if(observation?.reason==="SOURCE_NOT_SELECTED")return mcTr("Not configured");
   if(observation?.quality==="stale")return mcTr("Data not up to date");
@@ -1186,15 +1178,6 @@ for(const [locale,entries] of Object.entries({"nl":{"Manual charging overrides t
 
 // A schema-aligned read-only projection of the ONE persisted Config Entry.
 // Native entity controls and Options Flow below stay the only real writers.
-for(const [locale,labels] of Object.entries({
-  nl:["Broncontrole","Bronnen controleren","Native waarde","Laatste rapport","MultiCharge-validatie","Alleen native waarde","Bron ontbreekt","Bronnen aanpassen"],
-  fr:["Contrôle des sources","Contrôler les sources","Valeur native","Dernier rapport","Validation MultiCharge","Valeur native uniquement","Source manquante","Modifier les sources"],
-  de:["Quellenprüfung","Quellen prüfen","Nativer Wert","Letzter Bericht","MultiCharge-Prüfung","Nur nativer Wert","Quelle fehlt","Quellen bearbeiten"],
-  es:["Comprobar fuentes","Comprobar fuentes","Valor nativo","Último informe","Validación MultiCharge","Solo valor nativo","Falta la fuente","Editar fuentes"],
-  da:["Kildekontrol","Kontrollér kilder","Oprindelig værdi","Seneste rapport","MultiCharge-validering","Kun oprindelig værdi","Kilde mangler","Redigér kilder"],
-  nb:["Kildekontroll","Kontroller kilder","Opprinnelig verdi","Siste rapport","MultiCharge-validering","Kun opprinnelig verdi","Kilde mangler","Rediger kilder"],
-  sv:["Källkontroll","Kontrollera källor","Ursprungligt värde","Senaste rapport","MultiCharge-validering","Endast ursprungligt värde","Källa saknas","Redigera källor"]
-}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Source check","Check sources","Native value","Last report","MultiCharge validation","Native value only","Source missing","Edit sources"].map((key,i)=>[key,labels[i]])));
 const MC_OWNER_GROUPS = {
   controller: [
     ["Charging site",[
@@ -2049,7 +2032,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(MC_EDIT_SOURCE_DOMAINS[field]){
       const domains=MC_EDIT_SOURCE_DOMAINS[field],states=this._hass?.states||{};
       const sources=Object.keys(states).filter(name=>domains.includes(name.split(".")[0])).sort();
-      const pairs=[["",mcTr("Not configured")],...sources.map(name=>[name,(states[name]?.attributes?.friendly_name?states[name].attributes.friendly_name+" · ":"")+name+" · "+mcNativeSourceValue(name,states[name])])];
+      const pairs=[["",mcTr("Not configured")],...sources.map(name=>[name,(states[name]?.attributes?.friendly_name?states[name].attributes.friendly_name+" · ":"")+name])];
       if(prior&&!sources.includes(prior))pairs.push([prior,prior+" · "+mcTr("Unavailable")]);
       const choice=this.field(container,MC_OWNER_NAMES[field]||field,prior??"",null,pairs);
       const read=()=>choice.value||null;
@@ -2774,7 +2757,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(this.canEditSettings())sourcesPanel.append(mcButton("Sources & bindings",()=>{
       this._tab="Settings";this._settingsOpen="Sources & bindings";this.render();
     }));
-    sourcesPanel.append(mcButton("Check sources",()=>this.openSourceCheck("controller",ctl.id)));
     this.disclosure(technical,"site:source-bindings","Sources & bindings",sourcesPanel);
     this.disclosure(site,"site:energy","Site energy & technical details",technical);
     container.append(site);
@@ -3934,13 +3916,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     card.append(header);
     this.controlLabel(card,charger,a.id);
     const assignment=this.vehicleSummary(card,a,charger);
-    const check=mcButton("Check sources",()=>this.openSourceCheck("asset",a.id));
-    check.setAttribute("data-source-check-target","asset:"+a.id);
-    this.liveUpdate(()=>{
-      const current=this._data.configuration?.assets?.find(row=>row.id===a.id);
-      check.hidden=!current||current.target_soc==null||this._data.observations?.assets?.[a.id]?.soc?.quality==="ok";
-    });
-    card.append(check);
     this.goalAssessment(card,a,charger,folds);
     if(a.temporary)card.append(mcEl("p","small",mcTr("Guest")+" · "+mcTime(a.expires_at,d.timezone)));
     this.actualPower(card,charger,a.id);
@@ -5005,91 +4980,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     panel.append(editor,buttons,notice);
     container.append(panel);
   }
-  openSourceCheck(scope,id){
-    if(!this.guardDraftNavigation()||this._unsavedInput||this._settingsBusy||this._pendingSettings)return;
-    this._tab="Settings";this._yamlEditorOpen=false;this._yamlCommittedRevision=null;
-    this._folds["controller:source-check"]=true;
-    this._folds["source-check:"+scope+":"+id]=true;
-    this.render();
-    if(this._queryScope){if(this._loading)this._refreshPending=true;else{this._last=0;void this.load();}}
-    const fold=this.shadowRoot?.querySelector?.('[data-disclosure="controller:source-check"]');
-    fold?.scrollIntoView?.({block:"start"});
-  }
-  openSourceOwner(scope,id,group){
-    if(!this.canEditSettings()||!this.guardDraftNavigation()||this._unsavedInput||this._settingsBusy||this._pendingSettings)return;
-    this._yamlEditorOpen=false;this._yamlCommittedRevision=null;
-    this._editingField="";
-    if(scope==="controller"){
-      this._tab="Settings";this._settingsOpen=group;
-    }else{
-      this._tab=scope==="asset"?"Chargeable Assets":"Chargers";
-      this._open=scope+":"+id;
-      if(scope==="asset")this._focusAsset=id;
-      this._folds[scope+":"+id+":"+group]=true;
-    }
-    this.render();
-    const key=scope+":"+id+":"+group;
-    const target=[...(this.shadowRoot?.querySelectorAll?.("[data-owner-group]")||[])].find(node=>node.getAttribute("data-owner-group")===key);
-    target?.scrollIntoView?.({block:"start"});
-    target?.querySelector?.("summary")?.focus();
-    if(this._queryScope){if(this._loading)this._refreshPending=true;else{this._last=0;void this.load();}}
-  }
-  sourceCheck(container){
-    // Read-only view of the existing source bindings and observations. Native
-    // HA reports are not an admission decision or proof of physical delivery.
-    const cfg=this._data.configuration||{};
-    const owners=[["controller",cfg.controller],...(cfg.assets||[]).map(row=>["asset",row]),...(cfg.chargers||[]).map(row=>["charger",row])];
-    const report=mcEl("div","configuration-rows");
-    for(const [scope,owner] of owners){
-      if(!owner)continue;
-      const group=(MC_OWNER_GROUPS[scope]||[]).find(([,fields])=>fields.some(field=>field.endsWith("_entity")));
-      if(!group)continue;
-      const section=mcEl("div","configuration-rows");
-      // The owner schema already enumerates sources; include any additional
-      // published reference without creating an alternate binding catalogue.
-      const fields=[...new Set([...group[1].filter(field=>field.endsWith("_entity")),...Object.keys(owner).filter(field=>field.endsWith("_entity"))])];
-      for(const field of fields){
-        const row=mcEl("div","owner-field"),info=mcEl("div","owner-field-info");
-        row.setAttribute("data-source-check",scope+":"+owner.id+":"+field);
-        const label=mcEl("div","owner-field-label",mcTr(MC_OWNER_NAMES[field]||field));
-        const entity=mcEl("div","owner-field-value");
-        const native=mcEl("div","muted small"),qualified=mcEl("div","muted small");
-        info.append(label,entity,native,qualified);row.append(info);section.append(row);
-        this.liveUpdate(()=>{
-          const data=this._data,active=data.configuration||{};
-          const record=scope==="controller"?active.controller:(active[scope==="asset"?"assets":"chargers"]||[]).find(item=>item.id===owner.id);
-          const id=record?.[field],state=this._hass?.states?.[id];
-          entity.textContent=id||mcTr("Not configured");
-          const value=mcNativeSourceValue(id,state);
-          const stamp=state?.last_reported||state?.last_updated;
-          native.textContent=mcTr("Native value")+" · "+value+(stamp?" · "+mcTr("Last report")+" · "+mcTime(stamp,data.timezone):"");
-          let observation,unit="";
-          if(scope==="asset"&&field==="soc_entity"){
-            observation=data.observations?.assets?.[owner.id]?.soc;unit="%";
-          }else if(scope==="charger"){
-            const key={connected_entity:"connected",power_entity:"power_kw",session_entity:"session"}[field];
-            if(key)observation=data.observations?.chargers?.[owner.id]?.[key];
-            if(field==="power_entity")unit=" kW";
-          }else if(scope==="controller"){
-            const sources=data.observations?.sources||{};
-            const key={solar_power_entity:"solar_power",home_power_entity:"home_power",grid_power_entity:"grid_power",solar_surplus_entity:"surplus_power",export_price_entity:"current_export_price"}[field];
-            if(key)observation=sources[key];
-            if(key&&key!=="current_export_price")unit=" kW";
-            if(id&&id===sources.tariff_source&&field==="price_entity")observation={quality:sources.tariff_quality,reason:sources.tariff_quality};
-          }
-          // No invented "OK" for roles not qualified in this public response.
-          if(!id){qualified.textContent="";return;}
-          if(!observation){qualified.textContent=mcTr("Native value only");return;}
-          const ok=String(observation.quality).toLowerCase()==="ok";
-          qualified.textContent=mcTr("MultiCharge validation")+" · "+(ok?(observation.value==null?mcTr("Ready"):mcValue({...observation,quality:"ok"},unit)):mcReason(observation.reason||observation.quality||"NOT_OBSERVED"));
-          if(observation.observed_at)qualified.textContent+=" · "+mcTime(observation.observed_at,data.timezone);
-        });
-      }
-      if(this.canEditSettings())section.append(mcButton("Edit sources",()=>this.openSourceOwner(scope,owner.id,group[0])));
-      this.disclosure(report,"source-check:"+scope+":"+owner.id,owner.name||mcTr("Charging site"),section);
-    }
-    this.disclosure(container,"controller:source-check","Source check",report);
-  }
   settings(container){
     const d=this._data,c=d.configuration||{},ctl=c.controller||{};
     this.title(container,"Settings");
@@ -5109,7 +4999,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     );
     this.feedback(container);
     if(!this._yamlEditorOpen){
-      this.sourceCheck(container);
       const selected=this._settingsOpen;
       if(selected){
         this._folds["controller:"+ctl.id+":"+selected]=true;
