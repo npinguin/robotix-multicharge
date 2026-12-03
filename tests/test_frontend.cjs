@@ -55,7 +55,10 @@ class Element {
   replaceChildren(...items){this.children=[...items];}
   setAttribute(k,v){this.attributes[k]=v;}
   getAttribute(k){return this.attributes[k]??null;}
-  addEventListener(k,handler){this.events[k]=handler;}
+  addEventListener(k,handler){
+    const previous=this.events[k];
+    this.events[k]=previous?(...args)=>{previous(...args);handler(...args);}:handler;
+  }
   attachShadow(){this.shadowRoot=new Element("shadow");return this.shadowRoot;}
   click(){if(this.events.click)this.events.click();}
 }
@@ -438,6 +441,7 @@ async function main(){
   const sourceChoice=find(gridField,"select");
   sourceChoice.value="";sourceChoice.events.change();
   assert.ok(!nativeRef(gridField,"sensor.site_grid"),"No selected entity, no inspection link");
+  assert.equal(site._unsavedInput,true,"Source change must retain existing dirty tracking");
   sourceChoice.value="sensor.site_grid";sourceChoice.events.change();
   inspect(nativeRef(gridField,"sensor.site_grid"),"sensor.site_grid");
   const readOnly=new Card();readOnly.setConfig({});
