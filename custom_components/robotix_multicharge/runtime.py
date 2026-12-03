@@ -906,20 +906,23 @@ class MultiChargeRuntime:
         self.excluded = {}
         # Observe every logical asset, including unassigned assets and explicit
         # kWh/duration intents. Do not reconstruct a second OEM/vehicle truth.
+        deadlines = {}
+        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
         for asset in cfg["assets"]:
             recurrence = asset.get("ready_by_repeat", "none")
             saved_due = asset.get("ready_by")
             due = datetime.fromisoformat(saved_due) if saved_due else None
             reason = "ONE_OFF"
-            if recurrence != "none" and (
-                    due is not None or recurrence == "specific_days"):
+            if recurrence != "none":
                 try:
                     due, reason = resolve_recurring_ready_by(
-                        due, at, recurrence, self.hass.config.time_zone,
-                        asset.get("ready_by_weekdays"),
+                        due, at, recurrence, zone, asset.get("ready_by_weekdays"),
                     )
                 except (ValueError, TypeError, KeyError):
                     due, reason = None, "DEADLINE_INVALID"
+            # One occurrence per asset per refresh: the observation, demand
+            # and completion accounting must agree, including DST failures.
+            deadlines[asset["id"]] = (due, reason)
             self.observations["assets"][asset["id"]] = {
                 "soc": soc_with_health(
                     self.hass, asset.get("soc_entity"),
@@ -1035,18 +1038,10 @@ class MultiChargeRuntime:
                 self.excluded[uid] = reason
                 self.forecast_excluded[uid] = reason
                 continue
-            ready = asset.get("ready_by")
-            deadline = datetime.fromisoformat(ready) if ready else None
-            repeat = asset.get("ready_by_repeat", "none")
-            if repeat != "none" and (deadline is not None or repeat == "specific_days"):
-                zone = getattr(getattr(self.hass, "config", None),
-                               "time_zone", "UTC")
-                deadline, reason = resolve_recurring_ready_by(
-                    deadline, at, repeat, zone, asset.get("ready_by_weekdays")
-                )
-                if deadline is None:
-                    self.excluded[uid] = reason
-                    continue
+            deadline, reason = deadlines[asset["id"]]
+            if deadline is None and reason != "ONE_OFF":
+                self.excluded[uid] = self.forecast_excluded[uid] = reason
+                continue
             if not soc_based:
                 progress = self.executor.measured_intent_usage(asset, raw, deadline, at)
                 if amount is not None:

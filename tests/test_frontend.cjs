@@ -83,7 +83,7 @@ const economicBox=new Element("div");
 costDisplay.planEconomicLine(economicBox,{estimated_cost:0.225,currency:"EUR",price_basis:"effective",
   baseline_comparable:true,estimated_saving:0.05,planned_runs:2,all_goals_covered:true});
 const economicsText=economicBox.children[0].children.map(x=>x.textContent).join(" ");
-assert.ok(economicsText.includes("Full plan")&&economicsText.includes("Difference vs initial plan"));
+assert.ok(economicsText.includes("Modeled plan")&&economicsText.includes("Difference vs initial plan"));
 assert.ok(economicsText.includes("Not a bill or measured saving"));
 const unknownEconomic=new Element("div");
 costDisplay.planEconomicLine(unknownEconomic,{estimated_cost:null,baseline_comparable:false,planned_runs:1});
@@ -2251,6 +2251,26 @@ async function main(){
   const blockedStart=find(card.shadowRoot,"button","Start charging");
   assert.ok(blockedStart,"Uncommissioned hardware exposes preparation, not an optimistic physical action");
   assert.ok(blockedStart.disabled,"No backend default admission means direct Start is disabled");
+  fixture.command_capabilities={drive:{
+    resident_start_allowed:true,resident_default_kind:"goal",
+    resident_default_reason:"SOC_SOURCE_UNAVAILABLE",resident_duration_default_minutes:30,
+    resident_goal_reasons:{goal:"SOC_SOURCE_UNAVAILABLE",duration:"READY"},
+    auto_allowed:true,stop_allowed:true,control_mode:"Stopped"
+  }};
+  card.render();
+  const alternative=find(card.shadowRoot,"button","Charging options");
+  assert.ok(alternative&&!alternative.disabled);
+  assert.equal(alternative.getAttribute("data-primary-action"),"true");
+  assert.ok(find(card.shadowRoot,"button","Start charging").disabled);
+  assert.equal(find(card.shadowRoot,"button","Auto").getAttribute("data-primary-action"),"false");
+  const commandsBeforeAlternative=commands.length;
+  alternative.click();
+  assert.ok(!find(card.shadowRoot,"button","Start manual charging").disabled);
+  assert.equal(commands.length,commandsBeforeAlternative,"Opening an explicit alternative never sends a command");
+  card._manualEditor="";
+  delete card._manualDrafts.drive;
+  card.render();
+
   fixture.command_capabilities={drive:{start_allowed:true,stop_allowed:true,reason:"READY",resident_start_allowed:true,resident_default_kind:"goal",resident_default_reason:"READY",resident_duration_default_minutes:30,resident_goal_reasons:{goal:"READY"},control_mode:"Automatic",auto_allowed:true}};
   const previousAssetObservation=fixture.observations.assets.car.effective_power_kw;
   fixture.observations.assets.car.effective_power_kw={quality:"unknown",value:null};
