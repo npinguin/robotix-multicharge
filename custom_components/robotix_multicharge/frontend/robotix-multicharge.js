@@ -2193,7 +2193,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     }));
     const notice=mcEl("p","muted small");
     notice.setAttribute("role","status");
-    const initial=JSON.stringify(read());
+    let initial;
+    try{initial=JSON.stringify(read());}catch(_error){initial=undefined;}
     const changed=()=>{
       let dirty=true;
       try{dirty=JSON.stringify(read())!==initial;}catch(_error){}
@@ -3262,7 +3263,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const summary=mcEl("summary","",mcTr(scope==="asset"?"Asset settings":"Charger settings"));
     summary.addEventListener("click",event=>{
       event?.preventDefault?.();
-      if(this._unsavedInput&&this._open)return;
+      if(!this.guardDraftNavigation()||this._unsavedInput)return;
       this._open=open?"":key;
       if(!open&&this._editingField.endsWith(":setup"))this._editingField="";
       this.render();
@@ -3579,10 +3580,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       foldBody.append(controls);
     }else if(missingSoc&&sourceAsset.soc_entity)
       mcPair(foldBody,mcTr(MC_OWNER_NAMES.soc_entity),mcEntityReference(sourceAsset.soc_entity));
-    if(missingPrice){
-      const tariff=this._data.observations?.sources?.tariff_source;
-      if(tariff)mcPair(foldBody,mcTr("Forecast source"),mcEntityReference(tariff));
-    }
+    const tariffDetails=mcEl("div");foldBody.append(tariffDetails);
     const socGoal=asset.target_soc!==undefined&&
       ["requested_kwh","requested_duration_minutes","requested_budget_amount"].every(k=>asset[k]==null);
     if(socGoal&&goal.status!=="target_met"&&
@@ -3608,9 +3606,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(!valid){
         headline.textContent=mcTr("Cannot assess goal");
         compact.textContent=mcTr("Unknown");
-        evidence.hidden=true;timeline.hidden=true;return;
+        evidence.hidden=true;timeline.hidden=true;tariffDetails.hidden=true;return;
       }
-      evidence.hidden=false;timeline.hidden=false;
+      evidence.hidden=false;timeline.hidden=false;tariffDetails.hidden=false;
       result.setAttribute("data-goal-status",current.status);
       const cap=mcPlanRate(current.effective_price_cap,current.price_currency);
       const configured=mcPlanRate(current.configured_price_cap,current.price_currency);
@@ -3635,9 +3633,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(current.conditional&&current.status!=="target_met")
         summaryParts.push(mcTr("Not reserved"));
       compact.textContent=summaryParts.join(" · ");
-      const signature=JSON.stringify(current);
+      const tariff=this._data.observations?.sources||{};
+      const signature=JSON.stringify([current,tariff.tariff_source,tariff.tariff_basis,tariff.tariff_quality]);
       if(signature===previous)return;
-      previous=signature;evidence.replaceChildren();timeline.replaceChildren();
+      previous=signature;evidence.replaceChildren();timeline.replaceChildren();tariffDetails.replaceChildren();
+      if(tariff.tariff_source)mcPair(tariffDetails,mcTr("Forecast source"),mcEntityReference(tariff.tariff_source));
+      if(tariff.tariff_basis)mcPair(tariffDetails,mcTr("Forecast price basis"),mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[tariff.tariff_basis]||tariff.tariff_basis));
+      if(tariff.tariff_quality)mcPair(tariffDetails,mcTr("Tariff"),mcReason(tariff.tariff_quality));
       const metrics=mcEl("div","goal-metrics");
       for(const [field,caption] of [["required_grid_kwh","Required"],["planned_grid_kwh","Planned"],["shortfall_grid_kwh","Shortfall"]]){
         const cell=mcEl("div","goal-metric");
@@ -4385,6 +4387,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     line.append(note);container.append(line);
   }
   async loadFinanceDay(view,day){
+    this._folds["finance:sessions"]=true;
     const generation=(view.generation||0)+1;
     view.generation=generation;view.loading=true;view.error="";view.history=null;view.sessionDraft=null;
     this.render();
