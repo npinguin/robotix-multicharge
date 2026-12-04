@@ -365,18 +365,29 @@ async def verify_keyboard(chrome, base):
                         for key in ("charger:charger_0:states", "charger:charger_0:settings"):
                             fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
                             summary = fold + '.querySelector("summary")'
-                            assert await evaluate(f'({summary}.focus(), {root}.activeElement === {summary})'), key
-                            assert await evaluate(f'!{fold}.open'), key
+                            assert await evaluate(f'!{fold}.open'), (width, key, "expected closed on entry")
+                            assert await evaluate(
+                                f'({summary}.focus(), {root}.activeElement === {summary})'
+                            ), (width, key, "initial keyboard focus")
+                            card = 'document.querySelector("robotix-multicharge-card")'
                             for expected in (True, False):
                                 for event in ("keyDown", "keyUp"):
                                     await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
                                               code="Enter", windowsVirtualKeyCode=13,
                                               **({"text": "\r"} if event == "keyDown" else {}))
+                                # Native details.open changes synchronously, but its
+                                # toggle event persists the disclosure state later.
+                                # Await both before the next owner render or resize.
+                                value = json.dumps(expected)
+                                saved = (f'{card}._folds[{json.dumps(key)}] === {value}'
+                                         if key.endswith(":states") else
+                                         f'({card}._open === "charger:charger_0") === {value}')
+                                settled = f'({fold}.open === {value}) && ({saved})'
                                 for _ in range(20):
-                                    if await evaluate(f'{fold}.open') == expected:
+                                    if await evaluate(settled):
                                         break
                                     await asyncio.sleep(.05)
-                                assert await evaluate(f'{fold}.open') == expected, (width, key)
+                                assert await evaluate(settled), (width, key, "open/owner state", expected)
                                 assert await evaluate(
                                     f'{root}.activeElement === {summary} && '
                                     f'getComputedStyle({summary}).outlineStyle !== "none"'
