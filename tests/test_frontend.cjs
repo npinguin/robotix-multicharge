@@ -2506,6 +2506,62 @@ async function main(){
   liveData.observations.chargers.drive.power_kw={quality:"unavailable",value:null,reason:"SOURCE_UNAVAILABLE"};
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Unavailable"));
+  // Approved compact goal presentation uses the selected planner cap and
+  // one guarded Asset edit in each of the four existing owner views.
+  const goalData=JSON.parse(JSON.stringify(fixture));
+  goalData.configuration_revision="actionable-before";
+  Object.assign(goalData.configuration.assets[0],{maximum_price_per_kwh:0.35,price_currency:"EUR",opportunistic_kind:"type2",opportunistic_level_pct:90});
+  goalData.goal_assessments={drive:{asset_id:"car",status:"shortfall",reason:"PRICE_LIMIT_BLOCKED",
+    configured_price_cap:0.35,effective_price_cap:0.27,price_currency:"EUR",planning_mode:"Automatic",
+    required_grid_kwh:4,planned_grid_kwh:0.345,shortfall_grid_kwh:3.655,
+    deadline:"2026-11-22T18:00:00+01:00",timeline_windows:[{start:"2026-11-22T12:00:00+01:00",end:"2026-11-22T12:15:00+01:00"}]}};
+  goalData.price_slots=[{start:"2026-11-22T12:00:00+01:00",end:"2026-11-22T12:15:00+01:00",price_per_kwh:0.18,currency:"EUR",basis:"spot"}];
+  const actionable=new Card(),goalWrites=[];
+  actionable.hass={user:{is_admin:true},states:{},callWS:async req=>{
+    if(req.type==="robotix_multicharge/update_settings"){
+      goalWrites.push(req);Object.assign(goalData.configuration.assets[0],req.changes);
+      goalData.configuration_revision="actionable-after";
+      Object.assign(goalData.goal_assessments.drive,{status:"achievable",reason:"PROPOSED",effective_price_cap:0.45,configured_price_cap:0.50,planned_grid_kwh:4,shortfall_grid_kwh:0});
+      return {status:"accepted_unconfirmed",expected_revision:goalData.configuration_revision};
+    }
+    return goalData;
+  }};
+  await new Promise(resolve=>setImmediate(resolve));
+  const priceSummary=()=>{let found;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-disclosure")==="goal:car:drive")found=n;});return found;};
+  for(const tab of ["Overview","Charging Plan","Chargeable Assets","Chargers"]){
+    actionable._tab=tab;actionable.render();
+    const fold=priceSummary();
+    assert.ok(fold&&!fold.open,tab+" has the same default-closed goal explanation");
+    assert.ok(content(fold.children[0]).includes("Goal not covered at max.")&&content(fold.children[0]).includes("0.27"),tab+" uses effective cap");
+    assert.ok(content(fold).includes("0.35")&&content(fold).includes("0.27"));
+    assert.ok(find(fold,"button","Set charging goal")&&find(fold,"button","Schedule charging"));
+  }
+  assert.equal(goalWrites.length,0);
+  actionable._tab="Charging Plan";actionable._filter="asset:car";actionable.render();
+  let selectedChart;visit(actionable.shadowRoot,n=>{if(n._mcSignature){const sig=JSON.parse(n._mcSignature);if(sig.chart.id==="MultiCharge combined power and price")selectedChart=sig;}});
+  assert.equal(selectedChart.annotations.yaxis[0].y,0.27);
+  assert.equal(selectedChart.annotations.yaxis[0].yAxisIndex,selectedChart.yaxis.length-1);
+  assert.ok(selectedChart.annotations.xaxis.some(mark=>mark.x===Date.parse(goalData.goal_assessments.drive.deadline)));
+  actionable._tab="Overview";actionable._filter="";actionable.render();
+  const editCap=()=>{let found;visit(priceSummary(),n=>{if(n.getAttribute("aria-label")==="Edit Maximum price per kWh")found=n;});found.click();};
+  editCap();
+  let editPanel;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-edit-field")==="asset:car:maximum_price_per_kwh")editPanel=n;});
+  assert.ok(editPanel&&priceSummary().open);
+  const input=find(editPanel,"input");input.value="0.50";
+  find(editPanel,"button","Cancel").click();
+  assert.equal(goalWrites.length,0);
+  editCap();editPanel=null;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-edit-field")==="asset:car:maximum_price_per_kwh")editPanel=n;});
+  const priceInput=find(editPanel,"input");priceInput.value="0.50";
+  goalData.configuration_revision="concurrent-change";
+  actionable._data.configuration_revision="concurrent-change";
+  find(editPanel,"button","Save").click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(goalWrites.length,0);assert.equal(priceInput.value,"0.50");
+  actionable._data.configuration_revision="actionable-before";goalData.configuration_revision="actionable-before";
+  find(editPanel,"button","Save").click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(goalWrites.length,1);assert.deepEqual(goalWrites[0].changes,{maximum_price_per_kwh:0.5});
+  assert.equal(goalWrites[0].target_id,"car");
+  assert.ok(content(priceSummary()).includes("Goal achievable by deadline"));
+  actionable.disconnectedCallback();
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

@@ -255,6 +255,39 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(rt.goal_assessments["drive"]["status"], "target_met")
         self.assertEqual(rt.goal_assessments["drive"]["required_grid_kwh"], 0)
 
+    def test_goal_exposes_the_applied_opportunistic_cap_not_selected_quote(self):
+        cfg = sample()
+        cfg["controller"].update(mode="Automatic", current_price_entity="sensor.price")
+        cfg["assets"][0].update(maximum_price_per_kwh=0.35, price_currency="EUR",
+                               opportunistic_kind="type2", opportunistic_level_pct=90)
+        data = {"sensor.soc": state("65", "%"), "sensor.power": state("0", "W"),
+                "binary_sensor.cable": state("on"), "sensor.price": state("0.18", "EUR/kWh")}
+        midnight = NOW.replace(hour=0, minute=0)
+        data["sensor.price"].attributes.update(prices_today=[
+            {"time": (midnight + timedelta(minutes=15*i)).isoformat(),
+             "price": 0.18 if i == 48 else 0.30 if i == 55 else 0.50}
+            for i in range(96)
+        ], prices_tomorrow=[
+            {"time": (midnight + timedelta(days=1, minutes=15*i)).isoformat(), "price": 0.50}
+            for i in range(96)
+        ])
+        rt = _ProductionRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get),
+                                config=SimpleNamespace(time_zone="UTC")), cfg)
+        rt.refresh(NOW)
+        goal = rt.read_plan(NOW, NOW + timedelta(hours=2))["goal_assessments"]["drive"]
+        self.assertEqual(goal["reason"], "PRICE_LIMIT_BLOCKED")
+        self.assertAlmostEqual(goal["configured_price_cap"], 0.35)
+        self.assertAlmostEqual(goal["effective_price_cap"], 0.27)
+        self.assertEqual(goal["price_currency"], "EUR")
+        self.assertEqual(goal["planning_mode"], "Automatic")
+        self.assertAlmostEqual(goal["planned_grid_kwh"], 1.0)
+        self.assertAlmostEqual(goal["shortfall_grid_kwh"], 2.0)
+        data["sensor.price"].state = "unavailable"
+        rt.refresh(NOW)
+        goal = rt.goal_assessments["drive"]
+        self.assertIsNone(goal["effective_price_cap"])
+        self.assertEqual(goal["configured_price_cap"], 0.35)
+
     def test_field_shaped_daily_goal_with_192_reference_price_quarters(self):
         # Representative test data, not the physical vehicle's battery spec.
         zone = ZoneInfo("Europe/Brussels")
