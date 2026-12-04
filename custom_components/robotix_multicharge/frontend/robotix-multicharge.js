@@ -3109,10 +3109,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const hasGoal=!pastOnly&&selected&&d.goal_assessments?.[charger.id]?.asset_id===selected.id;
       if(!pastOnly&&selected){
         this.vehicleSummary(card,selected,charger);
-        if(!this.goalAssessment(card,selected,charger)&&this.canEditSettings()){
-          const actions=mcEl("div","topic-actions planning-controls");
-          card.append(actions);this.assetPlanControls(actions,card,selected);
-        }
+        this.goalAssessment(card,selected,charger);
       }
       else if(pastOnly)card.append(summary);
       if(typeof shortfall==="number"&&shortfall>0&&!d.goal_assessments?.[charger.id])
@@ -3567,8 +3564,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     container.append(block);
   }
   goalAssessment(card,asset,charger){
-    const goal=this._data?.goal_assessments?.[charger?.id];
-    if(!goal||goal.asset_id!==asset.id)return false;
+    // The Asset owns daily intent even when the Controller has no qualified
+    // assessment. Never use another Asset's result or hide its own actions.
+    if(!charger)return false;
+    const assessment=this._data?.goal_assessments?.[charger.id];
+    const goal=assessment?.asset_id===asset.id?assessment:null;
     const foldKey="goal:"+asset.id+":"+charger.id;
     const result=mcEl("div","goal-outcome");
     const evidence=mcEl("div","goal-evidence");
@@ -3598,12 +3598,12 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(editing){fold.open=true;this._folds[foldKey]=true;}
     const sourceAsset=this.savedConfig()?.assets?.find(row=>row.id===asset.id)||asset;
     const controller=this.savedConfig()?.controller||this._data.configuration?.controller;
-    const missingSoc=String(goal.reason).includes("SOC_SOURCE_UNAVAILABLE")||
-      goal.reason==="SOC_PRIORITY_SOURCE_UNAVAILABLE";
-    const missingPrice=["PRICE_UNAVAILABLE","PRICE_SOURCE_UNAVAILABLE","BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"].includes(goal.reason);
+    const reason=goal?.reason;
+    const missingSoc=["SOC_SOURCE_UNAVAILABLE","SOC_PRIORITY_SOURCE_UNAVAILABLE"].includes(reason);
+    const missingPrice=["PRICE_UNAVAILABLE","PRICE_SOURCE_UNAVAILABLE","BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"].includes(reason);
     if(this.canEditSettings()){
       const controls=mcEl("div","configuration-rows");
-      if(goal.reason==="PRICE_LIMIT_BLOCKED"||(assetEdit&&priceFields.some(field=>this._editingField==="asset:"+asset.id+":"+field))){
+      if(reason==="PRICE_LIMIT_BLOCKED"||(assetEdit&&priceFields.some(field=>this._editingField==="asset:"+asset.id+":"+field))){
         for(const field of priceFields)
           this.contextualField(controls,"asset",sourceAsset,field,MC_OWNER_NAMES[field]||field,"",foldKey);
       }
@@ -3613,7 +3613,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         for(const field of ["price_entity","current_price_entity"])
           this.contextualField(controls,"controller",controller,field,MC_OWNER_NAMES[field],"",foldKey);
       }
-      if(controller&&(goal.reason==="SOLAR_UNAVAILABLE"||controllerEdit&&this._editingField==="controller:"+controller.id+":mode"))
+      if(controller&&(reason==="SOLAR_UNAVAILABLE"||controllerEdit&&this._editingField==="controller:"+controller.id+":mode"))
         this.contextualField(controls,"controller",controller,"mode",MC_OWNER_NAMES.mode,"",foldKey);
       // Daily actions stay visible; the same owner editor opens inside the
       // existing planning disclosure, never a second configuration surface.
@@ -3625,7 +3625,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const tariffDetails=mcEl("div");foldBody.append(tariffDetails);
     const socGoal=asset.target_soc!==undefined&&
       ["requested_kwh","requested_duration_minutes","requested_budget_amount"].every(k=>asset[k]==null);
-    if(socGoal&&goal.status!=="target_met"&&
+    if(socGoal&&goal?.status!=="target_met"&&
       (asset.capacity_kwh==null||asset.charge_efficiency==null)){
       const missing=[asset.capacity_kwh==null?"Battery capacity":null,
         asset.charge_efficiency==null?"Charging efficiency":null].filter(Boolean);
@@ -3644,11 +3644,14 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.liveUpdate(()=>{
       const current=this._data.goal_assessments?.[charger.id];
       const valid=current?.asset_id===asset.id;
-      result.hidden=!valid&&!editing;
       if(!valid){
+        result.setAttribute("data-goal-status","unavailable");
+        headline.className="goal-status pending";
         headline.textContent=mcTr("Cannot assess goal");
         compact.textContent=mcTr("Unknown");
-        evidence.hidden=true;timeline.hidden=true;tariffDetails.hidden=true;return;
+        evidence.hidden=true;timeline.hidden=true;tariffDetails.hidden=true;
+        previous=null;
+        return;
       }
       evidence.hidden=false;timeline.hidden=false;tariffDetails.hidden=false;
       result.setAttribute("data-goal-status",current.status);
@@ -3825,7 +3828,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(this._unsavedInput||this._settingsBusy||this._pendingSettings)return;
       this._goalEditor=kind==="goal"&&this._goalEditor!==asset.id?asset.id:"";
       this._scheduleEditor=kind==="schedule"&&this._scheduleEditor!==asset.id?asset.id:"";
-      this._assignmentEditor="";this._manualEditor="";this._editingField="";this._editingOrigin="";
+      this._assignmentEditor="";this._manualEditor="";this._batteryEditor="";this._editingField="";this._editingOrigin="";
       this.render();
     };
     const goal=mcButton("Set charging goal",()=>toggle("goal"));
@@ -5085,10 +5088,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const assignedAsset=(d.configuration.assets||[]).find(asset=>asset.id===c.asset);
       if(assignedAsset){
         this.vehicleSummary(card,assignedAsset,c);
-        if(!this.goalAssessment(card,assignedAsset,c)&&this.canEditSettings()){
-          const actions=mcEl("div","topic-actions planning-controls");
-          card.append(actions);this.assetPlanControls(actions,card,assignedAsset);
-        }
+        this.goalAssessment(card,assignedAsset,c);
       }
       this.financialSummary(card,"charger",c.id,folds);
       if(this.canEditSettings()){

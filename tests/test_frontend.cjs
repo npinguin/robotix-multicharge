@@ -2541,13 +2541,35 @@ async function main(){
     }
   }
   assert.equal(goalWrites.length,0);
-  // A missing plan snapshot must not hide the assigned asset's settings.
+  // All assigned views use the same presentation and owner actions when
+  // a result is absent, belongs to another Asset, or returns after a refresh.
   const assessment=goalData.goal_assessments.drive;
-  delete goalData.goal_assessments.drive;
-  actionable._tab="Chargers";actionable.render();
-  assert.ok(find(actionable.shadowRoot,"button","Set charging goal"));
-  assert.ok(find(actionable.shadowRoot,"button","Schedule charging"));
-  goalData.goal_assessments.drive=assessment;
+  for(const tab of ["Overview","Charging Plan","Chargeable Assets","Chargers"]){
+    actionable._tab=tab;
+    for(const invalid of [undefined,{...assessment,asset_id:"different-asset"}]){
+      goalData.goal_assessments.drive=invalid;actionable.render();
+      const fold=priceSummary();
+      assert.ok(content(fold.children[0]).includes("Cannot assess goal"),tab);
+      let outcome;visit(actionable.shadowRoot,n=>{if(n.children?.includes(fold))outcome=n;});
+      assert.equal(outcome.getAttribute("data-goal-status"),"unavailable");
+      assert.ok(find(outcome,"button","Set charging goal"));
+      assert.ok(find(outcome,"button","Schedule charging"));
+      assert.ok(!find(fold,"button","Edit"),"No other Asset's price edit");
+    }
+    goalData.goal_assessments.drive=assessment;actionable.render();
+    const fold=priceSummary();
+    let outcome;visit(actionable.shadowRoot,n=>{if(n.children?.includes(fold))outcome=n;});
+    // Simulate passive observation refresh while another owner draft is open.
+    actionable._unsavedInput=true;
+    delete goalData.goal_assessments.drive;actionable.passiveRender();
+    assert.equal(priceSummary(),fold);assert.equal(outcome.getAttribute("data-goal-status"),"unavailable");
+    assert.ok(!outcome.hidden&&find(outcome,"button","Set charging goal"));
+    assert.ok(content(fold.children[0]).includes("Cannot assess goal"));
+    goalData.goal_assessments.drive=assessment;actionable.passiveRender();
+    assert.equal(outcome.getAttribute("data-goal-status"),"shortfall");
+    assert.ok(content(fold.children[0]).includes("0.27"));
+    actionable._unsavedInput=false;
+  }
   actionable._tab="Charging Plan";actionable._filter="asset:car";actionable.render();
   let selectedChart;visit(actionable.shadowRoot,n=>{if(n._mcSignature){const sig=JSON.parse(n._mcSignature);if(sig.chart.id==="MultiCharge combined power and price")selectedChart=sig;}});
   assert.equal(selectedChart.annotations.yaxis[0].y,0.27);
