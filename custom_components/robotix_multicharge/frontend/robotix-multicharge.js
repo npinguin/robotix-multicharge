@@ -1388,7 +1388,11 @@ function mcAssetGoalText(a){
   if(a.target_soc!==undefined)return a.target_soc+"%";
   return mcTr("Not set");
 }
-// Format only planner-qualified monetary evidence; never infer a cap from a slot.
+const MC_PRICE_BASIS_LABELS={effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"};
+function mcPriceBasis(basis){
+  return mcTr(MC_PRICE_BASIS_LABELS[basis]||basis||"Unknown");
+}
+// Format only qualified monetary evidence; never infer a cap from a slot.
 function mcPlanRate(value,currency){
   return Number.isFinite(value)&&/^[A-Z]{3}$/.test(currency||"")?
     new Intl.NumberFormat(undefined,{style:"currency",currency,minimumFractionDigits:2,maximumFractionDigits:4}).format(value)+"/kWh":null;
@@ -1429,6 +1433,15 @@ for(const [locale,labels] of Object.entries({
   de:["Ziel erreicht","Ziel bis zur Frist erreichbar","Ziel eingeplant","Der aktuelle Ladeplan deckt das Ziel nicht ab","Ziel nicht bewertbar","Prognosequelle","Preisbasis der Prognose","Erforderlich"],
   es:["Objetivo alcanzado","Objetivo alcanzable antes del plazo","Objetivo planificado","El plan actual no cubre el objetivo","No se puede evaluar el objetivo","Fuente de la previsión","Base tarifaria de la previsión","Necesario"]
 }))for(const [i,key] of ["Goal reached","Goal achievable by deadline","Goal planned","Goal not covered by current plan","Cannot assess goal","Forecast source","Forecast price basis","Required"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["SoC behouden tot klaar-om","Prognose-intervallen","Prijzen beschikbaar tot","Capaciteit","Aaneengesloten laden verplicht","Minimaal batterijpercentage","Start bij lage batterijstand","Direct starten bij lage prijs","Opportunistische strategie","Laadprioriteit voertuig"],
+  fr:["Maintenir le SoC jusqu’au départ","Intervalles prévus","Prix disponibles jusqu’au","Capacité","Recharge continue requise","Priorité batterie minimale","Déclenchement batterie faible","Déclenchement prix bas","Stratégie opportuniste","Priorité de recharge du véhicule"],
+  da:["Bevar SoC indtil klar til","Prognoseintervaller","Priser tilgængelige indtil","Kapacitet","Kræv sammenhængende opladning","Min. batteriprioritet","Start ved lav batteristand","Start ved lav pris","Opportunistisk strategi","Køretøjets ladeprioritet"],
+  nb:["Behold SoC til klar innen","Prognoseintervaller","Priser tilgjengelige til","Kapasitet","Krev sammenhengende lading","Min. batteriprioritet","Start ved lav batteristand","Start ved lav pris","Opportunistisk strategi","Kjøretøyets ladeprioritet"],
+  sv:["Behåll SoC till klar senast","Prognosintervall","Priser tillgängliga till","Kapacitet","Kräv sammanhängande laddning","Min. batteriprioritet","Start vid låg batterinivå","Start vid lågt pris","Opportunistisk strategi","Fordonets laddprioritet"],
+  de:["SoC bis zur Abfahrtszeit halten","Prognoseintervalle","Preise verfügbar bis","Kapazität","Durchgehendes Laden erforderlich","Mindestakkuladestand-Priorität","Start bei niedrigem Akkustand","Start bei niedrigem Preis","Opportunistische Strategie","Fahrzeug-Ladepriorität"],
+  es:["Mantener SoC hasta la hora límite","Intervalos previstos","Precios disponibles hasta","Capacidad","Carga continua requerida","Prioridad de batería mínima","Inicio por batería baja","Inicio por precio bajo","Estrategia oportunista","Prioridad de carga del vehículo"]
+}))for(const [i,key] of ["Maintain SoC until Ready By","Forecast intervals","Prices available until","Capacity","Require continuous charging","Minimum battery priority","Early low-battery trigger","Immediate low-price trigger","Opportunistic strategy","Vehicle charging priority"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
@@ -3344,12 +3357,22 @@ class RobotixMultiChargeCard extends HTMLElement {
           mcOwnerReadValue(record[field],field,this._data?.timezone));
       if(scope==="asset"&&title==="Price & charging decisions"){
         const cap=record.maximum_price_per_kwh;
+        const defaults=this._data?.asset_policy_defaults||{};
+        const value=field=>record[field]??defaults[field];
         hints.push(cap==null?mcTr("No price limit"):mcPlanRate(cap,record.price_currency)||mcTr("Unknown"));
-        const priority=record.priority??this._data?.asset_policy_defaults?.priority;
-        if(Number.isFinite(priority))hints.push(mcTr("Vehicle charging priority")+" "+priority);
-        const kind=record.opportunistic_kind??this._data?.asset_policy_defaults?.opportunistic_kind;
-        if(kind&&kind!=="off")hints.push(mcTr("Opportunistic strategy")+" "+kind+
-          (Number.isFinite(record.opportunistic_level_pct)?" · "+record.opportunistic_level_pct+"%":""));
+        if(Number.isFinite(value("priority")))hints.push(mcTr(MC_OWNER_NAMES.priority)+" "+value("priority"));
+        for(const field of ["continuous_charging","maintain_soc_until_ready_by"]){
+          const enabled=value(field);
+          if(typeof enabled==="boolean")hints.push(mcTr(MC_OWNER_NAMES[field])+": "+mcTr(enabled?"Yes":"No"));
+        }
+        for(const field of ["minimum_soc_pct","low_soc_trigger_pct","low_price_trigger_per_kwh"]){
+          const trigger=record[field];
+          if(Number.isFinite(trigger))hints.push(mcTr(MC_OWNER_NAMES[field])+" "+
+            (field==="low_price_trigger_per_kwh"?mcPlanRate(trigger,record.price_currency)||mcTr("Unknown"):trigger+"%"));
+        }
+        const kind=value("opportunistic_kind");
+        if(kind)hints.push(mcTr(MC_OWNER_NAMES.opportunistic_kind)+" "+mcTr(kind==="off"?"Off":kind)+
+          (kind!=="off"&&Number.isFinite(record.opportunistic_level_pct)?" · "+record.opportunistic_level_pct+"%":""));
       }
       if(!hints.length&&fields.some(field=>MC_EDIT_SOURCE_DOMAINS[field]))
         hints.push(fields.filter(field=>MC_EDIT_SOURCE_DOMAINS[field]&&record[field]).length+" "+mcTr("configured fields"));
@@ -3683,7 +3706,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(signature===previous)return;
       previous=signature;evidence.replaceChildren();timeline.replaceChildren();tariffDetails.replaceChildren();
       if(tariff.tariff_source)mcPair(tariffDetails,mcTr("Forecast source"),mcEntityReference(tariff.tariff_source));
-      if(tariff.tariff_basis)mcPair(tariffDetails,mcTr("Forecast price basis"),mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[tariff.tariff_basis]||tariff.tariff_basis));
+      if(tariff.tariff_basis)mcPair(tariffDetails,mcTr("Forecast price basis"),mcPriceBasis(tariff.tariff_basis));
       if(tariff.tariff_quality)mcPair(tariffDetails,mcTr("Tariff"),mcReason(tariff.tariff_quality));
       const metrics=mcEl("div","goal-metrics");
       for(const [field,caption] of [["required_grid_kwh","Required"],["planned_grid_kwh","Planned"],["shortfall_grid_kwh","Shortfall"]]){
@@ -4356,8 +4379,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const label=mcTr("Modeled plan · energy cost");
     item.append(mcEl("strong","",label+" · "+money(row.estimated_cost)));
     const pieces=[mcTr("Not a bill or measured saving")];
-    if(row.price_basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",
-      variable_reference:"Variable reference price"})[row.price_basis]||row.price_basis));
+    if(row.price_basis)pieces.push(mcPriceBasis(row.price_basis));
     if(row.all_goals_covered===false)pieces.push(mcTr("Partial coverage"));
     if(row.baseline_comparable&&Number.isFinite(row.estimated_saving))
       pieces.push(mcTr("Difference vs initial plan")+" "+money(row.estimated_saving));
@@ -4373,7 +4395,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     let formatted=mcTr("Unknown");
     if(Number.isFinite(value)&&/^[A-Z]{3}$/.test(row?.currency||""))
       formatted=new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(value);
-    const basis={effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"}[row?.basis];
+    const basis=MC_PRICE_BASIS_LABELS[row?.basis];
     return formatted+(partial?" · "+mcTr("Partial coverage"):"")+(basis?" · "+mcTr(basis):"")+
       (row?.basis&&row.basis!=="effective"?" · "+mcTr("reference price, not an invoice"):"");
   }
@@ -4427,7 +4449,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       for(const reason of row?.coverage_reasons||[])if(reasons[reason])pieces.push(mcTr(reasons[reason]));
     }
     if(row?.quality==="mixed_price_basis_or_currency")pieces.push(mcTr("Mixed price basis or currency"));
-    if(row?.basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[row.basis]||row.basis));
+    if(row?.basis)pieces.push(mcPriceBasis(row.basis));
     note.textContent=pieces.join(" · ")||mcTr("Unknown");
     line.append(note);container.append(line);
   }
@@ -4615,7 +4637,6 @@ class RobotixMultiChargeCard extends HTMLElement {
       Number.isFinite(row?.observed_energy_kwh)&&row.observed_seconds>0?row.observed_energy_kwh:null;
     const amount=row=>Number.isFinite(row?.cost??row?.covered_cost)&&/^[A-Z]{3}$/.test(row?.currency||"")&&row.basis?
       row.cost??row.covered_cost:null;
-    const basisName=basis=>mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[basis]||basis);
     const energyPartial=(owner,row)=>owner.residual||row?.days_partial>0||
       row?.days_available<row?.days_expected||row?.observed_seconds+0.001<row?.expected_seconds||
       (dimension==="asset"&&row?.unattributed_energy_kwh>0.000001);
@@ -4676,7 +4697,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     let anyCost=false;
     for(const [currency,bases] of signatures){
       const series=displayed.flatMap(owner=>[...bases].map(basis=>({
-        name:owner.label+" · "+basisName(basis),color:owner.color,
+        name:owner.label+" · "+mcPriceBasis(basis),color:owner.color,
         data:points(owner,row=>row?.currency===currency&&row?.basis===basis?amount(row):null,costPartial)
       })));
       anyCost=renderChart(mcTr("Charging cost")+" · "+currency,currency,series)||anyCost;
@@ -4730,7 +4751,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     container.append(groupButtons);
     if(!total){container.append(mcEl("p","muted small",mcTr("No data")));const sessions=mcEl("div");this.financeSessions(sessions,view,kind,id,period,source);this.disclosure(container,"finance:sessions","Charging sessions",sessions,view.day||"");return;}
     const totals=mcEl("div","grid finance-totals");
-    const basis=mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[total.basis]||total.basis||"Unknown");
+    const basis=mcPriceBasis(total.basis);
     const energyPartial=total.days_partial>0||total.days_available<total.days_expected||
       total.expected_seconds>total.observed_seconds+0.001;
     const mixed=total.quality==="mixed_price_basis_or_currency";
@@ -5259,9 +5280,9 @@ class RobotixMultiChargeCard extends HTMLElement {
     const diagnostics=mcEl("div");
     const tariff=d.observations?.sources||{};
     mcPair(diagnostics,"Forecast source",tariff.tariff_source?mcEntityReference(tariff.tariff_source):mcTr("Not set"));
-    mcPair(diagnostics,"Forecast intervals",tariff.tariff_slot_count??0);
+    mcPair(diagnostics,"Forecast intervals",Number.isInteger(tariff.tariff_slot_count)?tariff.tariff_slot_count:mcTr("Unknown"));
     mcPair(diagnostics,"Prices available until",tariff.tariff_coverage_until?mcTime(tariff.tariff_coverage_until,d.timezone):mcTr("Unknown"));
-    mcPair(diagnostics,"Forecast price basis",tariff.tariff_basis||mcTr("Unknown"));
+    mcPair(diagnostics,"Forecast price basis",mcPriceBasis(tariff.tariff_basis));
     mcPair(diagnostics,"Tariff",mcReason(tariff.tariff_quality));
     if(tariff.tariff_tomorrow_quality)mcPair(diagnostics,"Tomorrow",tariff.tariff_tomorrow_quality==="OK"?mcTr("Ready"):mcReason(tariff.tariff_tomorrow_quality));
     mcPair(diagnostics,"Solar",mcReason(tariff.solar_quality));
@@ -5272,8 +5293,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       ["current_export_price","Current export price",""]
     ]){
       const reading=tariff[field];
-      mcPair(diagnostics,label,reading?.quality==="ok"||reading?.quality==="OK"?
-        String(reading.value)+(unit?" "+unit:""):mcTr("Unknown"));
+      const qualified=["ok","OK"].includes(reading?.quality)&&Number.isFinite(reading?.value);
+      const value=qualified?(unit?reading.value+" "+unit:mcPlanRate(reading.value,reading.currency)||mcTr("Unknown")):
+        mcObservationMissing(reading);
+      mcPair(diagnostics,label,value);
+      if(!qualified&&reading?.reason)mcPair(diagnostics,"Reason",mcReason(reading.reason));
     }
     this.disclosure(container,"controller:integrations","Integrations",diagnostics);
     this.disclosure(container,"controller:expert","Complete object settings & sources",expert);

@@ -2682,12 +2682,43 @@ async function main(){
   let preferences;visit(controller,node=>{if(node.getAttribute("data-owner-group")==="controller:site:Dashboard preferences")preferences=node;});
   assert.ok(preferences&&ownerDraftField(preferences,"controller:site:plan_label_mode"));
   assert.ok(ownerDraftField(preferences,"controller:site:show_indicative_forecast"));
+  // Existing integration diagnostics must show qualified native values,
+  // rather than fabricating a zero for missing forecast intervals or null kW.
+  Object.assign(goalData.observations.sources,{tariff_slot_count:null,tariff_basis:"spot",
+    available_solar_kw:{quality:"OK",value:null},
+    current_export_price:{quality:"ok",value:-0.07,currency:"EUR"},
+    grid_power:{quality:"stale",value:2,reason:"SOURCE_STALE"}});
+  actionable.render();
+  const integrations=()=>{let section;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-disclosure")==="controller:integrations")section=n;});return section;};
+  assert.ok(content(integrations()).includes("Spot price"));
+  assert.ok(content(integrations()).includes("-")&&content(integrations()).includes("0.07")&&content(integrations()).includes("/kWh"));
+  assert.ok(content(integrations()).includes("Data not up to date"));
+  assert.ok(!content(integrations()).includes("null kW")&&!content(integrations()).includes("2 kW"));
+  const valueOf=(section,label)=>{let value;visit(section,n=>{if(n.className==="pair"&&content(n.children[0]).includes(label))value=content(n.children[1]).trim();});return value;};
+  assert.equal(valueOf(integrations(),"Forecast intervals"),"Unknown");
+  goalData.observations.sources.tariff_slot_count=0;actionable.render();
+  assert.equal(valueOf(integrations(),"Forecast intervals"),"0");
+  assert.equal(valueOf(integrations(),"Available surplus"),"Unknown");
+  Object.assign(goalData.configuration.assets[0],{priority:4,minimum_soc_pct:20,low_soc_trigger_pct:25,
+    low_price_trigger_per_kwh:0.03,continuous_charging:false,maintain_soc_until_ready_by:true});
   actionable._tab="Chargeable Assets";actionable._open="asset:car";actionable.render();
   let decisions;visit(actionable.shadowRoot,node=>{if(node.getAttribute("data-owner-group")==="asset:car:Price & charging decisions")decisions=node;});
   assert.ok(decisions,"Price & charging decisions group exists");
   assert.equal(decisions.open,false,"Basic mode closes the owner group");
   assert.ok(content(decisions.children[0]).includes("0.50"),content(decisions.children[0]));
   assert.ok(content(decisions.children[0]).includes("type2"),content(decisions.children[0]));
+  for(const label of ["Vehicle charging priority 4","Minimum battery priority 20%","Early low-battery trigger 25%",
+    "Immediate low-price trigger","0.03","Require continuous charging: No","Maintain SoC until Ready By: Yes"])
+    assert.ok(content(decisions.children[0]).includes(label),label+" in the closed preferences summary");
+  const assetWritesBefore=goalWrites.length;
+  const readonly=new Card();
+  readonly.hass={user:{is_admin:false},states:{},callWS:async()=>goalData};
+  await new Promise(resolve=>setImmediate(resolve));
+  readonly._tab="Chargeable Assets";readonly._open="asset:car";readonly.render();
+  let readonlyDecisions;visit(readonly.shadowRoot,n=>{if(n.getAttribute("data-owner-group")==="asset:car:Price & charging decisions")readonlyDecisions=n;});
+  assert.equal(content(readonlyDecisions.children[0]),content(decisions.children[0]));
+  assert.ok(!find(readonlyDecisions,"input")&&!find(readonlyDecisions,"button","Save"));
+  assert.equal(goalWrites.length,assetWritesBefore);readonly.disconnectedCallback();
   // Financial qualification is visible before the data-quality fold opens.
   actionable._data.period_costs={controller:{site:{today:{observed_energy_kwh:2,observed_seconds:60,
     expected_seconds:120,cost:null,covered_cost:-0.15,covered_energy_kwh:1,currency:"EUR",
