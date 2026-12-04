@@ -2571,10 +2571,25 @@ async function main(){
     actionable._unsavedInput=false;
   }
   actionable._tab="Charging Plan";actionable._filter="asset:car";actionable.render();
-  let selectedChart;visit(actionable.shadowRoot,n=>{if(n._mcSignature){const sig=JSON.parse(n._mcSignature);if(sig.chart.id==="MultiCharge combined power and price")selectedChart=sig;}});
-  assert.equal(selectedChart.annotations.yaxis[0].y,0.27);
-  assert.equal(selectedChart.annotations.yaxis[0].yAxisIndex,selectedChart.yaxis.length-1);
-  assert.ok(selectedChart.annotations.xaxis.some(mark=>mark.x===Date.parse(goalData.goal_assessments.drive.deadline)));
+  const selectedChart=()=>{
+    let chart;
+    visit(actionable.shadowRoot,n=>{
+      if(!n._mcSignature)return;
+      const options=JSON.parse(n._mcSignature);
+      if(options.chart.id==="MultiCharge combined power and price")chart=options;
+    });
+    return chart;
+  };
+  const annotations=selectedChart();
+  assert.equal(annotations.annotations.yaxis[0].y,0.27);
+  assert.equal(annotations.annotations.yaxis[0].yAxisIndex,annotations.yaxis.length-1);
+  assert.ok(annotations.annotations.xaxis.some(mark=>mark.x===Date.parse(assessment.deadline)));
+  const deadline=assessment.deadline;
+  assessment.price_currency="USD";assessment.deadline="2027-01-01T06:00:00+01:00";
+  actionable.render();
+  assert.equal(selectedChart().annotations.yaxis?.length??0,0,"Different currency never shares the price axis");
+  assert.ok(!selectedChart().annotations.xaxis.some(mark=>mark.x===Date.parse(assessment.deadline)),"Out-of-range deadline stays off the chart");
+  assessment.price_currency="EUR";assessment.deadline=deadline;actionable.render();
   const planSelect=kind=>{let select;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-mc-view-select")===kind)select=n;});return select;};
   const rangeSelect=planSelect("range");
   actionable.shadowRoot.activeElement=rangeSelect;

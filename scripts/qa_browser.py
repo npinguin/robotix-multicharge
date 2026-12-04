@@ -153,7 +153,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         if (row.get("proof") != expected or not 1 <= row.get("maxDepth", 99) <= 3
                 or not all(row.get(key) is True for key in (
                     "primaryVisible", "retained", "rotated", "restored",
-                    "navigationRetained", "cancelled", "rejected", "saved", "filterApplied"))
+                    "navigationRetained", "cancelled", "rejected", "saved",
+                    "filterApplied", "chartAnnotations"))
                 or row.get("commands") != 0):
             raise AssertionError(f"{label}: responsive six-tab/depth/guarded editing failed: {row}")
         print(f"BROWSER PASS {label}: 18 view/depth combinations, maximum native fold depth {row['maxDepth']}, visible daily actions, rotation and guarded edit")
@@ -352,22 +353,35 @@ async def verify_keyboard(chrome, base):
                             break
                         await asyncio.sleep(.1)
                     assert await evaluate(image_loaded), "Bundled Robotix.be icon did not load"
-                    for key in ("charger:charger_0:states", "charger:charger_0:settings"):
-                        fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
-                        summary = fold + '.querySelector("summary")'
-                        assert await evaluate(f'({summary}.focus(), {root}.activeElement === {summary})'), key
-                        assert await evaluate(f'!{fold}.open'), key
-                        for expected in (True, False):
-                            for event in ("keyDown", "keyUp"):
-                                await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
-                                          code="Enter", windowsVirtualKeyCode=13,
-                                          **({"text": "\r"} if event == "keyDown" else {}))
-                            for _ in range(20):
-                                if await evaluate(f'{fold}.open') == expected:
-                                    break
-                                await asyncio.sleep(.05)
-                            assert await evaluate(f'{fold}.open') == expected, key
-                    print("BROWSER PASS native keyboard Enter opens/closes technical and owner settings")
+                    # Reuse this one real browser across representative device classes.
+                    for width, height in ((320, 640), (768, 1024), (1280, 900)):
+                        await cdp("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                                  deviceScaleFactor=1, mobile=False)
+                        for _ in range(20):
+                            if await evaluate("innerWidth") == width:
+                                break
+                            await asyncio.sleep(.05)
+                        assert await evaluate("innerWidth") == width, width
+                        for key in ("charger:charger_0:states", "charger:charger_0:settings"):
+                            fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
+                            summary = fold + '.querySelector("summary")'
+                            assert await evaluate(f'({summary}.focus(), {root}.activeElement === {summary})'), key
+                            assert await evaluate(f'!{fold}.open'), key
+                            for expected in (True, False):
+                                for event in ("keyDown", "keyUp"):
+                                    await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
+                                              code="Enter", windowsVirtualKeyCode=13,
+                                              **({"text": "\r"} if event == "keyDown" else {}))
+                                for _ in range(20):
+                                    if await evaluate(f'{fold}.open') == expected:
+                                        break
+                                    await asyncio.sleep(.05)
+                                assert await evaluate(f'{fold}.open') == expected, (width, key)
+                                assert await evaluate(
+                                    f'{root}.activeElement === {summary} && '
+                                    f'getComputedStyle({summary}).outlineStyle !== "none"'
+                                ), (width, key, "visible keyboard focus")
+                        print(f"BROWSER PASS {width}px native keyboard disclosure and visible focus")
         finally:
             process.terminate()
             try:

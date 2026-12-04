@@ -776,13 +776,26 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     await new Promise(resolve=>setTimeout(resolve,480));
     const filterApplied=card._filter==="asset:"+a.id&&card._queryScope==="asset:"+a.id&&
       range()?.value==="asset:"+a.id&&!original.isConnected&&!card._unsavedInput;
-    if(![retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied].every(Boolean)||commands)
-      throw Error("Guarded contextual edit failed: "+JSON.stringify({retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied,writes,commands}));
+    // Require actual rendered Apex SVG evidence, not merely its options.
+    const chart=()=>root.querySelector(".combined-plan .mc-apex");
+    let chartAnnotations=false;
+    for(let attempt=0;attempt<20&&!chartAnnotations;attempt++){
+      await pause();
+      const host=chart(),svg=host?.querySelector(".apexcharts-svg");
+      const price=host?.querySelector(".apexcharts-yaxis-annotations");
+      const deadline=host?.querySelector(".apexcharts-xaxis-annotations");
+      const box=host?.getBoundingClientRect(),plot=svg?.getBoundingClientRect();
+      chartAnnotations=!!(box&&plot&&box.width>0&&box.right<=innerWidth+3&&
+        plot.width>0&&plot.height>0&&price?.textContent.includes("Effective maximum price")&&
+        /0[.,]45/.test(price.textContent)&&deadline?.textContent.includes("Ready By"));
+    }
+    if(![retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied,chartAnnotations].every(Boolean)||commands)
+      throw Error("Guarded contextual edit or selected chart failed: "+JSON.stringify({retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied,chartAnnotations,writes,commands}));
     document.getElementById("smoke-result").textContent=JSON.stringify({
       view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
       documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
-      proof,maxDepth,primaryVisible,retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied,commands
+      proof,maxDepth,primaryVisible,retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied,chartAnnotations,commands
     });return;
   }
   if(view==="goal"){
