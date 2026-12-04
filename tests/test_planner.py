@@ -775,6 +775,10 @@ class PlannerTests(unittest.TestCase):
                               opportunistic_level_pct=level)],
                 NOW, mode="Economy", tariffs={"c0": qualified})
             self.assertEqual([s.start for s in result.plan.slots], [expected])
+            cap = result.effective_price_caps["c0"]
+            self.assertLess(cap, 0.20)
+            self.assertTrue(all(row.effective_price_per_kwh <= cap
+                                for row in qualified if row.start == expected))
         with self.assertRaises(ValueError):
             ChargeDemand("car", "c0", 1.0, None,
                          opportunistic_kind="type2")
@@ -787,6 +791,7 @@ class PlannerTests(unittest.TestCase):
             NOW, mode="Economy")
         self.assertEqual(unavailable.reasons["c0"], "PRICE_SOURCE_UNAVAILABLE")
         self.assertFalse(unavailable.plan.slots)
+        self.assertNotIn("c0", unavailable.effective_price_caps)
 
     def test_upstream_continuous_and_non_contiguous_cheapest_quarters(self):
         ctl, chargers = build()

@@ -1372,6 +1372,20 @@ function mcAssetGoalText(a){
   if(a.target_soc!==undefined)return a.target_soc+"%";
   return mcTr("Not set");
 }
+// Format only planner-qualified monetary evidence; never infer a cap from a slot.
+function mcPlanRate(value,currency){
+  return Number.isFinite(value)&&/^[A-Z]{3}$/.test(currency||"")?
+    new Intl.NumberFormat(undefined,{style:"currency",currency,minimumFractionDigits:2,maximumFractionDigits:4}).format(value)+"/kWh":null;
+}
+for(const [locale,labels] of Object.entries({
+  nl:["Doel niet haalbaar bij max.","Effectieve maximumprijs","Geplande laadenergie"],
+  fr:["Objectif non couvert au maximum de","Prix maximal effectif","Énergie prévue"],
+  da:["Mål ikke dækket ved maks.","Effektiv maksimalpris","Planlagt ladeenergi"],
+  nb:["Mål ikke dekket ved maks.","Effektiv maksimalpris","Planlagt ladeenergi"],
+  sv:["Målet täcks inte vid max","Effektivt maxpris","Planerad laddenergi"],
+  de:["Ziel nicht erreichbar bei max.","Wirksamer Höchstpreis","Geplante Ladeenergie"],
+  es:["Objetivo no cubierto con máx.","Precio máximo efectivo","Energía de carga prevista"]
+}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Goal not covered at max.","Effective maximum price","Planned charging energy"].map((key,i)=>[key,labels[i]])));
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
@@ -3470,7 +3484,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     const renderHeadline=current=>{
       const positive=current.status==="target_met"||(current.status==="achievable"&&!current.conditional);
       const caution=["shortfall","cannot_assess"].includes(current.status)||(current.conditional&&current.status!=="target_met");
-      const label=(current.conditional&&current.status!=="target_met"?mcTr("Indicative")+" · ":"")+mcTr(labels[current.status]||"Cannot assess goal");
+      const cap=mcPlanRate(current.effective_price_cap,current.price_currency);
+      const outcome=current.reason==="PRICE_LIMIT_BLOCKED"&&cap?
+        mcTr("Goal not covered at max.")+" "+cap:mcTr(labels[current.status]||"Cannot assess goal");
+      const label=(current.conditional&&current.status!=="target_met"?mcTr("Indicative")+" · ":"")+outcome;
       goalHeadline.replaceChildren(mcIconLabel(mcEl("strong","goal-status "+(positive?"confirmed":caution?"pending":""),label),label,positive?"check-circle-outline":caution?"alert-circle-outline":"clock-outline",positive?"good":caution?"warn":"quiet"));
     };
     renderHeadline(goal);
@@ -3483,6 +3500,19 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const technical=mcEl("div");
     technical.append(metrics);
+    const planFacts=mcEl("div","configuration-rows");
+    const renderFacts=current=>{
+      planFacts.replaceChildren();
+      const configured=mcPlanRate(current.configured_price_cap,current.price_currency);
+      const effective=mcPlanRate(current.effective_price_cap,current.price_currency);
+      if(current.planning_mode)mcPair(planFacts,mcTr("Charging strategy"),mcTr(current.planning_mode));
+      if(current.deadline)mcPair(planFacts,mcTr("Ready By"),mcTime(current.deadline,this._data.timezone));
+      if(configured)mcPair(planFacts,mcTr("Maximum price per kWh"),configured);
+      if(effective&&effective!==configured)mcPair(planFacts,mcTr("Effective maximum price"),effective);
+      if(current.reason&&current.reason!=="PROPOSED"&&current.reason!=="TARGET_MET")
+        mcPair(planFacts,mcTr("Reason"),mcReason(current.reason));
+    };
+    renderFacts(goal);technical.append(planFacts);
     if((goal.timeline_windows||[]).length&&
         (!goal.conditional||this._data.configuration?.controller?.show_indicative_forecast!==false))
       this.goalTimeline(this._tab==="Charging Plan"?result:technical,goal,mcPlanOwnerColor(this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,asset.id,charger.id));
@@ -3496,8 +3526,15 @@ class RobotixMultiChargeCard extends HTMLElement {
       result.append(mcEl("p","muted small",mcTr("Indicative")+" · "+
         (assumption[goal.assumption]?mcTr(assumption[goal.assumption])+" · ":"")+mcTr("Not reserved")));
     }
-    if(goal.reason&&goal.reason!=="PROPOSED"&&goal.reason!=="TARGET_MET")
-      result.append(mcEl("p","muted small",mcReason(goal.reason)));
+    // The blocking reason stays visible in the summary even while details are folded.
+    const reasonLine=mcEl("p","muted small");
+    const updateReason=current=>{
+      const cap=mcPlanRate(current.effective_price_cap,current.price_currency);
+      reasonLine.textContent=current.reason&&current.reason!=="PROPOSED"&&current.reason!=="TARGET_MET"&&
+        !(current.reason==="PRICE_LIMIT_BLOCKED"&&cap)?mcReason(current.reason):"";
+      reasonLine.hidden=!reasonLine.textContent;
+    };
+    updateReason(goal);result.append(reasonLine);
     if(typeof goal.session_draw_estimate?.power_kw==="number"&&goal.status!=="target_met"){
       technical.append(mcEl("p","muted small",mcTr("Forecast from measured session power")+
         " · "+goal.session_draw_estimate.power_kw.toFixed(2)+" kW"));
@@ -3513,18 +3550,43 @@ class RobotixMultiChargeCard extends HTMLElement {
       technical.append(mcEl("p","muted small",mcTr("Assumed minimum planning power")+
         (typeof minimum==="number"?" · "+minimum.toFixed(2)+" kW":"")));
     }
-    const technicalFold=this.disclosure(detailsTarget||result,"goal:"+asset.id+":"+charger.id,"Planning details",technical);
+    const foldKey="goal:"+asset.id+":"+charger.id;
+    const priceFields=["maximum_price_per_kwh","opportunistic_kind","opportunistic_level_pct"];
+    const editingPrice=priceFields.some(field=>this._editingField==="asset:"+asset.id+":"+field);
+    const technicalFold=this.disclosure(result,foldKey,"Planning details",technical);
+    if(editingPrice){technicalFold.open=true;this._folds[foldKey]=true;}
+    const summary=technicalFold.children[0];
+    const compact=mcEl("span","owner-summary-count");
+    const renderCompact=current=>{
+      const values=[];
+      if(Number.isFinite(current.planned_grid_kwh)&&Number.isFinite(current.required_grid_kwh))
+        values.push(current.planned_grid_kwh.toFixed(2)+" / "+current.required_grid_kwh.toFixed(2)+" kWh");
+      if(current.deadline)values.push(mcTr("Ready By")+" "+mcTime(current.deadline,this._data.timezone));
+      compact.textContent=values.join(" · ");
+    };
+    renderCompact(goal);summary.append(compact);
+    // Reuse typed, revision-checked owner editing; no parallel preference storage.
+    // Keep editors separate from snapshot-specific evidence so an update cannot
+    // hide or unmount a resident's unsubmitted value.
+    if(this.canEditSettings()&&(goal.reason==="PRICE_LIMIT_BLOCKED"||editingPrice)){
+      const actions=mcEl("div","configuration-rows");
+      const saved=this.savedConfig()?.assets?.find(row=>row.id===asset.id)||asset;
+      for(const field of priceFields)
+        this.contextualField(actions,"asset",saved,field,MC_OWNER_NAMES[field]||field);
+      technicalFold.append(actions);
+    }
     // Refresh the primary goal outcome; hide old timing/plan evidence when
     // its snapshot changes rather than present obsolete plan as current.
     const initialGoal=JSON.stringify(goal);
-    const staleDetails=[...result.children].filter(node=>node!==goalHeadline);
+    const staleDetails=[...result.children].filter(node=>node!==goalHeadline&&node!==technicalFold&&node!==reasonLine);
     this.liveUpdate(()=>{
       const current=this._data.goal_assessments?.[charger.id];
       const valid=current?.asset_id===asset.id;
       const changed=!valid||JSON.stringify(current)!==initialGoal;
-      result.hidden=!valid;technicalFold.hidden=changed;
+      result.hidden=!valid&&!editingPrice;technical.hidden=changed;
       for(const child of staleDetails)child.hidden=changed;
-      if(valid){renderHeadline(current);result.setAttribute("data-goal-status",current.status);}
+      if(valid){renderHeadline(current);renderCompact(current);updateReason(current);result.setAttribute("data-goal-status",current.status);}
+      else{compact.textContent=mcTr("Unknown");reasonLine.hidden=true;}
     });
     card.append(result);
     const socGoal=asset.target_soc!==undefined&&
@@ -4865,6 +4927,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(states.switch_state==="on"&&activity==="Unknown")
         card.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
       this.actualPower(card,c);
+      const assignedAsset=(d.configuration.assets||[]).find(asset=>asset.id===c.asset);
+      if(assignedAsset)this.goalAssessment(card,assignedAsset,c);
       this.financialSummary(card,"charger",c.id,folds);
       this.chargerQuickSelection(card,c);
       if(this.canEditSettings()){

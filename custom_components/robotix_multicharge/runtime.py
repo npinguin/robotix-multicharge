@@ -1430,6 +1430,11 @@ class MultiChargeRuntime:
                     _soc_grid_requirement(asset, soc)),
                 "planned_grid_kwh": proposed, "shortfall_grid_kwh": shortfall,
                 "coverage": coverage,
+                "planning_mode": setting["mode"],
+                "planning_strategy": assessment.strategy.get(uid) if assessment else None,
+                "configured_price_cap": asset.get("maximum_price_per_kwh"),
+                "effective_price_cap": assessment.effective_price_caps.get(uid) if assessment else None,
+                "price_currency": request.price_currency if request else asset.get("price_currency"),
                 "assumption": self.forecast_assumptions.get(uid, {}).get("assumption"),
                 "power_capability_verified": self.forecast_assumptions.get(uid, {}).get(
                     "power_capability_verified", not missing_current_conversion(chargers[uid])),
