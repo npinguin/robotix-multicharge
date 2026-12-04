@@ -1394,12 +1394,12 @@ function mcPlanRate(value,currency){
     new Intl.NumberFormat(undefined,{style:"currency",currency,minimumFractionDigits:2,maximumFractionDigits:4}).format(value)+"/kWh":null;
 }
 for(const [locale,labels] of Object.entries({
-  nl:["Doel niet haalbaar bij max.","Effectieve maximumprijs","Geplande laadenergie"],
+  nl:["Laadplan dekt doel niet bij max.","Effectieve maximumprijs","Geplande laadenergie"],
   fr:["Objectif non couvert au maximum de","Prix maximal effectif","Énergie prévue"],
   da:["Mål ikke dækket ved maks.","Effektiv maksimalpris","Planlagt ladeenergi"],
   nb:["Mål ikke dekket ved maks.","Effektiv maksimalpris","Planlagt ladeenergi"],
   sv:["Målet täcks inte vid max","Effektivt maxpris","Planerad laddenergi"],
-  de:["Ziel nicht erreichbar bei max.","Wirksamer Höchstpreis","Geplante Ladeenergie"],
+  de:["Ladeplan deckt Ziel nicht bei max.","Wirksamer Höchstpreis","Geplante Ladeenergie"],
   es:["Objetivo no cubierto con máx.","Precio máximo efectivo","Energía de carga prevista"]
 }))Object.assign(MC_TEXT[locale],Object.fromEntries(["Goal not covered at max.","Effective maximum price","Planned charging energy"].map((key,i)=>[key,labels[i]])));
 for(const [locale,labels] of Object.entries({
@@ -1420,6 +1420,15 @@ for(const [locale,labels] of Object.entries({
   de:["Anzeigeeinstellungen","Datenqualität","Ladesitzungen","Keine Preisgrenze"],
   es:["Preferencias de pantalla","Calidad de datos","Sesiones de carga","Sin límite de precio"]
 }))for(const [i,key] of ["Dashboard preferences","Data quality","Charging sessions","No price limit"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Doel bereikt","Doel haalbaar vóór de deadline","Doel ingepland","Huidig laadplan dekt het doel niet","Doel niet te beoordelen","Prognosebron","Prijsbasis van de prognose","Vereist"],
+  fr:["Objectif atteint","Objectif réalisable avant l’échéance","Objectif planifié","Le plan actuel ne couvre pas l’objectif","Objectif impossible à évaluer","Source de la prévision","Base tarifaire de la prévision","Requis"],
+  da:["Mål nået","Mål kan nås inden fristen","Mål planlagt","Den aktuelle plan dækker ikke målet","Målet kan ikke vurderes","Prognosekilde","Prognosens prisgrundlag","Påkrævet"],
+  nb:["Mål nådd","Målet kan nås innen fristen","Mål planlagt","Gjeldende plan dekker ikke målet","Målet kan ikke vurderes","Prognosekilde","Prognosens prisgrunnlag","Påkrevd"],
+  sv:["Målet nått","Målet kan nås före tidsgränsen","Målet planerat","Den aktuella planen täcker inte målet","Målet kan inte bedömas","Prognoskälla","Prognosens prisgrundlag","Krävs"],
+  de:["Ziel erreicht","Ziel bis zur Frist erreichbar","Ziel eingeplant","Der aktuelle Ladeplan deckt das Ziel nicht ab","Ziel nicht bewertbar","Prognosequelle","Preisbasis der Prognose","Erforderlich"],
+  es:["Objetivo alcanzado","Objetivo alcanzable antes del plazo","Objetivo planificado","El plan actual no cubre el objetivo","No se puede evaluar el objetivo","Fuente de la previsión","Base tarifaria de la previsión","Necesario"]
+}))for(const [i,key] of ["Goal reached","Goal achievable by deadline","Goal planned","Goal not covered by current plan","Cannot assess goal","Forecast source","Forecast price basis","Required"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");

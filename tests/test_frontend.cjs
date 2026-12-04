@@ -2561,6 +2561,13 @@ async function main(){
   assert.equal(goalWrites.length,1);assert.deepEqual(goalWrites[0].changes,{maximum_price_per_kwh:0.5});
   assert.equal(goalWrites[0].target_id,"car");
   assert.ok(content(priceSummary()).includes("Goal achievable by deadline"));
+  // The shared goal outcome must be translated, not just the six tab labels.
+  for(const [language,headline] of Object.entries({"nl":"Doel haalbaar vóór de deadline","fr":"Objectif réalisable avant l’échéance","da":"Mål kan nås inden fristen","nb":"Målet kan nås innen fristen","sv":"Målet kan nås före tidsgränsen","de":"Ziel bis zur Frist erreichbar","es":"Objetivo alcanzable antes del plazo"})){
+    actionable._hass.language=language;actionable.render();
+    assert.ok(content(priceSummary().children[0]).includes(headline),language+" shared goal outcome");
+  }
+  actionable._hass.language="en";actionable.render();
+
   // Every materialized native disclosure remains inside the agreed depth.
   const maxDepth=(node,depth=0)=>{const here=depth+(node.tagName==="DETAILS"?1:0);return Math.max(here,...(node.children||[]).map(child=>maxDepth(child,here)));};
   for(const tab of ["Overview","Charging Plan","Chargeable Assets","Chargers","Finance & Consumption","Settings"]){
