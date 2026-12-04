@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.44",
+  "expected_tag": "v0.1.45",
   "precompile": false,
-  "qualification_scope": "Native Home Assistant More info for existing selected/read-only entity references; clearer explicit charging alternatives when the default goal is unavailable; one shared Ready By occurrence per asset per refresh, including DST rejection; accurately labeled modeled energy cost in all eight locales. Existing guarded commands, ownership, configuration, identity and history are retained. Owner authorized continuation to a new TEST on 3 December 2026. Exact source, installed HA, real Chromium, packaged upgrade and native backup/restore gates.",
-  "limitations": "TEST, not STABLE or physical commissioning. Provider recovery, real site Recorder reconciliation and workload, iPad/Safari, physical EVSE/readback, endurance, independent consumer and remaining parity acceptance are separate. No site mapping or writer transfer. Roll back using v0.1.43 and the matching pre-upgrade native HA backup; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Approved 4 December 2026 six-tab human-first UX and omnidevice batch (at least 29/30 observable tab criteria and every mandatory common, safety, permission, retained-functionality and maximum-three-native-disclosure-depth gate). Shared actionable goal assessment, qualified effective price cap and Ready By chart annotations, native owner editors, compact preferences, honest source and electrical evidence, and qualified finance. Existing planner, physical writer, Config Entry, identities, native entities, history and contracts retained. Exact source, installed HA, Chromium, shipped archive and native backup/restore gates. Owner instruction 4 December 2026: proceed through release TEST v0.1.45, conditional on all existing exact-candidate and exact-main gates passing.",
+  "limitations": "TEST only, not STABLE or physical commissioning. Provider recovery, real site Recorder reconciliation and workload, iPad/Safari, physical EVSE/readback, endurance, independent installed consumer and remaining parity acceptance are separate. No site mapping or writer transfer. Roll back using v0.1.44 and the matching pre-upgrade native HA backup; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.43",
-    "source_sha": "f9721a187197c0ddf6acee48a789592583e3709f",
-    "artifact": "robotix_multicharge-0.1.43.zip",
-    "sha256": "08a61cb9f37cf275c6ad7fc364b05cf072bdfb760aca1ed27f303c4b4cc45634",
+    "tag": "v0.1.44",
+    "source_sha": "cdb6e6fc231f5f4ee6dbc6faf0baeccf4b02eea3",
+    "artifact": "robotix_multicharge-0.1.44.zip",
+    "sha256": "59cb15198ba5a9d5fb2d13e4e1826d5f34fe5f8ae1b9d0f92e2d51fbe993a765",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }

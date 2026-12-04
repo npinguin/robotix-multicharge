@@ -8,7 +8,7 @@ The HA adapter supplies qualified source readings; the command owner is separate
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from hashlib import sha256
@@ -210,6 +210,7 @@ class PlanAssessment:
     coverage: Mapping[str, str]
     strategy: Mapping[str, str]
     economics: Mapping[str, object] | None = None
+    effective_price_caps: Mapping[str, float] = field(default_factory=dict)
 
 
 def missing_current_conversion(charger: Charger) -> bool:
@@ -295,6 +296,7 @@ def compile_plan(
     coverage: dict[str, str] = {}
     strategy: dict[str, str] = {}
     proposed: dict[str, float] = {}
+    effective_price_caps: dict[str, float] = {}
     allocations: list[PlannedChargeSlot] = []
     boostable = {}
     ends = at + timedelta(hours=horizon_hours)
@@ -525,6 +527,9 @@ def compile_plan(
             shortfall[uid] = demand.remaining_grid_kwh
             coverage[uid] = "UNAVAILABLE"
             continue
+        if effective_cap is not None:
+            effective_price_caps[uid] = effective_cap
+
         def expected_power(reserved):
             # A qualified observation affects energy feasibility and cost,
             # never the electrical/phase/circuit reservation or command ceiling.
@@ -949,6 +954,7 @@ def compile_plan(
         proposed_kwh=proposed,
         coverage=coverage,
         strategy=strategy,
+        effective_price_caps=effective_price_caps,
     )
     # Compare whole-site proposals, not just the first charger in ID/deadline
     # order. Every alternative uses the same admission and allocation code;

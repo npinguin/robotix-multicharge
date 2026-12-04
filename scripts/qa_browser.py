@@ -48,6 +48,7 @@ CASES = [
     (390, 4, "admin", "depth", False),
     (1024, 4, "resident", "depth", True),
     (1600, 4, "admin", "depth", False),
+    *((width, 2, "admin", "omnidevice", False) for width in (320, 375, 390, 768, 1024, 1280, 1920)),
 ]
 
 
@@ -75,7 +76,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
         "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
         "--hide-scrollbars", "--force-device-scale-factor=1",
-        f"--window-size={max(500,size)},900", "--virtual-time-budget=3500",
+        f"--window-size={max(500,size)},900", "--virtual-time-budget="+("8000" if view == "omnidevice" else "3500"),
         f"--screenshot={screenshot}", "--dump-dom",
     ]
     if dark:
@@ -100,7 +101,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         raise AssertionError(f"{label}: tab UX drift: {row['tabs']}")
     if row["documentWidth"] > row["viewport"] + 3:
         raise AssertionError(f"{label}: horizontal page overflow: {row}")
-    if (row["viewport"], row["viewportHeight"]) != (size, {390: 844, 1024: 768, 1600: 900}[size]):
+    if (row["viewport"], row["viewportHeight"]) != (size, {320: 640, 375: 812, 390: 844, 768: 1024, 1024: 768, 1280: 900, 1600: 900, 1920: 1080}[size]):
         raise AssertionError(f"{label}: requested viewport not actually honored: {row}")
     if row["dark"] != dark:
         raise AssertionError(f"{label}: requested color scheme not actually honored: {row}")
@@ -146,6 +147,17 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: manual charging screenshot missing")
         print(f"BROWSER PASS {label}: Start/Stop/Auto, bounded request, owner parity and denied budget")
+        return
+    if view == "omnidevice":
+        expected = [f"{level}:{tab}" for level in ("Basic", "Advanced", "Expert") for tab in expected_tabs]
+        if (row.get("proof") != expected or not 1 <= row.get("maxDepth", 99) <= 3
+                or not all(row.get(key) is True for key in (
+                    "primaryVisible", "retained", "rotated", "restored",
+                    "navigationRetained", "cancelled", "rejected", "saved",
+                    "filterApplied", "chartAnnotations"))
+                or row.get("commands") != 0):
+            raise AssertionError(f"{label}: responsive six-tab/depth/guarded editing failed: {row}")
+        print(f"BROWSER PASS {label}: 18 view/depth combinations, maximum native fold depth {row['maxDepth']}, visible daily actions, rotation and guarded edit")
         return
     if view == "goal":
         required = ("initial", "compact", "actionable", "allDays", "noImplicitWrite",
@@ -341,22 +353,46 @@ async def verify_keyboard(chrome, base):
                             break
                         await asyncio.sleep(.1)
                     assert await evaluate(image_loaded), "Bundled Robotix.be icon did not load"
-                    for key in ("charger:charger_0:states", "charger:charger_0:settings"):
-                        fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
-                        summary = fold + '.querySelector("summary")'
-                        assert await evaluate(f'({summary}.focus(), {root}.activeElement === {summary})'), key
-                        assert await evaluate(f'!{fold}.open'), key
-                        for expected in (True, False):
-                            for event in ("keyDown", "keyUp"):
-                                await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
-                                          code="Enter", windowsVirtualKeyCode=13,
-                                          **({"text": "\r"} if event == "keyDown" else {}))
-                            for _ in range(20):
-                                if await evaluate(f'{fold}.open') == expected:
-                                    break
-                                await asyncio.sleep(.05)
-                            assert await evaluate(f'{fold}.open') == expected, key
-                    print("BROWSER PASS native keyboard Enter opens/closes technical and owner settings")
+                    # Reuse this one real browser across representative device classes.
+                    for width, height in ((320, 640), (768, 1024), (1280, 900)):
+                        await cdp("Emulation.setDeviceMetricsOverride", width=width, height=height,
+                                  deviceScaleFactor=1, mobile=False)
+                        for _ in range(20):
+                            if await evaluate("innerWidth") == width:
+                                break
+                            await asyncio.sleep(.05)
+                        assert await evaluate("innerWidth") == width, width
+                        for key in ("charger:charger_0:states", "charger:charger_0:settings"):
+                            fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
+                            summary = fold + '.querySelector("summary")'
+                            assert await evaluate(f'!{fold}.open'), (width, key, "expected closed on entry")
+                            assert await evaluate(
+                                f'({summary}.focus(), {root}.activeElement === {summary})'
+                            ), (width, key, "initial keyboard focus")
+                            card = 'document.querySelector("robotix-multicharge-card")'
+                            for expected in (True, False):
+                                for event in ("keyDown", "keyUp"):
+                                    await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
+                                              code="Enter", windowsVirtualKeyCode=13,
+                                              **({"text": "\r"} if event == "keyDown" else {}))
+                                # Native details.open changes synchronously, but its
+                                # toggle event persists the disclosure state later.
+                                # Await both before the next owner render or resize.
+                                value = json.dumps(expected)
+                                saved = (f'{card}._folds[{json.dumps(key)}] === {value}'
+                                         if key.endswith(":states") else
+                                         f'({card}._open === "charger:charger_0") === {value}')
+                                settled = f'({fold}.open === {value}) && ({saved})'
+                                for _ in range(20):
+                                    if await evaluate(settled):
+                                        break
+                                    await asyncio.sleep(.05)
+                                assert await evaluate(settled), (width, key, "open/owner state", expected)
+                                assert await evaluate(
+                                    f'{root}.activeElement === {summary} && '
+                                    f'getComputedStyle({summary}).outlineStyle !== "none"'
+                                ), (width, key, "visible keyboard focus")
+                        print(f"BROWSER PASS {width}px native keyboard disclosure and visible focus")
         finally:
             process.terminate()
             try:

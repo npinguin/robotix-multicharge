@@ -2506,6 +2506,260 @@ async function main(){
   liveData.observations.chargers.drive.power_kw={quality:"unavailable",value:null,reason:"SOURCE_UNAVAILABLE"};
   liveCard.render();
   assert.ok(content(liveCard.shadowRoot).includes("Unavailable"));
+  // Approved compact goal presentation uses the selected planner cap and
+  // one guarded Asset edit in each of the four existing owner views.
+  const goalData=JSON.parse(JSON.stringify(fixture));
+  goalData.configuration_revision="actionable-before";
+  Object.assign(goalData.configuration.assets[0],{maximum_price_per_kwh:0.35,price_currency:"EUR",opportunistic_kind:"type2",opportunistic_level_pct:90});
+  goalData.goal_assessments={drive:{asset_id:"car",status:"shortfall",reason:"PRICE_LIMIT_BLOCKED",
+    configured_price_cap:0.35,effective_price_cap:0.27,price_currency:"EUR",planning_mode:"Automatic",
+    required_grid_kwh:4,planned_grid_kwh:0.345,shortfall_grid_kwh:3.655,
+    deadline:"2026-11-22T18:00:00+01:00",timeline_windows:[{start:"2026-11-22T12:00:00+01:00",end:"2026-11-22T12:15:00+01:00"}]}};
+  goalData.price_slots=[{start:"2026-11-22T12:00:00+01:00",end:"2026-11-22T12:15:00+01:00",price_per_kwh:0.18,currency:"EUR",basis:"spot"}];
+  const actionable=new Card(),goalWrites=[];
+  actionable.hass={user:{is_admin:true},states:{},callWS:async req=>{
+    if(req.type==="robotix_multicharge/update_settings"){
+      goalWrites.push(req);Object.assign(goalData.configuration.assets[0],req.changes);
+      goalData.configuration_revision="actionable-after";
+      Object.assign(goalData.goal_assessments.drive,{status:"achievable",reason:"PROPOSED",effective_price_cap:0.45,configured_price_cap:0.50,planned_grid_kwh:4,shortfall_grid_kwh:0});
+      return {status:"accepted_unconfirmed",expected_revision:goalData.configuration_revision};
+    }
+    return goalData;
+  }};
+  await new Promise(resolve=>setImmediate(resolve));
+  const priceSummary=()=>{let found;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-disclosure")==="goal:car:drive")found=n;});return found;};
+  for(const tab of ["Overview","Charging Plan","Chargeable Assets","Chargers"]){
+    actionable._tab=tab;actionable.render();
+    const fold=priceSummary();
+    assert.ok(fold&&!fold.open,tab+" has the same default-closed goal explanation");
+    assert.ok(content(fold.children[0]).includes("Goal not covered at max.")&&content(fold.children[0]).includes("0.27"),tab+" uses effective cap");
+    assert.ok(content(fold).includes("0.35")&&content(fold).includes("0.27"));
+    let outcome;visit(actionable.shadowRoot,n=>{if(n.children?.includes(fold))outcome=n;});
+    for(const action of ["Set charging goal","Schedule charging"]){
+      assert.ok(find(outcome,"button",action),tab+" daily action is on the shared card");
+      assert.ok(!find(fold,"button",action),tab+" daily action is not hidden in the explanation");
+    }
+  }
+  assert.equal(goalWrites.length,0);
+  // All assigned views use the same presentation and owner actions when
+  // a result is absent, belongs to another Asset, or returns after a refresh.
+  const assessment=goalData.goal_assessments.drive;
+  for(const tab of ["Overview","Charging Plan","Chargeable Assets","Chargers"]){
+    actionable._tab=tab;
+    for(const invalid of [undefined,{...assessment,asset_id:"different-asset"}]){
+      goalData.goal_assessments.drive=invalid;actionable.render();
+      const fold=priceSummary();
+      assert.ok(content(fold.children[0]).includes("Cannot assess goal"),tab);
+      let outcome;visit(actionable.shadowRoot,n=>{if(n.children?.includes(fold))outcome=n;});
+      assert.equal(outcome.getAttribute("data-goal-status"),"unavailable");
+      assert.ok(find(outcome,"button","Set charging goal"));
+      assert.ok(find(outcome,"button","Schedule charging"));
+      assert.ok(!find(fold,"button","Edit"),"No other Asset's price edit");
+    }
+    goalData.goal_assessments.drive=assessment;actionable.render();
+    const fold=priceSummary();
+    let outcome;visit(actionable.shadowRoot,n=>{if(n.children?.includes(fold))outcome=n;});
+    // Simulate passive observation refresh while another owner draft is open.
+    actionable._unsavedInput=true;
+    delete goalData.goal_assessments.drive;actionable.passiveRender();
+    assert.equal(priceSummary(),fold);assert.equal(outcome.getAttribute("data-goal-status"),"unavailable");
+    assert.ok(!outcome.hidden&&find(outcome,"button","Set charging goal"));
+    assert.ok(content(fold.children[0]).includes("Cannot assess goal"));
+    goalData.goal_assessments.drive=assessment;actionable.passiveRender();
+    assert.equal(outcome.getAttribute("data-goal-status"),"shortfall");
+    assert.ok(content(fold.children[0]).includes("0.27"));
+    actionable._unsavedInput=false;
+  }
+  actionable._tab="Charging Plan";actionable._filter="asset:car";actionable.render();
+  const selectedChart=()=>{
+    let chart;
+    visit(actionable.shadowRoot,n=>{
+      if(!n._mcSignature)return;
+      const options=JSON.parse(n._mcSignature);
+      if(options.chart.id==="MultiCharge combined power and price")chart=options;
+    });
+    return chart;
+  };
+  const annotations=selectedChart();
+  assert.equal(annotations.annotations.yaxis[0].y,0.27);
+  assert.equal(annotations.annotations.yaxis[0].yAxisIndex,annotations.yaxis.length-1);
+  assert.ok(annotations.annotations.xaxis.some(mark=>mark.x===Date.parse(assessment.deadline)));
+  const deadline=assessment.deadline;
+  assessment.price_currency="USD";assessment.deadline="2027-01-01T06:00:00+01:00";
+  actionable.render();
+  assert.equal(selectedChart().annotations.yaxis?.length??0,0,"Different currency never shares the price axis");
+  assert.ok(!selectedChart().annotations.xaxis.some(mark=>mark.x===Date.parse(assessment.deadline)),"Out-of-range deadline stays off the chart");
+  assessment.price_currency="EUR";assessment.deadline=deadline;actionable.render();
+  const planSelect=kind=>{let select;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-mc-view-select")===kind)select=n;});return select;};
+  const rangeSelect=planSelect("range");
+  actionable.shadowRoot.activeElement=rangeSelect;
+  rangeSelect.value="charger:drive";
+  actionable.shadowRoot.events.input({target:rangeSelect});
+  assert.equal(actionable.editingInProgress(),false,"Focused plan filter is navigation, not a settings draft");
+  rangeSelect.events.change();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actionable._queryScope,"charger:drive");
+  assert.notEqual(planSelect("range"),rangeSelect,"Filtered query repaints the actual view");
+  // Select controls do not generate a click on the protected editor buttons.
+  // Both view selectors must still honor the existing dirty-owner guard.
+  let priceEdit;visit(priceSummary(),n=>{if(n.getAttribute("aria-label")==="Edit Maximum price per kWh")priceEdit=n;});
+  priceEdit.click();
+  let planEditor;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-edit-field")==="asset:car:maximum_price_per_kwh")planEditor=n;});
+  const dirtyPrice=find(planEditor,"input");
+  dirtyPrice.value="0.50";dirtyPrice.events.input();
+  const dirtyRange=planSelect("range"),dirtyPerspective=planSelect("perspective"),previousPerspective=dirtyPerspective.value;
+  dirtyRange.value="asset:car";dirtyRange.events.change();
+  dirtyPerspective.value=previousPerspective==="vehicle"?"charger":"vehicle";dirtyPerspective.events.change();
+  assert.equal(actionable._filter,"charger:drive");assert.equal(dirtyRange.value,"charger:drive");
+  assert.equal(dirtyPerspective.value,previousPerspective);
+  assert.equal(find(planEditor,"input").value,"0.50");assert.equal(goalWrites.length,0);
+  find(planEditor,"button","Cancel").click();
+  actionable.shadowRoot.activeElement=null;
+  actionable._tab="Overview";actionable._filter="";actionable.render();
+  const editCap=()=>{let found;visit(priceSummary(),n=>{if(n.getAttribute("aria-label")==="Edit Maximum price per kWh")found=n;});found.click();};
+  editCap();
+  let editPanel;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-edit-field")==="asset:car:maximum_price_per_kwh")editPanel=n;});
+  assert.ok(editPanel&&priceSummary().open);
+  const input=find(editPanel,"input");input.value="0.50";
+  find(editPanel,"button","Cancel").click();
+  assert.equal(goalWrites.length,0);
+  editCap();editPanel=null;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-edit-field")==="asset:car:maximum_price_per_kwh")editPanel=n;});
+  const priceInput=find(editPanel,"input");priceInput.value="0.50";
+  goalData.configuration_revision="concurrent-change";
+  actionable._data.configuration_revision="concurrent-change";
+  find(editPanel,"button","Save").click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(goalWrites.length,0);assert.equal(priceInput.value,"0.50");
+  actionable._data.configuration_revision="actionable-before";goalData.configuration_revision="actionable-before";
+  find(editPanel,"button","Save").click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(goalWrites.length,1);assert.deepEqual(goalWrites[0].changes,{maximum_price_per_kwh:0.5});
+  assert.equal(goalWrites[0].target_id,"car");
+  assert.ok(content(priceSummary()).includes("Goal achievable by deadline"));
+  // The shared goal outcome must be translated, not just the six tab labels.
+  for(const [language,headline] of Object.entries({"nl":"Doel haalbaar vóór de deadline","fr":"Objectif réalisable avant l’échéance","da":"Mål kan nås inden fristen","nb":"Målet kan nås innen fristen","sv":"Målet kan nås före tidsgränsen","de":"Ziel bis zur Frist erreichbar","es":"Objetivo alcanzable antes del plazo"})){
+    actionable._hass.language=language;actionable.render();
+    assert.ok(content(priceSummary().children[0]).includes(headline),language+" shared goal outcome");
+  }
+  actionable._hass.language="en";actionable.render();
+
+  // Every materialized native disclosure remains inside the agreed depth.
+  const maxDepth=(node,depth=0)=>{const here=depth+(node.tagName==="DETAILS"?1:0);return Math.max(here,...(node.children||[]).map(child=>maxDepth(child,here)));};
+  for(const tab of ["Overview","Charging Plan","Chargeable Assets","Chargers","Finance & Consumption","Settings"]){
+    actionable._tab=tab;actionable._open=tab==="Chargeable Assets"?"asset:car":tab==="Chargers"?"charger:drive":"";
+    for(const level of ["Basic","Advanced","Expert"]){actionable._detailLevel=level;actionable.render();assert.ok(maxDepth(actionable.shadowRoot)<=3,tab+" "+level+" maximum disclosure depth");}
+  }
+  // Read-only charger details distinguish native hardware, configured
+  // preference and the actually usable electrical range without guessing.
+  const electricalData=JSON.parse(JSON.stringify(goalData));
+  Object.assign(electricalData.configuration.chargers[0],{kind:"variable_current",rated_power_kw:7.4,
+    phase_count:1,voltage_v:230,min_current_a:6,max_current_a:16,current_step_a:1});
+  electricalData.charger_setup={drive:{
+    native_current:{min_current_a:6,max_current_a:32,current_step_a:1},
+    configured_current:{min_current_a:6,max_current_a:16,current_step_a:1},
+    effective_current:{min_current_a:6,max_current_a:15,current_step_a:1},
+    operating_current:{min_current_a:6,max_current_a:12,current_step_a:1},
+    effective_electrical:{phase_count:1,voltage_v:230,phase_ids:["L2"],circuit_id:"drive-circuit",circuit_limit_a:12},
+    operating_power_kw:{min:1.38,max:2.76,step:0.23}}};
+  const electricalCard=new Card();
+  electricalCard.hass={user:{is_admin:false},states:{},callWS:async()=>electricalData};
+  await new Promise(resolve=>setImmediate(resolve));
+  electricalCard._tab="Chargers";electricalCard.render();
+  let technical;visit(electricalCard.shadowRoot,node=>{if(node.getAttribute("data-disclosure")==="charger:drive:states")technical=node;});
+  assert.ok(technical&&!technical.open);
+  const evidence=content(technical);
+  for(const value of ["Native device current range","6–32 A","Configured current range","6–16 A",
+    "Effective current range","6–15 A","Operating current range","6–12 A","1.38–2.76 kW",
+    "Connected phases","L2","Supply circuit","drive-circuit","Circuit breaker limit","12 A"])assert.ok(evidence.includes(value),value);
+  assert.ok(!find(technical,"button","Change activation"));
+  assert.ok(!find(technical,"button","Review charger setup"));
+  electricalData.charger_setup.drive.effective_current={};
+  electricalData.charger_setup.drive.operating_current=null;
+  electricalData.charger_setup.drive.operating_power_kw=null;
+  electricalCard.render();technical=null;visit(electricalCard.shadowRoot,node=>{if(node.getAttribute("data-disclosure")==="charger:drive:states")technical=node;});
+  assert.ok(content(technical).includes("Unknown")&&!content(technical).includes("6–15 A")&&!content(technical).includes("6–12 A"));
+  electricalCard.disconnectedCallback();
+  // Show the backend's selected-range energy independently of tariff coverage.
+  // The missing-asset recovery route opens the existing native Charger editor.
+  goalData.view_planned_cost={energy_kwh:4,cost:null,currency:null,basis:null,quality:"incomplete_tariff"};
+  goalData.view_indicative_cost={energy_kwh:2,cost:0.4,currency:"EUR",basis:"spot",quality:"qualified_plan_estimate"};
+  const assigned=goalData.configuration.chargers[0].asset;
+  delete goalData.configuration.chargers[0].asset;
+  actionable._tab="Charging Plan";actionable._filter="";actionable.render();
+  const planText=content(actionable.shadowRoot);
+  assert.ok(planText.includes("Planned charging cost")&&planText.includes("4.00 kWh · Unknown"));
+  assert.ok(planText.includes("Indicative charging cost")&&planText.includes("2.00 kWh")&&planText.includes("Spot price"));
+  let assignment;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-plan-assignment")==="drive")assignment=n;});
+  assert.ok(assignment,"Unassigned Charger has a contextual recovery action");
+  const assignmentWritesBefore=goalWrites.length;
+  assignment.click();
+  assert.equal(actionable._tab,"Chargers");
+  assert.equal(actionable._editingField,"charger:drive:asset");
+  let nativeSelect;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-quick-assignment")==="drive")nativeSelect=n;});
+  assert.ok(nativeSelect,"Recovery reuses the native assignment control");
+  assert.equal(goalWrites.length,assignmentWritesBefore);
+  actionable._editingField="";
+  goalData.configuration.chargers[0].asset=assigned;
+  delete goalData.view_planned_cost;delete goalData.view_indicative_cost;
+  actionable.render();
+  // Display preferences remain in the one typed controller form, while
+  // the saved price/priority/opportunity summary is meaningful when closed.
+  actionable._tab="Settings";actionable.setDetailLevel("Basic");
+  assert.equal(actionable._detailLevel,"Basic");
+  const controller=ownerDraft(actionable.shadowRoot,"controller:site");
+  let preferences;visit(controller,node=>{if(node.getAttribute("data-owner-group")==="controller:site:Dashboard preferences")preferences=node;});
+  assert.ok(preferences&&ownerDraftField(preferences,"controller:site:plan_label_mode"));
+  assert.ok(ownerDraftField(preferences,"controller:site:show_indicative_forecast"));
+  // Existing integration diagnostics must show qualified native values,
+  // rather than fabricating a zero for missing forecast intervals or null kW.
+  Object.assign(goalData.observations.sources,{tariff_slot_count:null,tariff_basis:"spot",
+    available_solar_kw:{quality:"OK",value:null},
+    current_export_price:{quality:"ok",value:-0.07,currency:"EUR"},
+    grid_power:{quality:"stale",value:2,reason:"SOURCE_STALE"}});
+  actionable.render();
+  const integrations=()=>{let section;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-disclosure")==="controller:integrations")section=n;});return section;};
+  assert.ok(content(integrations()).includes("Spot price"));
+  assert.ok(content(integrations()).includes("-")&&content(integrations()).includes("0.07")&&content(integrations()).includes("/kWh"));
+  assert.ok(content(integrations()).includes("Data not up to date"));
+  assert.ok(!content(integrations()).includes("null kW")&&!content(integrations()).includes("2 kW"));
+  const valueOf=(section,label)=>{let value;visit(section,n=>{if(n.className==="pair"&&content(n.children[0]).includes(label))value=content(n.children[1]).trim();});return value;};
+  assert.equal(valueOf(integrations(),"Forecast intervals"),"Unknown");
+  goalData.observations.sources.tariff_slot_count=0;actionable.render();
+  assert.equal(valueOf(integrations(),"Forecast intervals"),"0");
+  assert.equal(valueOf(integrations(),"Available surplus"),"Unknown");
+  Object.assign(goalData.configuration.assets[0],{priority:4,minimum_soc_pct:20,low_soc_trigger_pct:25,
+    low_price_trigger_per_kwh:0.03,continuous_charging:false,maintain_soc_until_ready_by:true});
+  actionable._tab="Chargeable Assets";actionable._open="asset:car";actionable.render();
+  let decisions;visit(actionable.shadowRoot,node=>{if(node.getAttribute("data-owner-group")==="asset:car:Price & charging decisions")decisions=node;});
+  assert.ok(decisions,"Price & charging decisions group exists");
+  assert.equal(decisions.open,false,"Basic mode closes the owner group");
+  assert.ok(content(decisions.children[0]).includes("0.50"),content(decisions.children[0]));
+  assert.ok(content(decisions.children[0]).includes("type2"),content(decisions.children[0]));
+  for(const label of ["Vehicle charging priority 4","Minimum battery priority 20%","Early low-battery trigger 25%",
+    "Immediate low-price trigger","0.03","Require continuous charging: No","Maintain SoC until Ready By: Yes"])
+    assert.ok(content(decisions.children[0]).includes(label),label+" in the closed preferences summary");
+  const assetWritesBefore=goalWrites.length;
+  const readonly=new Card();
+  readonly.hass={user:{is_admin:false},states:{},callWS:async()=>goalData};
+  await new Promise(resolve=>setImmediate(resolve));
+  readonly._tab="Chargeable Assets";readonly._open="asset:car";readonly.render();
+  let readonlyDecisions;visit(readonly.shadowRoot,n=>{if(n.getAttribute("data-owner-group")==="asset:car:Price & charging decisions")readonlyDecisions=n;});
+  assert.equal(content(readonlyDecisions.children[0]),content(decisions.children[0]));
+  assert.ok(!find(readonlyDecisions,"input")&&!find(readonlyDecisions,"button","Save"));
+  assert.equal(goalWrites.length,assetWritesBefore);readonly.disconnectedCallback();
+  // Financial qualification is visible before the data-quality fold opens.
+  actionable._data.period_costs={controller:{site:{today:{observed_energy_kwh:2,observed_seconds:60,
+    expected_seconds:120,cost:null,covered_cost:-0.15,covered_energy_kwh:1,currency:"EUR",
+    basis:"variable_reference",average_price_per_kwh:-0.15}}}};
+  actionable._financeView={period:"today",group:"total",owner:""};
+  actionable._tab="Finance & Consumption";actionable.render();
+  let financeTotals,quality;visit(actionable.shadowRoot,node=>{
+    if(node.className==="grid finance-totals")financeTotals=node;
+    if(node.getAttribute("data-disclosure")==="finance:coverage")quality=node;
+  });
+  assert.ok(financeTotals&&content(financeTotals).includes("Variable reference price")&&
+    content(financeTotals).includes("Partial coverage")&&content(financeTotals).includes("2.00 kWh")&&
+    content(financeTotals).includes("1.00 kWh"));
+  assert.ok(quality&&!quality.open&&content(quality.children[0]).includes("Data quality"));
+  actionable.disconnectedCallback();
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

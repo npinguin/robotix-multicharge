@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.44";
+const MC_FRONTEND_VERSION="0.1.45";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -368,7 +368,7 @@ const MC_STYLE = [
   ".tabs,.controls,.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.tabs{gap:3px;border-bottom:1px solid var(--divider-color,#e5e7eb);margin-bottom:20px}",
   "input,button,select,textarea,a.action{font:inherit;border:1px solid var(--divider-color,#cfd6de);background:var(--card-background-color,#fff);color:inherit;border-radius:8px;padding:9px 11px;cursor:pointer;text-decoration:none;min-height:40px}.tabs button{border:0;border-bottom:3px solid transparent;border-radius:0;background:transparent;padding:10px 13px;color:var(--secondary-text-color,#667085)}",
   ".tabs button[aria-selected=true]{color:var(--primary-color,#1976d2);border-bottom-color:var(--primary-color,#1976d2);background:transparent;font-weight:650}button.active{background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}",
-  "button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--primary-color,#1976d2);outline-offset:2px}",
+  "button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--primary-color,#1976d2);outline-offset:2px}.owner-group>summary:focus-visible{outline:2px solid var(--primary-color,#1976d2);outline-offset:-2px}",
   ".grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}",
   ".card{border:1px solid var(--divider-color,#e1e4e8);border-radius:10px;padding:14px;min-width:0;margin:8px 0}.settings-grid{display:grid;grid-template-columns:1fr;gap:8px;margin-top:8px}.settings-card{margin:0;min-height:0}.settings-card.expanded{min-width:0}.schedule-days{gap:4px}.schedule-days button{min-width:0;padding:7px 9px}.settings-heading{min-width:0;flex:1}.settings-heading p{margin-top:5px}.settings-card .row{align-items:flex-start}.config-code{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;border:1px solid var(--divider-color,#e1e4e8);border-radius:8px;background:var(--secondary-background-color,#f7f8fa);font-size:12px;line-height:1.5}",
   ".mc-icon{--mdc-icon-size:20px;display:inline-block;vertical-align:middle;margin-right:6px;flex:none;color:var(--primary-color,#1976d2)}.mc-icon.good{color:var(--success-color,#278355)}.mc-icon.warn{color:var(--warning-color,#b57418)}.mc-icon.bad{color:var(--error-color,#d43b38)}.mc-icon.quiet{color:var(--secondary-text-color,#65717e)}.mc-icon.solar{color:var(--warning-color,#b57418)}button .mc-icon{--mdc-icon-size:18px;color:inherit}.tabs .mc-icon{color:inherit}.metric .mc-icon{--mdc-icon-size:24px}.soc-track{height:8px;border-radius:6px;background:var(--divider-color,#ddd);overflow:hidden;margin:7px 0}.soc-fill{height:100%;background:var(--primary-color,#1976d2);border-radius:6px}.message[role=alert]{color:var(--error-color,#d43b38);white-space:pre-wrap;overflow-wrap:anywhere}",
@@ -410,12 +410,15 @@ const MC_STYLE = [
   ".owner-group>summary{cursor:pointer;padding:11px 12px;font-size:13px;font-weight:600;display:list-item;list-style-position:inside;user-select:none}.owner-group>summary:hover{background:var(--secondary-background-color,#f6f8fa)}.owner-group[open]>summary{border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-summary-count{font-size:11px;font-weight:400;color:var(--secondary-text-color,#65717e);margin-left:7px}",
   ".owner-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:0 16px;padding:3px 12px 8px}.owner-field{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;min-width:0;padding:7px 0;border-bottom:1px solid var(--divider-color,#e1e4e8)}.owner-field:last-child{border-bottom:0}.owner-field-info{flex:1;min-width:0;overflow-wrap:anywhere}.owner-field-label{font-size:11px;color:var(--secondary-text-color,#65717e);line-height:1.35}.owner-field-value{font-size:12px;font-weight:550;line-height:1.35;margin-top:3px;overflow-wrap:anywhere}.owner-field button{min-height:27px;padding:3px 8px;font-size:11px;border-radius:6px;white-space:nowrap;background:transparent}",
   "button.entity-reference,.owner-field button.entity-reference{background:transparent;border:0;color:var(--primary-color);text-decoration:underline;font:inherit;white-space:normal;overflow-wrap:anywhere;max-width:100%;text-align:left;padding:4px 0;min-height:32px}",
+  ".goal-outcome .object-disclosure>summary{padding:9px 10px;overflow-wrap:anywhere;white-space:normal}.goal-summary-values{display:block;font-weight:400;margin:4px 0;line-height:1.35}.goal-evidence{min-width:0}.goal-outcome .configuration-rows{padding:0 10px}.goal-evidence .configuration-rows{padding:0}@media(max-width:600px){.goal-outcome .object-disclosure>summary{min-height:44px;box-sizing:border-box}.topic-actions.charge-controls>button,.site-actions>button{min-height:44px}}",
   ".owner-inventory>.owner-configure{margin-top:10px;display:flex;flex-wrap:wrap;align-items:center;gap:8px}.owner-inventory>.owner-configure p{flex-basis:100%}.owner-inventory>button{margin:8px 0;min-height:34px}",
   "@media(max-width:600px){.object-card{padding:11px}.owner-fields{grid-template-columns:1fr}.owner-group>summary{padding:12px 9px}.pair{grid-template-columns:minmax(0,42%) minmax(0,58%);gap:9px}}",
   ".quick-assignment{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 0}.quick-assignment label{font-weight:600;font-size:13px}.quick-vehicle-select{flex:1;min-width:155px;max-width:360px;min-height:38px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#1f2937);border:1px solid var(--divider-color,#d6dce4);border-radius:8px;padding:6px 12px;cursor:pointer}.quick-vehicle-select:disabled{opacity:.65;cursor:default}",
   ".quick-owner-panel{margin:12px 0}.quick-owner-line{display:grid;grid-template-columns:minmax(140px,1fr) minmax(210px,2fr) minmax(110px,1fr);align-items:center;gap:16px;padding:7px 0;border-bottom:1px solid var(--divider-color,#e7e9ed)}.quick-owner-line:last-child{border-bottom:0}.quick-owner-line .quick-assignment{margin:0;padding:3px 0}.quick-owner-line .quick-assignment label{display:none}.mc-apex{position:relative;isolation:isolate;min-height:165px;max-width:100%;overflow:hidden}.mc-apex svg{min-width:0!important}.mc-apex .apexcharts-legend{position:absolute;max-width:100%;overflow:hidden}.combined-plan .mc-apex{min-height:290px}",
   "@media(max-width:650px){.quick-owner-line{grid-template-columns:1fr;gap:3px}.quick-owner-line .quick-vehicle-select{max-width:none}.quick-assignment{align-items:flex-start}.quick-assignment label{flex:0 0 100%}}",
-  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled),button[data-mc-charging-options][data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
+  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled),button[data-mc-charging-options][data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}",
+  ".finance-totals{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}.finance-totals .value{overflow-wrap:anywhere}.owner-group>summary{overflow-wrap:anywhere}.owner-summary-count{display:inline-block;max-width:100%;overflow-wrap:anywhere}.root{container-type:inline-size}",
+  "@container(max-width:600px){.tabs{display:flex;overflow-x:auto;flex-wrap:nowrap}.tabs button{white-space:nowrap;flex-shrink:0;min-height:44px}.topic-card .topic-actions>button,.site-actions>button,.topic-actions.charge-controls>button,.planning-controls>button,.dashboard-edit-actions>button{min-height:44px}.finance-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-totals .metric .value{font-size:16px}.goal-controls,.settings-grid{grid-template-columns:1fr}.owner-inventory[data-owner-editor] .owner-fields{grid-template-columns:1fr}.finance-session-controls .field{flex-basis:100%}.owner-field button:not(.entity-reference){min-height:44px}.goal-summary-values{overflow-wrap:anywhere}}"
 ].join("");
 
 function mcEl(tag, css, text) {
@@ -905,7 +908,7 @@ function mcApexLane(data,charger,rows,actuals,forecast,technical=false){
   mcMountApex(plot,mcPlanChartOptions(data,series,190,"Charger "+charger.id,null,technical));
   const lane=mcEl("div");lane.append(plot);if(plot._mcLegend)lane.append(plot._mcLegend);return lane;
 }
-function mcCombinedChargingChart(data, visibleChargers, slots, actuals, forecast=[],technical=false){
+function mcCombinedChargingChart(data, visibleChargers, slots, actuals, forecast=[],technical=false,selectedGoal=null){
   const wrapper=mcEl("section","card combined-plan");
   wrapper.append(mcEl("h3","",mcTr("All charging · Power & price")));
   wrapper.append(mcEl("p","muted small",
@@ -938,6 +941,20 @@ function mcCombinedChargingChart(data, visibleChargers, slots, actuals, forecast
   const plot=mcEl("div","chart");
   if(series.length||price){
     const options=mcPlanChartOptions(data,series,310,"MultiCharge combined power and price",price,technical);
+    const deadline=Date.parse(selectedGoal?.deadline);
+    if(Number.isFinite(deadline)&&deadline>=from&&deadline<=until)
+      options.annotations.xaxis.push({x:deadline,borderColor:"#b78330",strokeDashArray:4,
+        label:{text:mcTr("Ready By")+" "+mcTime(selectedGoal.deadline,data.timezone)}});
+    const cap=selectedGoal?.effective_price_cap;
+    if(price&&Number.isFinite(cap)&&selectedGoal.price_currency===price.currency){
+      const axis=options.yaxis.length-1,rate=mcPlanRate(cap,price.currency);
+      options.annotations.yaxis=[{y:cap,yAxisIndex:axis,borderColor:"#b78330",strokeDashArray:4,
+        label:{text:mcTr("Effective maximum price")+" "+rate}}];
+      const rates=buckets.map(row=>row.price).filter(Number.isFinite);
+      const min=Math.min(...rates),max=Math.max(...rates);
+      if(cap<min)options.yaxis[axis].min=cap-Math.max(.01,(max-cap)*.05);
+      if(cap>max)options.yaxis[axis].max=cap+Math.max(.01,(cap-min)*.05);
+    }
     mcMountApex(plot,options);
   }
   else plot.append(mcEl("p","muted small",
@@ -1194,11 +1211,10 @@ for(const [locale,entries] of Object.entries({"nl":{"Manual charging overrides t
 // Native entity controls and Options Flow below stay the only real writers.
 const MC_OWNER_GROUPS = {
   controller: [
-    ["Charging site",[
-      "id","name","plan_label_mode","plan_color_by","show_indicative_forecast"
-    ]],
+    ["Charging site",["id","name"]],
     ["Charging strategy",["mode"]],
     ["Safety & limits",["max_parallel","max_power_kw","power_adjustment_interval_minutes","phase_limits_a"]],
+    ["Dashboard preferences",["plan_label_mode","plan_color_by","show_indicative_forecast"]],
     ["Sources & bindings",[
       "price_entity","current_price_entity","export_price_entity",
       "solar_entity","solar_source_kind","solar_power_entity",
@@ -1372,6 +1388,78 @@ function mcAssetGoalText(a){
   if(a.target_soc!==undefined)return a.target_soc+"%";
   return mcTr("Not set");
 }
+const MC_PRICE_BASIS_LABELS={effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"};
+function mcPriceBasis(basis){
+  return mcTr(MC_PRICE_BASIS_LABELS[basis]||basis||"Unknown");
+}
+// Format only qualified monetary evidence; never infer a cap from a slot.
+function mcPlanRate(value,currency){
+  return Number.isFinite(value)&&/^[A-Z]{3}$/.test(currency||"")?
+    new Intl.NumberFormat(undefined,{style:"currency",currency,minimumFractionDigits:2,maximumFractionDigits:4}).format(value)+"/kWh":null;
+}
+for(const [locale,labels] of Object.entries({
+  nl:["Laadplan dekt doel niet bij max.","Effectieve maximumprijs","Geplande laadenergie"],
+  fr:["Objectif non couvert au maximum de","Prix maximal effectif","Énergie prévue"],
+  da:["Mål ikke dækket ved maks.","Effektiv maksimalpris","Planlagt ladeenergi"],
+  nb:["Mål ikke dekket ved maks.","Effektiv maksimalpris","Planlagt ladeenergi"],
+  sv:["Målet täcks inte vid max","Effektivt maxpris","Planerad laddenergi"],
+  de:["Ladeplan deckt Ziel nicht bei max.","Wirksamer Höchstpreis","Geplante Ladeenergie"],
+  es:["Objetivo no cubierto con máx.","Precio máximo efectivo","Energía de carga prevista"]
+}))Object.assign(MC_TEXT[locale],Object.fromEntries(["Goal not covered at max.","Effective maximum price","Planned charging energy"].map((key,i)=>[key,labels[i]])));
+for(const [locale,labels] of Object.entries({
+  nl:["Minimum planningsvermogen","Maximaal gereserveerd vermogen","Negatieve prijs","Deadlineherstel"],
+  fr:["Puissance minimale de planification","Puissance maximale réservée","Prix négatif","Rattrapage de l’échéance"],
+  da:["Minimum planlægningseffekt","Maksimal reserveret effekt","Negativ pris","Indhentning før frist"],
+  nb:["Minste planleggingseffekt","Maksimal reservert effekt","Negativ pris","Innhenting før frist"],
+  sv:["Minsta planeringseffekt","Maximal reserverad effekt","Negativt pris","Återhämtning före tidsgräns"],
+  de:["Mindestplanungsleistung","Maximal reservierte Leistung","Negativer Preis","Aufholen bis zur Frist"],
+  es:["Potencia mínima de planificación","Potencia máxima reservada","Precio negativo","Recuperación del plazo"]
+}))for(const [i,key] of ["Minimum planning power","Maximum reserved power","Negative tariff","Deadline recovery"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Dashboardvoorkeuren","Gegevenskwaliteit","Laadsessies","Geen prijsgrens"],
+  fr:["Préférences d’affichage","Qualité des données","Sessions de recharge","Sans limite de prix"],
+  da:["Visningsindstillinger","Datakvalitet","Ladesessioner","Ingen prisgrænse"],
+  nb:["Visningsinnstillinger","Datakvalitet","Ladeøkter","Ingen prisgrense"],
+  sv:["Visningsinställningar","Datakvalitet","Laddsessioner","Ingen prisgräns"],
+  de:["Anzeigeeinstellungen","Datenqualität","Ladesitzungen","Keine Preisgrenze"],
+  es:["Preferencias de pantalla","Calidad de datos","Sesiones de carga","Sin límite de precio"]
+}))for(const [i,key] of ["Dashboard preferences","Data quality","Charging sessions","No price limit"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Doel bereikt","Doel haalbaar vóór de deadline","Doel ingepland","Huidig laadplan dekt het doel niet","Doel niet te beoordelen","Prognosebron","Prijsbasis van de prognose","Vereist"],
+  fr:["Objectif atteint","Objectif réalisable avant l’échéance","Objectif planifié","Le plan actuel ne couvre pas l’objectif","Objectif impossible à évaluer","Source de la prévision","Base tarifaire de la prévision","Requis"],
+  da:["Mål nået","Mål kan nås inden fristen","Mål planlagt","Den aktuelle plan dækker ikke målet","Målet kan ikke vurderes","Prognosekilde","Prognosens prisgrundlag","Påkrævet"],
+  nb:["Mål nådd","Målet kan nås innen fristen","Mål planlagt","Gjeldende plan dekker ikke målet","Målet kan ikke vurderes","Prognosekilde","Prognosens prisgrunnlag","Påkrevd"],
+  sv:["Målet nått","Målet kan nås före tidsgränsen","Målet planerat","Den aktuella planen täcker inte målet","Målet kan inte bedömas","Prognoskälla","Prognosens prisgrundlag","Krävs"],
+  de:["Ziel erreicht","Ziel bis zur Frist erreichbar","Ziel eingeplant","Der aktuelle Ladeplan deckt das Ziel nicht ab","Ziel nicht bewertbar","Prognosequelle","Preisbasis der Prognose","Erforderlich"],
+  es:["Objetivo alcanzado","Objetivo alcanzable antes del plazo","Objetivo planificado","El plan actual no cubre el objetivo","No se puede evaluar el objetivo","Fuente de la previsión","Base tarifaria de la previsión","Necesario"]
+}))for(const [i,key] of ["Goal reached","Goal achievable by deadline","Goal planned","Goal not covered by current plan","Cannot assess goal","Forecast source","Forecast price basis","Required"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["SoC behouden tot klaar-om","Prognose-intervallen","Prijzen beschikbaar tot","Capaciteit","Aaneengesloten laden verplicht","Minimaal batterijpercentage","Start bij lage batterijstand","Direct starten bij lage prijs","Opportunistische strategie","Laadprioriteit voertuig"],
+  fr:["Maintenir le SoC jusqu’au départ","Intervalles prévus","Prix disponibles jusqu’au","Capacité","Recharge continue requise","Priorité batterie minimale","Déclenchement batterie faible","Déclenchement prix bas","Stratégie opportuniste","Priorité de recharge du véhicule"],
+  da:["Bevar SoC indtil klar til","Prognoseintervaller","Priser tilgængelige indtil","Kapacitet","Kræv sammenhængende opladning","Min. batteriprioritet","Start ved lav batteristand","Start ved lav pris","Opportunistisk strategi","Køretøjets ladeprioritet"],
+  nb:["Behold SoC til klar innen","Prognoseintervaller","Priser tilgjengelige til","Kapasitet","Krev sammenhengende lading","Min. batteriprioritet","Start ved lav batteristand","Start ved lav pris","Opportunistisk strategi","Kjøretøyets ladeprioritet"],
+  sv:["Behåll SoC till klar senast","Prognosintervall","Priser tillgängliga till","Kapacitet","Kräv sammanhängande laddning","Min. batteriprioritet","Start vid låg batterinivå","Start vid lågt pris","Opportunistisk strategi","Fordonets laddprioritet"],
+  de:["SoC bis zur Abfahrtszeit halten","Prognoseintervalle","Preise verfügbar bis","Kapazität","Durchgehendes Laden erforderlich","Mindestakkuladestand-Priorität","Start bei niedrigem Akkustand","Start bei niedrigem Preis","Opportunistische Strategie","Fahrzeug-Ladepriorität"],
+  es:["Mantener SoC hasta la hora límite","Intervalos previstos","Precios disponibles hasta","Capacidad","Carga continua requerida","Prioridad de batería mínima","Inicio por batería baja","Inicio por precio bajo","Estrategia oportunista","Prioridad de carga del vehículo"]
+}))for(const [i,key] of ["Maintain SoC until Ready By","Forecast intervals","Prices available until","Capacity","Require continuous charging","Minimum battery priority","Early low-battery trigger","Immediate low-price trigger","Opportunistic strategy","Vehicle charging priority"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Bedrijfsstroombereik","Aangesloten fasen","Voedingskring","Kringlimiet","Vaste stroom bij aansluiting","Aantal aangesloten fasen","Nominale spanning"],
+  fr:["Plage de courant de fonctionnement","Phases raccordées","Circuit d’alimentation","Limite du circuit","Courant fixe à la connexion","Nombre de phases raccordées","Tension nominale"],
+  da:["Driftsstrømområde","Tilsluttede faser","Forsyningskreds","Kredsgrænse","Fast strøm ved tilslutning","Antal tilsluttede faser","Nominel spænding"],
+  nb:["Driftsstrømområde","Tilkoblede faser","Forsyningskrets","Kretsgrense","Fast strøm ved tilkobling","Antall tilkoblede faser","Nominell spenning"],
+  sv:["Driftströmsområde","Anslutna faser","Matningskrets","Kretsgräns","Fast ström vid anslutning","Antal anslutna faser","Nominell spänning"],
+  de:["Betriebsstrombereich","Angeschlossene Phasen","Versorgungsstromkreis","Stromkreisgrenze","Fester Strom bei Anschluss","Anzahl angeschlossener Phasen","Nennspannung"],
+  es:["Rango de corriente de funcionamiento","Fases conectadas","Circuito de alimentación","Límite del circuito","Corriente fija al conectar","Número de fases conectadas","Tensión nominal"]
+}))for(const [i,key] of ["Operating current range","Connected phases","Supply circuit","Circuit breaker limit","Fixed current when connected","Connected phase count","Nominal voltage"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Geplande laadkosten","Indicatieve laadkosten"],
+  fr:["Coût de recharge prévu","Coût de recharge indicatif"],
+  da:["Planlagt ladeomkostning","Vejledende ladeomkostning"],
+  nb:["Planlagt ladekostnad","Indikativ ladekostnad"],
+  sv:["Planerad laddkostnad","Indikativ laddkostnad"],
+  de:["Geplante Ladekosten","Indikative Ladekosten"],
+  es:["Coste de carga previsto","Coste de carga indicativo"]
+}))for(const [i,key] of ["Planned charging cost","Indicative charging cost"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
@@ -1407,7 +1495,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._liveUpdates=[];
     this.shadowRoot.addEventListener("input",event=>{
       const tag=String(event?.target?.tagName||"").toUpperCase();
-      if(["INPUT","SELECT","TEXTAREA"].includes(tag))this._unsavedInput=true;
+      if(["INPUT","SELECT","TEXTAREA"].includes(tag)&&
+          event.target?.getAttribute?.("data-mc-view-select")==null)this._unsavedInput=true;
     },true);
     this._tab="Overview";
     this._day="today";
@@ -1511,10 +1600,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       (configuration?.assets||[]).some(x=>filter==="asset:"+x.id);
   }
   selectViewRange(day,filter=this._filter){
+    if(!this.guardDraftNavigation())return false;
     this._day=day;this._filter=filter;this._restoredFilter=null;
     this.rememberViewPreferences();
     this._last=0;
     if(this._loading)this._refreshPending=true;else void this.load();
+    return true;
   }
   watchedEntities(){
     const data=this._data||{};
@@ -1544,19 +1635,20 @@ class RobotixMultiChargeCard extends HTMLElement {
     const focused=this.shadowRoot?.activeElement;
     const tab=this._tab;
     const scopedEdit=Boolean(this._editingField&&(
-      ["Settings","Overview","Charging Plan"].includes(tab)&&this._editingField.startsWith("controller:")||
-      ["Overview","Chargeable Assets","Charging Plan"].includes(tab)&&this._editingField.startsWith("asset:")||
+      ["Settings","Overview","Charging Plan","Chargeable Assets","Chargers"].includes(tab)&&this._editingField.startsWith("controller:")||
+      ["Overview","Chargeable Assets","Charging Plan","Chargers"].includes(tab)&&this._editingField.startsWith("asset:")||
       tab==="Chargers"&&this._editingField.startsWith("charger:")));
     return Boolean(this._unsavedInput||scopedEdit||this._yamlEditorOpen||
       (this._manualEditor&&["Overview","Chargeable Assets","Chargers"].includes(tab))||
-      (this._batteryEditor&&["Overview","Chargeable Assets","Charging Plan"].includes(tab))||
+      (this._batteryEditor&&["Overview","Chargeable Assets","Charging Plan","Chargers"].includes(tab))||
       tab==="Overview"&&(this._assignmentEditor||this._goalEditor||this._scheduleEditor||this._assetEditor)||
       tab==="Chargeable Assets"&&(
         this._assetEditor||this._assignmentEditor||
         this._goalEditor||this._scheduleEditor||this._windowsOpen)||
       tab==="Charging Plan"&&(this._goalEditor||this._scheduleEditor)||
-      tab==="Chargers"&&this._createCharger||
-      focused&&(focused.isContentEditable||
+      tab==="Chargers"&&(this._createCharger||this._goalEditor||this._scheduleEditor)||
+      focused&&focused.getAttribute?.("data-mc-view-select")==null&&
+        (focused.isContentEditable||
         ["INPUT","SELECT","TEXTAREA"].includes(
           String(focused.tagName||"").toUpperCase())));
   }
@@ -2111,17 +2203,22 @@ class RobotixMultiChargeCard extends HTMLElement {
     };
     read.setValue=value=>{fieldInput.value=String(value??"");};return read;
   }
-  contextualField(container,scope,record,field,label,unit=""){
+  contextualField(container,scope,record,field,label,unit="",origin=""){
     const key=scope+":"+record.id+":"+field;
+    const open=this._editingField===key&&(this._editingOrigin||"")===origin;
     const row=mcEl("div","owner-field"),info=mcEl("div","owner-field-info");
     info.append(mcEl("div","owner-field-label",mcTr(label)),MC_EDIT_SOURCE_DOMAINS[field]&&record[field]?mcEntityReference(record[field]):mcEl("div","owner-field-value",unit&&record[field]!=null?String(record[field])+" "+unit:mcOwnerReadValue(record[field],field,this._data?.timezone)));
     row.append(info);
     if(this.canEditSettings()){
-      const edit=mcButton(mcTr("Edit"),()=>{this._editingField=this._editingField===key?"":key;this.render();});
+      const edit=mcButton(mcTr("Edit"),()=>{
+        if(this._unsavedInput||this._settingsBusy||this._pendingSettings)return;
+        this._goalEditor="";this._scheduleEditor="";this._batteryEditor="";
+        this._editingField=open?"":key;this._editingOrigin=open?"":origin;this.render();
+      });
       edit.setAttribute("aria-label",mcTr("Edit")+" "+mcTr(label));row.append(edit);
     }
     container.append(row);
-    if(this.canEditSettings()&&this._editingField===key)this.dashboardEditField(container,scope,record,field,unit,label);
+    if(this.canEditSettings()&&open)this.dashboardEditField(container,scope,record,field,unit,label);
   }
   dashboardEditField(container,scope,record,field,unit="",label=""){
     const body=mcEl("div","dashboard-field-edit");
@@ -2141,13 +2238,25 @@ class RobotixMultiChargeCard extends HTMLElement {
         this.showEditError(body);return;
       }
       const ok=await this.saveSettings(scope,record.id,{[field]:value},"save",true,revision,body);
-      if(ok&&this._settingsFeedback?.status==="confirmed"){this._editingField="";this.render();}
+      if(ok&&this._settingsFeedback?.status==="confirmed"){this._editingField="";this._editingOrigin="";this.render();}
     });
     submit.disabled=this._settingsBusy||Boolean(this._pendingSettings);
     actions.append(submit,mcButton(mcTr("Cancel"),()=>{
-      this._editingField="";this.render();
+      this._editingField="";this._editingOrigin="";this.render();
     }));
-    body.append(actions);container.append(body);
+    const notice=mcEl("p","muted small");
+    notice.setAttribute("role","status");
+    let initial;
+    try{initial=JSON.stringify(read());}catch(_error){initial=undefined;}
+    const changed=()=>{
+      let dirty=true;
+      try{dirty=JSON.stringify(read())!==initial;}catch(_error){}
+      this._unsavedInput=dirty;
+      this._ownerDraftDirty=dirty?{wrapper:body,notice,revision}:null;
+      if(!dirty)notice.textContent="";
+    };
+    const bind=node=>{if(["INPUT","SELECT","TEXTAREA"].includes(node.tagName)){node.addEventListener("input",changed);node.addEventListener("change",changed);}for(const child of node.children||[])bind(child);};
+    bind(body);body.append(notice,actions);container.append(body);
   }
   dashboardDelete(container,scope,record){
     if(!this.canEditSettings()||scope==="controller")return;
@@ -2842,6 +2951,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       const charger=chargers.find(x=>x.id===key);
       if(!charger)continue;
       const asset=assets.find(a=>a.id===charger.asset);
+      // The same goal reason is already visible and actionable on its card.
+      if(asset&&d.goal_assessments?.[key]?.asset_id===asset.id&&
+          d.goal_assessments[key].reason===val&&d.charger_states?.[key]?.operational_status?.status!=="problem")continue;
       const row=mcEl("div","row");row.append(mcEl("span","small",(asset?.name||charger.name)+" · "+mcReason(val)));
       if(this.canEditSettings()&&["PRICE_UNAVAILABLE","SOLAR_UNAVAILABLE","BINDING_CAPACITY_UNAVAILABLE"].includes(val))
         row.append(mcButton("Sources & bindings",()=>{this._tab="Settings";this._settingsOpen="Sources & bindings";this.render();}));
@@ -2899,6 +3011,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const filter=mcEl("select");
     filter.setAttribute("aria-label","Filter by charger or vehicle");
+    // A view selection is not an unsaved Config Entry edit.
+    filter.setAttribute("data-mc-view-select","range");
     for(const [value,title] of [["","All chargers"],
       ...chargers.map(x=>["charger:"+x.id,x.name]),
       ...cars.map(x=>["asset:"+x.id,x.name+" (vehicle)"])]){
@@ -2906,17 +3020,23 @@ class RobotixMultiChargeCard extends HTMLElement {
       o.selected=this._filter===value;filter.append(o);
     }
     filter.value=this._filter;
-    filter.addEventListener("change",()=>{this.selectViewRange(this._day,filter.value);});
+    filter.addEventListener("change",()=>{
+      if(!this.selectViewRange(this._day,filter.value))filter.value=this._filter;
+    });
     day.append(filter);
     if(this._filter)day.append(mcButton("All chargers",()=>this.selectViewRange(this._day,"")));
     const perspective=mcEl("select");
     perspective.setAttribute("aria-label",mcTr("Group by"));
     perspective.setAttribute("title",mcTr("Group by"));
+    perspective.setAttribute("data-mc-view-select","perspective");
     for(const [value,title] of [["vehicle","Vehicle"],["charger","Charger"]]){
       const option=mcEl("option","",mcTr(title));option.value=value;perspective.append(option);
     }
     perspective.value=mcPlanDimension(d);
-    perspective.addEventListener("change",()=>{this._planPerspective=perspective.value;this.render();});
+    perspective.addEventListener("change",()=>{
+      if(!this.guardDraftNavigation()){perspective.value=mcPlanDimension(d);return;}
+      this._planPerspective=perspective.value;this.render();
+    });
     day.append(perspective);
     container.append(day);
     const visibleCosts=[[d.view_planned_cost,"Planned charging cost"],
@@ -2949,7 +3069,10 @@ class RobotixMultiChargeCard extends HTMLElement {
         [...rows,...forecast,...measured].some(s=>
           s.charger_id===item.id&&s.asset_id===assetId);
     });
-    container.append(mcCombinedChargingChart(d,shown,rows,measured,forecastVisible?forecast:[],this._folds["plan:technical"]===true));
+    const selectedGoal=this._filter.startsWith("asset:")?
+      Object.values(d.goal_assessments||{}).find(goal=>goal.asset_id===this._filter.slice(6)&&
+        (!goal.conditional||forecastVisible)):null;
+    container.append(mcCombinedChargingChart(d,shown,rows,measured,forecastVisible?forecast:[],this._folds["plan:technical"]===true,selectedGoal));
     const technicalToggle=mcButton(this._folds["plan:technical"]?"Actual and planned charging":"Proposed / accepted / measured",()=>{this._folds["plan:technical"]=!this._folds["plan:technical"];this.render();});
     selectors.append(technicalToggle);
     const key=mcEl("div","legend");
@@ -3016,16 +3139,22 @@ class RobotixMultiChargeCard extends HTMLElement {
           mcTime(next.start,d.timezone)+" · "+next.proposed_power_kw+" kW":""));
       const hasGoal=!pastOnly&&selected&&d.goal_assessments?.[charger.id]?.asset_id===selected.id;
       if(!pastOnly&&selected){
-        this.vehicleSummary(card,selected,charger);this.goalAssessment(card,selected,charger);
-        if(this.canEditSettings()){
-          const actions=mcEl("div","topic-actions planning-controls");
-          actions.append(mcButton("Set charging goal",()=>{this._goalEditor=this._goalEditor===selected.id?"":selected.id;this._scheduleEditor="";this.render();}),mcButton("Schedule charging",()=>{this._scheduleEditor=this._scheduleEditor===selected.id?"":selected.id;this._goalEditor="";this.render();}));
-          card.append(actions);
-          if(this._goalEditor===selected.id)this.assetGoalEditor(card,selected);
-          if(this._scheduleEditor===selected.id)this.nativeRepeatEditor(card,selected);
-        }
+        this.vehicleSummary(card,selected,charger);
+        this.goalAssessment(card,selected,charger);
       }
       else if(pastOnly)card.append(summary);
+      else if(this.canEditSettings()&&this.ownerEntity("charger",charger.id,"asset")){
+        // Navigate to the existing native Charger assignment editor.
+        // Never change a historical attribution or add a plan-side writer.
+        const assign=mcButton(mcTr("Edit")+" "+mcTr("Selected vehicle"),()=>{
+          if(!this.guardDraftNavigation()||this._unsavedInput)return;
+          this._tab="Chargers";this._editingField="charger:"+charger.id+":asset";
+          this.render();
+          if(this._queryScope){if(this._loading)this._refreshPending=true;else void this.load();}
+        });
+        assign.setAttribute("data-plan-assignment",charger.id);
+        card.append(assign);
+      }
       if(typeof shortfall==="number"&&shortfall>0&&!d.goal_assessments?.[charger.id])
         card.append(mcEl("p","plan-caution",mcTr("Shortfall")+" · "+
           shortfall.toFixed(2)+" kWh"));
@@ -3114,16 +3243,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const next=mcEl("div","card");
     next.append(mcEl("h3","","Next planned session"));
-    const upcoming=rows.filter(s=>typeof s.proposed_power_kw==="number"&&s.proposed_power_kw>0)
-      .sort((a,b)=>new Date(a.start)-new Date(b.start))[0];
+    const upcoming=rows.filter(s=>Number.isFinite(s.proposed_power_kw)&&s.proposed_power_kw>0&&Date.parse(s.end)>Date.now())
+      .sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
     next.append(mcEl("p","",upcoming?
       mcPlanName(upcoming,c,labelMode)+" · "+mcTime(upcoming.start,d.timezone)+
       " · "+upcoming.proposed_power_kw+" kW":
       "No active plan"));
-    const reasons=Object.entries(d.reasons||{}).filter(([,v])=>v!=="PROPOSED");
-    if(reasons.length)next.append(mcEl("p","muted small",
-      reasons.filter(([k])=>shown.some(charger=>charger.id===k))
-        .map(([k,val])=>(chargers.find(charger=>charger.id===k)?.name||k)+" · "+mcReason(val)).join("; ")));
+    // The owning lane already exposes its actual reason and recovery action.
     container.append(next);
   }
   // One visible resident-readable goal control, one authorized atomic
@@ -3204,7 +3330,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const summary=mcEl("summary","",mcTr(scope==="asset"?"Asset settings":"Charger settings"));
     summary.addEventListener("click",event=>{
       event?.preventDefault?.();
-      if(this._unsavedInput&&this._open)return;
+      if(!this.guardDraftNavigation()||this._unsavedInput)return;
       this._open=open?"":key;
       if(!open&&this._editingField.endsWith(":setup"))this._editingField="";
       this.render();
@@ -3248,7 +3374,36 @@ class RobotixMultiChargeCard extends HTMLElement {
       const fieldsNode=mcEl("div","owner-fields");
       fields.forEach(field=>renderField(fieldsNode,field));
       if(this._folds[key]===undefined&&(this._detailLevel==="Expert"||groups[0]?.[0]===title||this._detailLevel==="Advanced"&&!/sources|hardware/i.test(title)))this._folds[key]=true;
-      const section=this.disclosure(wrapper,key,title,fieldsNode);
+      const summaryFields=scope==="controller"?
+        ["name","mode","max_parallel","max_power_kw","power_adjustment_interval_minutes","plan_label_mode","plan_color_by","show_indicative_forecast"]:
+        scope==="asset"?["kind","target_soc","requested_kwh","requested_duration_minutes","requested_budget_amount","ready_by","ready_by_repeat","capacity_kwh","max_charge_kw"]:
+        ["kind","control_owner","rated_power_kw","phase_count","voltage_v"];
+      const hints=fields.filter(field=>summaryFields.includes(field)&&record[field]!=null).slice(0,3).map(field=>
+        field==="max_parallel"?record[field]+" "+mcTr("chargers"):
+          field==="requested_budget_amount"?record[field]+" "+(record.requested_budget_currency||"EUR"):
+          mcOwnerReadValue(record[field],field,this._data?.timezone));
+      if(scope==="asset"&&title==="Price & charging decisions"){
+        const cap=record.maximum_price_per_kwh;
+        const defaults=this._data?.asset_policy_defaults||{};
+        const value=field=>record[field]??defaults[field];
+        hints.push(cap==null?mcTr("No price limit"):mcPlanRate(cap,record.price_currency)||mcTr("Unknown"));
+        if(Number.isFinite(value("priority")))hints.push(mcTr(MC_OWNER_NAMES.priority)+" "+value("priority"));
+        for(const field of ["continuous_charging","maintain_soc_until_ready_by"]){
+          const enabled=value(field);
+          if(typeof enabled==="boolean")hints.push(mcTr(MC_OWNER_NAMES[field])+": "+mcTr(enabled?"Yes":"No"));
+        }
+        for(const field of ["minimum_soc_pct","low_soc_trigger_pct","low_price_trigger_per_kwh"]){
+          const trigger=record[field];
+          if(Number.isFinite(trigger))hints.push(mcTr(MC_OWNER_NAMES[field])+" "+
+            (field==="low_price_trigger_per_kwh"?mcPlanRate(trigger,record.price_currency)||mcTr("Unknown"):trigger+"%"));
+        }
+        const kind=value("opportunistic_kind");
+        if(kind)hints.push(mcTr(MC_OWNER_NAMES.opportunistic_kind)+" "+mcTr(kind==="off"?"Off":kind)+
+          (kind!=="off"&&Number.isFinite(record.opportunistic_level_pct)?" · "+record.opportunistic_level_pct+"%":""));
+      }
+      if(!hints.length&&fields.some(field=>MC_EDIT_SOURCE_DOMAINS[field]))
+        hints.push(fields.filter(field=>MC_EDIT_SOURCE_DOMAINS[field]&&record[field]).length+" "+mcTr("configured fields"));
+      const section=this.disclosure(wrapper,key,title,fieldsNode,hints.join(" · "));
       section.setAttribute("data-owner-group",key);
     };
     for(const [title,fields] of groups){
@@ -3458,89 +3613,167 @@ class RobotixMultiChargeCard extends HTMLElement {
     block.append(labels);
     container.append(block);
   }
-  goalAssessment(card,asset,charger,detailsTarget=null){
-    const goal=this._data?.goal_assessments?.[charger?.id];
-    if(!goal||goal.asset_id!==asset.id)return;
+  goalAssessment(card,asset,charger){
+    // The Asset owns daily intent even when the Controller has no qualified
+    // assessment. Never use another Asset's result or hide its own actions.
+    if(!charger)return false;
+    const assessment=this._data?.goal_assessments?.[charger.id];
+    const goal=assessment?.asset_id===asset.id?assessment:null;
+    const foldKey="goal:"+asset.id+":"+charger.id;
+    const result=mcEl("div","goal-outcome");
+    const evidence=mcEl("div","goal-evidence");
+    const foldBody=mcEl("div","configuration-rows");
+    foldBody.append(evidence);
+    const fold=this.disclosure(result,foldKey,"Planning details",foldBody);
+    const summary=fold.children[0];
+    const headline=mcEl("strong","goal-status");
+    const compact=mcEl("span","goal-summary-values muted small");
+    const timeline=mcEl("div");
+    summary.replaceChildren(headline,compact);
+    // The accessible name follows the visible outcome and its values.
+    if(this._tab==="Charging Plan")result.append(timeline);
+    else evidence.append(timeline);
     const labels={target_met:"Goal reached",achievable:"Goal achievable by deadline",
       planned:"Goal planned",shortfall:"Goal not covered by current plan",
       cannot_assess:"Cannot assess goal"};
-    const result=mcEl("div","goal-outcome");
-    result.setAttribute("data-goal-status",goal.status);
-    const goalHeadline=mcEl("div","goal-headline");result.append(goalHeadline);
-    const renderHeadline=current=>{
-      const positive=current.status==="target_met"||(current.status==="achievable"&&!current.conditional);
-      const caution=["shortfall","cannot_assess"].includes(current.status)||(current.conditional&&current.status!=="target_met");
-      const label=(current.conditional&&current.status!=="target_met"?mcTr("Indicative")+" · ":"")+mcTr(labels[current.status]||"Cannot assess goal");
-      goalHeadline.replaceChildren(mcIconLabel(mcEl("strong","goal-status "+(positive?"confirmed":caution?"pending":""),label),label,positive?"check-circle-outline":caution?"alert-circle-outline":"clock-outline",positive?"good":caution?"warn":"quiet"));
-    };
-    renderHeadline(goal);
-    const metrics=mcEl("div","goal-metrics");
-    for(const [field,caption] of [["required_grid_kwh","Required"],["planned_grid_kwh","Planned"],["shortfall_grid_kwh","Shortfall"]]){
-      const cell=mcEl("div","goal-metric");
-      cell.append(mcEl("span","muted small",mcTr(caption)),
-        mcEl("strong","",typeof goal[field]==="number"&&Number.isFinite(goal[field])?goal[field].toFixed(2)+" kWh":mcTr("Unknown")));
-      metrics.append(cell);
-    }
-    const technical=mcEl("div");
-    technical.append(metrics);
-    if((goal.timeline_windows||[]).length&&
-        (!goal.conditional||this._data.configuration?.controller?.show_indicative_forecast!==false))
-      this.goalTimeline(this._tab==="Charging Plan"?result:technical,goal,mcPlanOwnerColor(this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,asset.id,charger.id));
-    const timing=[];
-    if(goal.next_charge_at)timing.push(mcTr("Next charge")+" · "+mcTime(goal.next_charge_at,this._data.timezone));
-    if(goal.planned_finish_at)timing.push(mcTr("Planned finish")+" · "+mcTime(goal.planned_finish_at,this._data.timezone));
-    if(timing.length)result.append(mcEl("p","small goal-timing",timing.join("  |  ")));
-    if(goal.conditional&&goal.status!=="target_met"){
-      const assumption={IF_ACTIVATED:"If activated",IF_CONNECTED_NOW:"If connected now",
-        IF_SELECTED_VEHICLE_CONFIRMED:"If selected vehicle is confirmed",IF_CAPABILITY_VERIFIED:"If charger capability is verified",USER_EXPECTED_CONNECTION_TIME:"Expected connection"};
-      result.append(mcEl("p","muted small",mcTr("Indicative")+" · "+
-        (assumption[goal.assumption]?mcTr(assumption[goal.assumption])+" · ":"")+mcTr("Not reserved")));
-    }
-    if(goal.reason&&goal.reason!=="PROPOSED"&&goal.reason!=="TARGET_MET")
-      result.append(mcEl("p","muted small",mcReason(goal.reason)));
-    if(typeof goal.session_draw_estimate?.power_kw==="number"&&goal.status!=="target_met"){
-      technical.append(mcEl("p","muted small",mcTr("Forecast from measured session power")+
-        " · "+goal.session_draw_estimate.power_kw.toFixed(2)+" kW"));
-    }
-    if(goal.headroom_boost&&goal.status!=="target_met"){
-      technical.append(mcEl("p","muted small",mcTr("Conservative plan · available boost")+
-        " "+Number(goal.maximum_reserved_power_kw).toFixed(2)+" kW"));
-    }
-    if(goal.deadline_recovery&&goal.status!=="target_met")
-      technical.append(mcEl("p","muted small",mcTr("Deadline recovery · higher verified setpoint, actual draw may differ")));
-    if(goal.power_capability_verified===false&&goal.status!=="target_met"){
-      const minimum=goal.minimum_planning_power_kw;
-      technical.append(mcEl("p","muted small",mcTr("Assumed minimum planning power")+
-        (typeof minimum==="number"?" · "+minimum.toFixed(2)+" kW":"")));
-    }
-    const technicalFold=this.disclosure(detailsTarget||result,"goal:"+asset.id+":"+charger.id,"Planning details",technical);
-    // Refresh the primary goal outcome; hide old timing/plan evidence when
-    // its snapshot changes rather than present obsolete plan as current.
-    const initialGoal=JSON.stringify(goal);
-    const staleDetails=[...result.children].filter(node=>node!==goalHeadline);
-    this.liveUpdate(()=>{
-      const current=this._data.goal_assessments?.[charger.id];
-      const valid=current?.asset_id===asset.id;
-      const changed=!valid||JSON.stringify(current)!==initialGoal;
-      result.hidden=!valid;technicalFold.hidden=changed;
-      for(const child of staleDetails)child.hidden=changed;
-      if(valid){renderHeadline(current);result.setAttribute("data-goal-status",current.status);}
-    });
-    card.append(result);
+    const assumptions={IF_ACTIVATED:"If activated",IF_CONNECTED_NOW:"If connected now",
+      IF_SELECTED_VEHICLE_CONFIRMED:"If selected vehicle is confirmed",
+      IF_CAPABILITY_VERIFIED:"If charger capability is verified",
+      USER_EXPECTED_CONNECTION_TIME:"Expected connection"};
+    const priceFields=["maximum_price_per_kwh","opportunistic_kind","opportunistic_level_pct","price_currency"];
+    const assetEdit=this._editingField.startsWith("asset:"+asset.id+":")&&this._editingOrigin===foldKey;
+    const controllerEdit=this._editingField.startsWith("controller:")&&this._editingOrigin===foldKey;
+    const editing=assetEdit||controllerEdit||this._goalEditor===asset.id||
+      this._scheduleEditor===asset.id||this._batteryEditor===asset.id;
+    if(editing){fold.open=true;this._folds[foldKey]=true;}
+    const sourceAsset=this.savedConfig()?.assets?.find(row=>row.id===asset.id)||asset;
+    const controller=this.savedConfig()?.controller||this._data.configuration?.controller;
+    const reason=goal?.reason;
+    const missingSoc=["SOC_SOURCE_UNAVAILABLE","SOC_PRIORITY_SOURCE_UNAVAILABLE"].includes(reason);
+    const missingPrice=["PRICE_UNAVAILABLE","PRICE_SOURCE_UNAVAILABLE","BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"].includes(reason);
+    if(this.canEditSettings()){
+      const controls=mcEl("div","configuration-rows");
+      if(reason==="PRICE_LIMIT_BLOCKED"||(assetEdit&&priceFields.some(field=>this._editingField==="asset:"+asset.id+":"+field))){
+        for(const field of priceFields)
+          this.contextualField(controls,"asset",sourceAsset,field,MC_OWNER_NAMES[field]||field,"",foldKey);
+      }
+      if(missingSoc||(assetEdit&&this._editingField==="asset:"+asset.id+":soc_entity"))
+        this.contextualField(controls,"asset",sourceAsset,"soc_entity",MC_OWNER_NAMES.soc_entity,"",foldKey);
+      if(controller&&(missingPrice||controllerEdit&&["price_entity","current_price_entity"].some(field=>this._editingField==="controller:"+controller.id+":"+field))){
+        for(const field of ["price_entity","current_price_entity"])
+          this.contextualField(controls,"controller",controller,field,MC_OWNER_NAMES[field],"",foldKey);
+      }
+      if(controller&&(reason==="SOLAR_UNAVAILABLE"||controllerEdit&&this._editingField==="controller:"+controller.id+":mode"))
+        this.contextualField(controls,"controller",controller,"mode",MC_OWNER_NAMES.mode,"",foldKey);
+      // Daily actions stay visible; the same owner editor opens inside the
+      // existing planning disclosure, never a second configuration surface.
+      const planning=mcEl("div","topic-actions planning-controls");
+      this.assetPlanControls(planning,controls,asset);result.append(planning);
+      if(controls.children.length)foldBody.append(controls);
+    }else if(missingSoc&&sourceAsset.soc_entity)
+      mcPair(foldBody,mcTr(MC_OWNER_NAMES.soc_entity),mcEntityReference(sourceAsset.soc_entity));
+    const tariffDetails=mcEl("div");foldBody.append(tariffDetails);
     const socGoal=asset.target_soc!==undefined&&
       ["requested_kwh","requested_duration_minutes","requested_budget_amount"].every(k=>asset[k]==null);
-    if(socGoal&&goal.status!=="target_met"&&
+    if(socGoal&&goal?.status!=="target_met"&&
       (asset.capacity_kwh==null||asset.charge_efficiency==null)){
       const missing=[asset.capacity_kwh==null?"Battery capacity":null,
         asset.charge_efficiency==null?"Charging efficiency":null].filter(Boolean);
-      result.append(mcEl("p","plan-caution",missing.map(mcTr).join(" · ")));
+      foldBody.append(mcEl("p","plan-caution",missing.map(mcTr).join(" · ")));
       if(this.canEditSettings()){
-        if(this._batteryEditor===asset.id)this.batteryEditor(result,asset);
-        else result.append(mcButton(mcTr("Complete battery data"),()=>{
-          this._batteryEditor=asset.id;this.render();
+        if(this._batteryEditor===asset.id)this.batteryEditor(foldBody,asset);
+        else foldBody.append(mcButton(mcTr("Complete battery data"),()=>{
+          if(this._unsavedInput)return;
+          this._batteryEditor=asset.id;this._folds[foldKey]=true;this.render();
         }));
       }
     }
+    // One live read-only presentation of the backend's assessment. Keep
+    // mutable editor DOM separate so native refresh cannot discard a draft.
+    let previous=null;
+    this.liveUpdate(()=>{
+      const current=this._data.goal_assessments?.[charger.id];
+      const valid=current?.asset_id===asset.id;
+      if(!valid){
+        result.setAttribute("data-goal-status","unavailable");
+        headline.className="goal-status pending";
+        headline.textContent=mcTr("Cannot assess goal");
+        compact.textContent=mcTr("Unknown");
+        evidence.hidden=true;timeline.hidden=true;tariffDetails.hidden=true;
+        previous=null;
+        return;
+      }
+      evidence.hidden=false;timeline.hidden=false;tariffDetails.hidden=false;
+      result.setAttribute("data-goal-status",current.status);
+      const cap=mcPlanRate(current.effective_price_cap,current.price_currency);
+      const configured=mcPlanRate(current.configured_price_cap,current.price_currency);
+      const positive=current.status==="target_met"||(current.status==="achievable"&&!current.conditional);
+      const caution=["shortfall","cannot_assess"].includes(current.status)||(current.conditional&&current.status!=="target_met");
+      const priceBlocked=current.reason==="PRICE_LIMIT_BLOCKED"&&cap;
+      const label=(current.conditional&&current.status!=="target_met"?mcTr("Indicative")+" · ":"")+
+        (priceBlocked?mcTr("Goal not covered at max.")+" "+cap:mcTr(labels[current.status]||"Cannot assess goal"));
+      headline.className="goal-status "+(positive?"confirmed":caution?"pending":"");
+      mcIconLabel(headline,label,positive?"check-circle-outline":caution?"alert-circle-outline":"clock-outline",positive?"good":caution?"warn":"quiet");
+      const summaryParts=[];
+      if(current.reason&&current.reason!=="PROPOSED"&&current.reason!=="TARGET_MET"&&!priceBlocked)
+        summaryParts.push(mcReason(current.reason));
+      const first=current.timeline_windows?.[0];
+      if(first?.start&&first.end)
+        summaryParts.push(mcTime(first.start,this._data.timezone)+" – "+mcTime(first.end,this._data.timezone));
+      else if(current.next_charge_at)
+        summaryParts.push(mcTr("Next charge")+" "+mcTime(current.next_charge_at,this._data.timezone));
+      if(current.status!=="target_met"&&Number.isFinite(current.planned_grid_kwh)&&Number.isFinite(current.required_grid_kwh))
+        summaryParts.push(current.planned_grid_kwh.toFixed(2)+" / "+current.required_grid_kwh.toFixed(2)+" kWh");
+      if(current.deadline)summaryParts.push(mcTr("Ready By")+" "+mcTime(current.deadline,this._data.timezone));
+      if(current.conditional&&current.status!=="target_met")
+        summaryParts.push(mcTr("Not reserved"));
+      compact.textContent=summaryParts.join(" · ");
+      const tariff=this._data.observations?.sources||{};
+      const signature=JSON.stringify([current,tariff.tariff_source,tariff.tariff_basis,tariff.tariff_quality]);
+      if(signature===previous)return;
+      previous=signature;evidence.replaceChildren();timeline.replaceChildren();tariffDetails.replaceChildren();
+      if(tariff.tariff_source)mcPair(tariffDetails,mcTr("Forecast source"),mcEntityReference(tariff.tariff_source));
+      if(tariff.tariff_basis)mcPair(tariffDetails,mcTr("Forecast price basis"),mcPriceBasis(tariff.tariff_basis));
+      if(tariff.tariff_quality)mcPair(tariffDetails,mcTr("Tariff"),mcReason(tariff.tariff_quality));
+      const metrics=mcEl("div","goal-metrics");
+      for(const [field,caption] of [["required_grid_kwh","Required"],["planned_grid_kwh","Planned"],["shortfall_grid_kwh","Shortfall"]]){
+        const cell=mcEl("div","goal-metric");
+        cell.append(mcEl("span","muted small",mcTr(caption)),
+          mcEl("strong","",Number.isFinite(current[field])?current[field].toFixed(2)+" kWh":mcTr("Unknown")));
+        metrics.append(cell);
+      }
+      evidence.append(metrics);
+      const planningLabels={economy:"Economy",solar:"Solar",negative_tariff:"Negative tariff",
+        ready_by_fallback:"Ready By",deadline_recovery:"Deadline recovery"};
+      if(current.planning_mode)mcPair(evidence,mcTr("Charging mode"),mcTr(current.planning_mode));
+      if(current.planning_strategy)mcPair(evidence,mcTr("Charging strategy"),
+        current.planning_strategy.split(",").map(key=>mcTr(planningLabels[key]||key)).join(" · "));
+      if(current.deadline)mcPair(evidence,mcTr("Ready By"),mcTime(current.deadline,this._data.timezone));
+      if(current.planned_finish_at)mcPair(evidence,mcTr("Planned finish"),mcTime(current.planned_finish_at,this._data.timezone));
+      if(configured)mcPair(evidence,mcTr("Maximum price per kWh"),configured);
+      if(cap&&cap!==configured)mcPair(evidence,mcTr("Effective maximum price"),cap);
+      if(current.reason&&current.reason!=="PROPOSED"&&current.reason!=="TARGET_MET")
+        mcPair(evidence,mcTr("Reason"),mcReason(current.reason));
+      if(current.conditional&&current.status!=="target_met")
+        evidence.append(mcEl("p","muted small",(assumptions[current.assumption]?mcTr(assumptions[current.assumption])+" · ":"")+mcTr("Not reserved")));
+      if(current.status!=="target_met"){
+        const minimum=current.minimum_planning_power_kw;
+        if(Number.isFinite(minimum))mcPair(evidence,mcTr(current.minimum_planning_power_assumed?
+          "Assumed minimum planning power":"Minimum planning power"),minimum.toFixed(2)+" kW");
+        if(Number.isFinite(current.maximum_reserved_power_kw))mcPair(evidence,mcTr("Maximum reserved power"),current.maximum_reserved_power_kw.toFixed(2)+" kW");
+        if(Number.isFinite(current.session_draw_estimate?.power_kw))mcPair(evidence,
+          mcTr("Forecast from measured session power"),current.session_draw_estimate.power_kw.toFixed(2)+" kW");
+        if(current.headroom_boost)evidence.append(mcEl("p","muted small",mcTr("Conservative plan · available boost")));
+        if(current.deadline_recovery)evidence.append(mcEl("p","muted small",mcTr("Deadline recovery · higher verified setpoint, actual draw may differ")));
+      }
+      if((current.timeline_windows||[]).length&&
+          (!current.conditional||this._data.configuration?.controller?.show_indicative_forecast!==false)){
+        const d=this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data;
+        this.goalTimeline(timeline,current,mcPlanOwnerColor(d,asset.id,charger.id));
+      }
+      if(this._tab!=="Charging Plan")evidence.append(timeline);
+    });
+    card.append(result);return true;
   }
   batteryEditor(container,asset){
     const draft=this._batteryDrafts[asset.id]||{
@@ -3639,21 +3872,34 @@ class RobotixMultiChargeCard extends HTMLElement {
       mcTr("Indicative energy budget, not a guaranteed electricity bill")));
     card.append(form);
   }
-  assetDailyActions(card,a,charger,chargers,showPlan,assignment){
+  assetPlanControls(actions,editorTarget,asset){
+    if(!this.canEditSettings())return;
+    const toggle=kind=>{
+      if(this._unsavedInput||this._settingsBusy||this._pendingSettings)return;
+      this._goalEditor=kind==="goal"&&this._goalEditor!==asset.id?asset.id:"";
+      this._scheduleEditor=kind==="schedule"&&this._scheduleEditor!==asset.id?asset.id:"";
+      this._assignmentEditor="";this._manualEditor="";this._batteryEditor="";this._editingField="";this._editingOrigin="";
+      this.render();
+    };
+    const goal=mcButton("Set charging goal",()=>toggle("goal"));
+    const schedule=mcButton(this._scheduleEditor===asset.id?"Hide charging schedule":"Schedule charging",()=>toggle("schedule"));
+    goal.disabled=this._settingsBusy;schedule.disabled=this._settingsBusy;
+    actions.append(goal,schedule);
+    if(this._goalEditor===asset.id)this.assetGoalEditor(editorTarget,asset);
+    if(this._scheduleEditor===asset.id){
+      const schedulePanel=mcEl("div","details schedule-editor");
+      schedulePanel.append(mcEl("h4","",mcTr("When should the vehicle be ready?")));
+      this.nativeRepeatEditor(schedulePanel,asset);editorTarget.append(schedulePanel);
+    }
+  }
+  assetDailyActions(card,a,charger,chargers,showPlan,assignment,assessed=false){
     const block=mcEl("div","topic-quick");
     const controls=mcEl("div","topic-actions charge-controls");
     if(charger&&this.canManage())this.chargingQuickActions(controls,charger,a.id);
     if(controls.children.length)block.append(controls);
     const planning=mcEl("div","topic-actions planning-controls");
-    if(this.canEditSettings()){
-      const goal=mcButton("Set charging goal",()=>{this._goalEditor=this._goalEditor===a.id?"":a.id;this._scheduleEditor="";this._assignmentEditor="";this._manualEditor="";this.render();});
-      goal.disabled=this._settingsBusy;planning.append(goal);
-      const schedule=mcButton(this._scheduleEditor===a.id?"Hide charging schedule":"Schedule charging",()=>{
-        this._scheduleEditor=this._scheduleEditor===a.id?"":a.id;
-        this._goalEditor="";this._assignmentEditor="";this._manualEditor="";this.render();
-      });
-      schedule.disabled=this._settingsBusy;planning.append(schedule);
-    }
+    const editors=mcEl("div");
+    if(!assessed)this.assetPlanControls(planning,editors,a);
     if(planning.children.length)block.append(planning);
     card.append(block);
     this.assetChargerAssignment(card,a,charger,chargers,assignment||block);
@@ -3665,12 +3911,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       card.append(plan);
     }
     if(charger){this.manualChargingPanel(card,charger,a.id);this.chargingCommandFeedback(card,charger,a.id);}
-    if(this._goalEditor===a.id&&this.canEditSettings())this.assetGoalEditor(card,a);
-    if(this._scheduleEditor===a.id&&this.canEditSettings()){
-      const schedule=mcEl("div","details schedule-editor");
-      schedule.append(mcEl("h4","",mcTr("When should the vehicle be ready?")));
-      this.nativeRepeatEditor(schedule,a);card.append(schedule);
-    }
+    if(editors.children.length)card.append(editors);
   }
   chargingQuickActions(controls,charger,assetId=null){
     if(!this.canManage())return;
@@ -3941,11 +4182,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     card.append(header);
     this.controlLabel(card,charger,a.id);
     const assignment=this.vehicleSummary(card,a,charger);
-    this.goalAssessment(card,a,charger,folds);
+    const assessed=this.goalAssessment(card,a,charger);
     if(a.temporary)card.append(mcEl("p","small",mcTr("Guest")+" · "+mcTime(a.expires_at,d.timezone)));
     this.actualPower(card,charger,a.id);
     this.financialSummary(card,"asset",a.id,folds);
-    this.assetDailyActions(card,a,charger,chargers,overview,assignment);
+    this.assetDailyActions(card,a,charger,chargers,overview,assignment,assessed);
     if(charger){
       this.activeSessionDetails(card,charger,a.id);
       if(overview)this.observedChargerActivity(card,charger,a.id);
@@ -4165,8 +4406,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const label=mcTr("Modeled plan · energy cost");
     item.append(mcEl("strong","",label+" · "+money(row.estimated_cost)));
     const pieces=[mcTr("Not a bill or measured saving")];
-    if(row.price_basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",
-      variable_reference:"Variable reference price"})[row.price_basis]||row.price_basis));
+    if(row.price_basis)pieces.push(mcPriceBasis(row.price_basis));
     if(row.all_goals_covered===false)pieces.push(mcTr("Partial coverage"));
     if(row.baseline_comparable&&Number.isFinite(row.estimated_saving))
       pieces.push(mcTr("Difference vs initial plan")+" "+money(row.estimated_saving));
@@ -4182,7 +4422,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     let formatted=mcTr("Unknown");
     if(Number.isFinite(value)&&/^[A-Z]{3}$/.test(row?.currency||""))
       formatted=new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(value);
-    const basis={effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"}[row?.basis];
+    const basis=MC_PRICE_BASIS_LABELS[row?.basis];
     return formatted+(partial?" · "+mcTr("Partial coverage"):"")+(basis?" · "+mcTr(basis):"")+
       (row?.basis&&row.basis!=="effective"?" · "+mcTr("reference price, not an invoice"):"");
   }
@@ -4236,11 +4476,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       for(const reason of row?.coverage_reasons||[])if(reasons[reason])pieces.push(mcTr(reasons[reason]));
     }
     if(row?.quality==="mixed_price_basis_or_currency")pieces.push(mcTr("Mixed price basis or currency"));
-    if(row?.basis)pieces.push(mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[row.basis]||row.basis));
+    if(row?.basis)pieces.push(mcPriceBasis(row.basis));
     note.textContent=pieces.join(" · ")||mcTr("Unknown");
     line.append(note);container.append(line);
   }
   async loadFinanceDay(view,day){
+    this._folds["finance:sessions"]=true;
     const generation=(view.generation||0)+1;
     view.generation=generation;view.loading=true;view.error="";view.history=null;view.sessionDraft=null;
     this.render();
@@ -4423,7 +4664,6 @@ class RobotixMultiChargeCard extends HTMLElement {
       Number.isFinite(row?.observed_energy_kwh)&&row.observed_seconds>0?row.observed_energy_kwh:null;
     const amount=row=>Number.isFinite(row?.cost??row?.covered_cost)&&/^[A-Z]{3}$/.test(row?.currency||"")&&row.basis?
       row.cost??row.covered_cost:null;
-    const basisName=basis=>mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[basis]||basis);
     const energyPartial=(owner,row)=>owner.residual||row?.days_partial>0||
       row?.days_available<row?.days_expected||row?.observed_seconds+0.001<row?.expected_seconds||
       (dimension==="asset"&&row?.unattributed_energy_kwh>0.000001);
@@ -4484,7 +4724,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     let anyCost=false;
     for(const [currency,bases] of signatures){
       const series=displayed.flatMap(owner=>[...bases].map(basis=>({
-        name:owner.label+" · "+basisName(basis),color:owner.color,
+        name:owner.label+" · "+mcPriceBasis(basis),color:owner.color,
         data:points(owner,row=>row?.currency===currency&&row?.basis===basis?amount(row):null,costPartial)
       })));
       anyCost=renderChart(mcTr("Charging cost")+" · "+currency,currency,series)||anyCost;
@@ -4536,8 +4776,21 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(view.group===value)button.className="active";button.setAttribute("aria-pressed",String(view.group===value));groupButtons.append(button);
     }
     container.append(groupButtons);
-    if(!total){container.append(mcEl("p","muted small",mcTr("No data")));this.financeSessions(container,view,kind,id,period,source);return;}
-    this.financePeriodRow(container,"Site total",total);
+    if(!total){container.append(mcEl("p","muted small",mcTr("No data")));const sessions=mcEl("div");this.financeSessions(sessions,view,kind,id,period,source);this.disclosure(container,"finance:sessions","Charging sessions",sessions,view.day||"");return;}
+    const totals=mcEl("div","grid finance-totals");
+    const basis=mcPriceBasis(total.basis);
+    const energyPartial=total.days_partial>0||total.days_available<total.days_expected||
+      total.expected_seconds>total.observed_seconds+0.001;
+    const mixed=total.quality==="mixed_price_basis_or_currency";
+    const quality=mixed?mcTr("Mixed price basis or currency"):
+      total.cost==null||energyPartial?mcTr("Partial coverage"):"";
+    totals.append(mcMetric("Energy",this.financeEnergy(total),energyPartial?mcTr("Partial coverage"):""),
+      mcMetric("Charging cost",this.financeAmount(total),mixed?quality:basis),
+      mcMetric("Average charging price",mcPlanRate(total.average_price_per_kwh,total.currency)||"—",basis),
+      mcMetric("Priced energy",Number.isFinite(total.covered_energy_kwh)?total.covered_energy_kwh.toFixed(2)+" kWh":"—"));
+    container.append(totals);
+    const coverage=mcEl("div");this.financePeriodRow(coverage,"Site total",total);
+    this.disclosure(container,"finance:coverage","Data quality",coverage,quality||basis);
     if(range)container.append(mcEl("p","muted small",mcTr("Finance snapshot")+" · "+mcTime(range.snapshot_at,this._data.timezone)));
     if(view.group!=="total"){
       const owners=source.period_costs?.[view.group]||{};
@@ -4584,7 +4837,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
       this.disclosure(container,"finance:time-breakdown","Details",timeline);
     }
-    this.financeSessions(container,view,kind,id,period,source);
+    const sessions=mcEl("div");this.financeSessions(sessions,view,kind,id,period,source);
+    this.disclosure(container,"finance:sessions","Charging sessions",sessions,view.day||"");
   }
   openFinance(kind,id,day=null){
     if(!this.guardDraftNavigation())return;
@@ -4650,7 +4904,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
   }
   planCostLine(container,row,label){
-    mcPair(container,mcTr(label),this.formatCost(row));
+    const energy=Number.isFinite(row.energy_kwh)?row.energy_kwh.toFixed(2)+" kWh":mcTr("Unknown");
+    mcPair(container,mcTr(label),energy+" · "+this.formatCost(row));
   }
   sessionMetrics(container,row,observed,omitCost=false){
     const num=(v,unit,dec=2)=>typeof v==="number"&&Number.isFinite(v)?v.toFixed(dec)+" "+unit:mcTr("Unknown");
@@ -4728,33 +4983,43 @@ class RobotixMultiChargeCard extends HTMLElement {
       host.replaceChildren(panel);
     });
   }
+  chargerElectricalEvidence(card,charger){
+    // Native metadata, configured preferences and effective operating limits
+    // are separate evidence. Read-only users can inspect each without an
+    // edit route, and a missing effective range never falls back to nominal.
+    const setup=this._data.charger_setup?.[charger.id]||{};
+    const bounds=setup.effective_current||{};
+    if(charger.kind==="variable_current"){
+      const format=b=>b?.min_current_a!=null&&b?.max_current_a!=null?
+        b.min_current_a+"–"+b.max_current_a+" A"+(b.current_step_a!=null?" · "+b.current_step_a+" A step":""):mcTr("Unknown");
+      mcPair(card,"Effective current range",format(bounds));
+      mcPair(card,"Operating current range",format(setup.operating_current));
+      const range=setup.operating_power_kw;
+      mcPair(card,"Operating power range",Number.isFinite(range?.min)&&Number.isFinite(range?.max)?
+        range.min.toFixed(2)+"–"+range.max.toFixed(2)+" kW":mcTr("Unknown"));
+      if(setup.current_capability_reason)mcPair(card,"Reason",mcReason(setup.current_capability_reason));
+      if(setup.missing_electrical?.length)
+        card.append(mcEl("p","plan-caution",mcTr("Check charger phases and voltage")+" · "+
+          setup.missing_electrical.map(f=>mcTr(MC_OWNER_NAMES[f]||f)).join(", ")));
+      mcPair(card,"Native device current range",format(setup.native_current));
+      mcPair(card,"Configured current range",format(setup.configured_current));
+      if(setup.native_current?.max_current_a!=null&&setup.configured_current?.max_current_a>setup.native_current.max_current_a)
+        card.append(mcEl("p","plan-caution","Configured maximum exceeds native hardware range; correct the setting."));
+    }
+    // Wiring and circuit declarations belong to the Charger, not native
+    // current metadata. Show the runtime projection without a browser conversion.
+    const electrical=setup.effective_electrical||{};
+    for(const field of ["phase_count","voltage_v","phase_ids","circuit_id","circuit_limit_a","fixed_current_a"]){
+      if(field==="fixed_current_a"&&charger.kind==="variable_current")continue;
+      mcPair(card,MC_OWNER_NAMES[field],mcOwnerReadValue(electrical[field],field,this._data.timezone));
+    }
+  }
   chargerSetup(card,charger,showEntry=true){
     const setup=this._data.charger_setup?.[charger.id];
     if(!setup)return;
     const key="charger:"+charger.id+":setup";
     const proposal=setup.proposed_missing||{};
     const fields=Object.keys(proposal);
-    const bounds=setup.effective_current||{};
-    if(charger.kind==="variable_current"){
-      const format=b=>b?.min_current_a!=null&&b?.max_current_a!=null?
-        b.min_current_a+"–"+b.max_current_a+" A"+(b.current_step_a!=null?" · "+b.current_step_a+" A step":""):mcTr("Unknown");
-      mcPair(card,"Effective current range",format(bounds));
-      if(setup.operating_power_kw)mcPair(card,"Operating power range",
-        setup.operating_power_kw.min+"–"+setup.operating_power_kw.max+" kW");
-      const electrical=setup.effective_electrical||{};
-      if(electrical.phase_count!=null&&electrical.voltage_v!=null)
-        mcPair(card,mcTr("Electrical limits & optional sources"),
-          electrical.phase_count+" × "+electrical.voltage_v+" V");
-      if(setup.missing_electrical?.length)
-        card.append(mcEl("p","plan-caution",mcTr("Check charger phases and voltage")+" · "+
-          setup.missing_electrical.map(f=>mcTr(MC_OWNER_NAMES[f]||f)).join(", ")));
-      if(this._editingField===key){
-        mcPair(card,"Native device current range",format(setup.native_current));
-        mcPair(card,"Configured current range",format(setup.configured_current));
-      }
-      if(setup.native_current?.max_current_a!=null&&setup.configured_current?.max_current_a>setup.native_current.max_current_a)
-        card.append(mcEl("p","plan-caution","Configured maximum exceeds native hardware range; correct the setting."));
-    }
     const required=["control_entity","power_entity"];
     if(charger.kind==="variable_current")required.push("current_control_entity","connected_entity");
     const absent=required.filter(f=>!charger[f]);
@@ -4855,6 +5120,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         stateGrid.append(cell);
       }
       const stateDetails=mcEl("div");stateDetails.append(chip,stateGrid);
+      this.chargerElectricalEvidence(stateDetails,c);
       const stateKey="charger:"+c.id+":states";
       if(["charger:"+c.id+":setup","charger:"+c.id+":control_owner"].includes(this._editingField))this._folds[stateKey]=true;
 
@@ -4865,8 +5131,20 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(states.switch_state==="on"&&activity==="Unknown")
         card.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
       this.actualPower(card,c);
-      this.financialSummary(card,"charger",c.id,folds);
+      const powerRange=d.charger_setup?.[c.id]?.operating_power_kw;
+      if(c.kind==="variable_current")mcPair(card,"Operating power range",
+        Number.isFinite(powerRange?.min)&&Number.isFinite(powerRange?.max)?
+          powerRange.min.toFixed(2)+"–"+powerRange.max.toFixed(2)+" kW":mcTr("Unknown"));
+      if(Number.isFinite(c.rated_power_kw))mcPair(card,"Rated power",c.rated_power_kw.toFixed(2)+" kW");
+      // Keep the one native assignment control next to the selected asset's
+      // goal, rather than showing an unidentified battery percentage first.
       this.chargerQuickSelection(card,c);
+      const assignedAsset=(d.configuration.assets||[]).find(asset=>asset.id===c.asset);
+      if(assignedAsset){
+        this.vehicleSummary(card,assignedAsset,c);
+        this.goalAssessment(card,assignedAsset,c);
+      }
+      this.financialSummary(card,"charger",c.id,folds);
       if(this.canEditSettings()){
         stateDetails.append(mcButton(mcTr("Change activation"),()=>{
           if(this._unsavedInput)return;
@@ -4909,9 +5187,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         detail.append(mcEl("h4","",mcTr("Physical Charger & verified sources")));
         if(states.switch_state==="on"||(obs.power_kw?.quality==="ok"&&obs.power_kw.value>0.05))
           detail.append(mcEl("p","plan-caution",mcTr("Stop charging with the current owner before changing activation")));
-        const bounds=d.charger_setup?.[c.id]?.effective_current||c;
-        mcPair(detail,"Current range",bounds.min_current_a!=null&&bounds.max_current_a!=null?
-          bounds.min_current_a+"–"+bounds.max_current_a+" A":"Unknown");
+        // Technical details already expose qualified native/configured/
+        // effective current evidence. This owner editor retains all settings.
         mcPair(detail,"Source state",obs.power_kw?mcTr(obs.power_kw.quality==="ok"?"Ready":"Unavailable"):"Unknown");
         const actual=(d.command_outcomes||{})[c.id]||{};
         mcPair(detail,"Status",mcTr(actual.status==="confirmed"?"Confirmed":actual.status==="rejected"?"Rejected":actual.status==="execution_unknown"?"Unavailable":"No action"));
@@ -5036,9 +5313,9 @@ class RobotixMultiChargeCard extends HTMLElement {
     const diagnostics=mcEl("div");
     const tariff=d.observations?.sources||{};
     mcPair(diagnostics,"Forecast source",tariff.tariff_source?mcEntityReference(tariff.tariff_source):mcTr("Not set"));
-    mcPair(diagnostics,"Forecast intervals",tariff.tariff_slot_count??0);
+    mcPair(diagnostics,"Forecast intervals",Number.isInteger(tariff.tariff_slot_count)?tariff.tariff_slot_count:mcTr("Unknown"));
     mcPair(diagnostics,"Prices available until",tariff.tariff_coverage_until?mcTime(tariff.tariff_coverage_until,d.timezone):mcTr("Unknown"));
-    mcPair(diagnostics,"Forecast price basis",tariff.tariff_basis||mcTr("Unknown"));
+    mcPair(diagnostics,"Forecast price basis",mcPriceBasis(tariff.tariff_basis));
     mcPair(diagnostics,"Tariff",mcReason(tariff.tariff_quality));
     if(tariff.tariff_tomorrow_quality)mcPair(diagnostics,"Tomorrow",tariff.tariff_tomorrow_quality==="OK"?mcTr("Ready"):mcReason(tariff.tariff_tomorrow_quality));
     mcPair(diagnostics,"Solar",mcReason(tariff.solar_quality));
@@ -5049,8 +5326,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       ["current_export_price","Current export price",""]
     ]){
       const reading=tariff[field];
-      mcPair(diagnostics,label,reading?.quality==="ok"||reading?.quality==="OK"?
-        String(reading.value)+(unit?" "+unit:""):mcTr("Unknown"));
+      const qualified=["ok","OK"].includes(reading?.quality)&&Number.isFinite(reading?.value);
+      const value=qualified?(unit?reading.value+" "+unit:mcPlanRate(reading.value,reading.currency)||mcTr("Unknown")):
+        mcObservationMissing(reading);
+      mcPair(diagnostics,label,value);
+      if(!qualified&&reading?.reason)mcPair(diagnostics,"Reason",mcReason(reading.reason));
     }
     this.disclosure(container,"controller:integrations","Integrations",diagnostics);
     this.disclosure(container,"controller:expert","Complete object settings & sources",expert);
