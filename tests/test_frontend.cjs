@@ -2689,13 +2689,13 @@ async function main(){
   assert.ok(planText.includes("Indicative charging cost")&&planText.includes("2.00 kWh")&&planText.includes("Spot price"));
   let assignment;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-plan-assignment")==="drive")assignment=n;});
   assert.ok(assignment,"Unassigned Charger has a contextual recovery action");
-  const writesBefore=goalWrites.length;
+  const assignmentWritesBefore=goalWrites.length;
   assignment.click();
   assert.equal(actionable._tab,"Chargers");
   assert.equal(actionable._editingField,"charger:drive:asset");
   let nativeSelect;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-quick-assignment")==="drive")nativeSelect=n;});
   assert.ok(nativeSelect,"Recovery reuses the native assignment control");
-  assert.equal(goalWrites.length,writesBefore);
+  assert.equal(goalWrites.length,assignmentWritesBefore);
   actionable._editingField="";
   goalData.configuration.chargers[0].asset=assigned;
   delete goalData.view_planned_cost;delete goalData.view_indicative_cost;
