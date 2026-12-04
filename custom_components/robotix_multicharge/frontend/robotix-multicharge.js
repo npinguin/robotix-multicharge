@@ -361,7 +361,6 @@ for(const [locale,label] of Object.entries({"nl":"Actueel laadpaalvermogen","fr"
 const MC_MODES = ["Automatic", "Solar", "Economy", "Ready By", "Force Charge", "Off"];
 const MC_STYLE = [
   ":host{display:block;color:var(--primary-text-color,#20252b);font:inherit}",
-  ".finance-totals{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}.finance-totals .value{overflow-wrap:anywhere}.owner-group>summary{overflow-wrap:anywhere}.owner-summary-count{display:inline-block;max-width:100%;overflow-wrap:anywhere}.root{container-type:inline-size}@container(max-width:600px){.topic-actions>button,.site-actions>button,.topic-actions.charge-controls>button{min-height:44px}.finance-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.goal-controls,.settings-grid{grid-template-columns:1fr}.dashboard-edit-actions>button{min-height:44px}}",
   ".root{background:var(--ha-card-background,var(--card-background-color,#fff));border:1px solid var(--divider-color,#e5e7eb);border-radius:14px;padding:20px;box-shadow:0 1px 4px #0000000b}",
   ".heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.heading-brand{display:flex;align-items:center;gap:10px;min-width:0}.heading-brand img{display:block;width:40px;height:40px;flex:0 0 40px;object-fit:contain;border-radius:4px}",
   "h2{font-size:20px;font-weight:650;line-height:1.4;margin:0 0 8px}h3{font-size:15px;font-weight:600;margin:0}p{margin:5px 0;line-height:1.5}",
@@ -417,7 +416,9 @@ const MC_STYLE = [
   ".quick-assignment{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 0}.quick-assignment label{font-weight:600;font-size:13px}.quick-vehicle-select{flex:1;min-width:155px;max-width:360px;min-height:38px;background:var(--card-background-color,#fff);color:var(--primary-text-color,#1f2937);border:1px solid var(--divider-color,#d6dce4);border-radius:8px;padding:6px 12px;cursor:pointer}.quick-vehicle-select:disabled{opacity:.65;cursor:default}",
   ".quick-owner-panel{margin:12px 0}.quick-owner-line{display:grid;grid-template-columns:minmax(140px,1fr) minmax(210px,2fr) minmax(110px,1fr);align-items:center;gap:16px;padding:7px 0;border-bottom:1px solid var(--divider-color,#e7e9ed)}.quick-owner-line:last-child{border-bottom:0}.quick-owner-line .quick-assignment{margin:0;padding:3px 0}.quick-owner-line .quick-assignment label{display:none}.mc-apex{position:relative;isolation:isolate;min-height:165px;max-width:100%;overflow:hidden}.mc-apex svg{min-width:0!important}.mc-apex .apexcharts-legend{position:absolute;max-width:100%;overflow:hidden}.combined-plan .mc-apex{min-height:290px}",
   "@media(max-width:650px){.quick-owner-line{grid-template-columns:1fr;gap:3px}.quick-owner-line .quick-vehicle-select{max-width:none}.quick-assignment{align-items:flex-start}.quick-assignment label{flex:0 0 100%}}",
-  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled),button[data-mc-charging-options][data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}"
+  ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled),button[data-mc-charging-options][data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}",
+  ".finance-totals{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}.finance-totals .value{overflow-wrap:anywhere}.owner-group>summary{overflow-wrap:anywhere}.owner-summary-count{display:inline-block;max-width:100%;overflow-wrap:anywhere}.root{container-type:inline-size}",
+  "@container(max-width:600px){.tabs{display:flex;overflow-x:auto;flex-wrap:nowrap}.tabs button{white-space:nowrap;flex-shrink:0;min-height:44px}.topic-card .topic-actions>button,.site-actions>button,.topic-actions.charge-controls>button,.topic-card .topic-actions.planning-controls>button,.dashboard-edit-actions>button{min-height:44px}.finance-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-totals .metric .value{font-size:16px}.goal-controls,.settings-grid{grid-template-columns:1fr}.owner-inventory[data-owner-editor] .owner-fields{grid-template-columns:1fr}.finance-session-controls .field{flex-basis:100%}.owner-field button:not(.entity-reference){min-height:44px}.goal-summary-values{overflow-wrap:anywhere}.owner-group>summary:focus-visible{outline:2px solid var(--primary-color,#1976d2);outline-offset:-2px}}"
 ].join("");
 
 function mcEl(tag, css, text) {
@@ -1210,11 +1211,10 @@ for(const [locale,entries] of Object.entries({"nl":{"Manual charging overrides t
 // Native entity controls and Options Flow below stay the only real writers.
 const MC_OWNER_GROUPS = {
   controller: [
-    ["Charging site",[
-      "id","name","plan_label_mode","plan_color_by","show_indicative_forecast"
-    ]],
+    ["Charging site",["id","name"]],
     ["Charging strategy",["mode"]],
     ["Safety & limits",["max_parallel","max_power_kw","power_adjustment_interval_minutes","phase_limits_a"]],
+    ["Dashboard preferences",["plan_label_mode","plan_color_by","show_indicative_forecast"]],
     ["Sources & bindings",[
       "price_entity","current_price_entity","export_price_entity",
       "solar_entity","solar_source_kind","solar_power_entity",
@@ -1411,6 +1411,15 @@ for(const [locale,labels] of Object.entries({
   de:["Mindestplanungsleistung","Maximal reservierte Leistung","Negativer Preis","Aufholen bis zur Frist"],
   es:["Potencia mínima de planificación","Potencia máxima reservada","Precio negativo","Recuperación del plazo"]
 }))for(const [i,key] of ["Minimum planning power","Maximum reserved power","Negative tariff","Deadline recovery"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Dashboardvoorkeuren","Gegevenskwaliteit","Laadsessies","Geen prijsgrens"],
+  fr:["Préférences d’affichage","Qualité des données","Sessions de recharge","Sans limite de prix"],
+  da:["Visningsindstillinger","Datakvalitet","Ladesessioner","Ingen prisgrænse"],
+  nb:["Visningsinnstillinger","Datakvalitet","Ladeøkter","Ingen prisgrense"],
+  sv:["Visningsinställningar","Datakvalitet","Laddsessioner","Ingen prisgräns"],
+  de:["Anzeigeeinstellungen","Datenqualität","Ladesitzungen","Keine Preisgrenze"],
+  es:["Preferencias de pantalla","Calidad de datos","Sesiones de carga","Sin límite de precio"]
+}))for(const [i,key] of ["Dashboard preferences","Data quality","Charging sessions","No price limit"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
@@ -3308,12 +3317,22 @@ class RobotixMultiChargeCard extends HTMLElement {
       fields.forEach(field=>renderField(fieldsNode,field));
       if(this._folds[key]===undefined&&(this._detailLevel==="Expert"||groups[0]?.[0]===title||this._detailLevel==="Advanced"&&!/sources|hardware/i.test(title)))this._folds[key]=true;
       const summaryFields=scope==="controller"?
-        ["name","mode","max_parallel","max_power_kw","power_adjustment_interval_minutes","plan_label_mode","plan_color_by"]:
-        scope==="asset"?["kind","target_soc","requested_kwh","ready_by","ready_by_repeat","maximum_price_per_kwh","capacity_kwh","max_charge_kw"]:
+        ["name","mode","max_parallel","max_power_kw","power_adjustment_interval_minutes","plan_label_mode","plan_color_by","show_indicative_forecast"]:
+        scope==="asset"?["kind","target_soc","requested_kwh","requested_duration_minutes","requested_budget_amount","ready_by","ready_by_repeat","capacity_kwh","max_charge_kw"]:
         ["kind","control_owner","rated_power_kw","phase_count","voltage_v"];
       const hints=fields.filter(field=>summaryFields.includes(field)&&record[field]!=null).slice(0,3).map(field=>
-        field==="maximum_price_per_kwh"?(mcPlanRate(record[field],record.price_currency)||mcOwnerReadValue(record[field],field,this._data?.timezone)):
+        field==="max_parallel"?record[field]+" "+mcTr("chargers"):
+          field==="requested_budget_amount"?record[field]+" "+(record.requested_budget_currency||"EUR"):
           mcOwnerReadValue(record[field],field,this._data?.timezone));
+      if(scope==="asset"&&title==="Price & charging decisions"){
+        const cap=record.maximum_price_per_kwh;
+        hints.push(cap==null?mcTr("No price limit"):mcPlanRate(cap,record.price_currency)||mcTr("Unknown"));
+        const priority=record.priority??this._data?.asset_policy_defaults?.priority;
+        if(Number.isFinite(priority))hints.push(mcTr("Vehicle charging priority")+" "+priority);
+        const kind=record.opportunistic_kind??this._data?.asset_policy_defaults?.opportunistic_kind;
+        if(kind&&kind!=="off")hints.push(mcTr("Opportunistic strategy")+" "+kind+
+          (Number.isFinite(record.opportunistic_level_pct)?" · "+record.opportunistic_level_pct+"%":""));
+      }
       if(!hints.length&&fields.some(field=>MC_EDIT_SOURCE_DOMAINS[field]))
         hints.push(fields.filter(field=>MC_EDIT_SOURCE_DOMAINS[field]&&record[field]).length+" "+mcTr("configured fields"));
       const section=this.disclosure(wrapper,key,title,fieldsNode,hints.join(" · "));
@@ -4685,16 +4704,19 @@ class RobotixMultiChargeCard extends HTMLElement {
     container.append(groupButtons);
     if(!total){container.append(mcEl("p","muted small",mcTr("No data")));const sessions=mcEl("div");this.financeSessions(sessions,view,kind,id,period,source);this.disclosure(container,"finance:sessions","Charging sessions",sessions,view.day||"");return;}
     const totals=mcEl("div","grid finance-totals");
-    totals.append(mcMetric("Energy",this.financeEnergy(total)),
-      mcMetric("Charging cost",this.financeAmount(total)),
-      mcMetric("Average charging price",mcPlanRate(total.average_price_per_kwh,total.currency)||"—"),
+    const basis=mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[total.basis]||total.basis||"Unknown");
+    const energyPartial=total.days_partial>0||total.days_available<total.days_expected||
+      total.expected_seconds>total.observed_seconds+0.001;
+    const mixed=total.quality==="mixed_price_basis_or_currency";
+    const quality=mixed?mcTr("Mixed price basis or currency"):
+      total.cost==null||energyPartial?mcTr("Partial coverage"):"";
+    totals.append(mcMetric("Energy",this.financeEnergy(total),energyPartial?mcTr("Partial coverage"):""),
+      mcMetric("Charging cost",this.financeAmount(total),mixed?quality:basis),
+      mcMetric("Average charging price",mcPlanRate(total.average_price_per_kwh,total.currency)||"—",basis),
       mcMetric("Priced energy",Number.isFinite(total.covered_energy_kwh)?total.covered_energy_kwh.toFixed(2)+" kWh":"—"));
     container.append(totals);
     const coverage=mcEl("div");this.financePeriodRow(coverage,"Site total",total);
-    this.disclosure(container,"finance:coverage","Details",coverage,
-      total.quality==="mixed_price_basis_or_currency"?mcTr("Mixed price basis or currency"):
-        total.cost==null||total.days_partial>0||total.days_available<total.days_expected||total.expected_seconds>total.observed_seconds+0.001?mcTr("Partial coverage"):
-        mcTr(({effective:"Effective price",spot:"Spot price",variable_reference:"Variable reference price"})[total.basis]||total.basis||"Unknown"));
+    this.disclosure(container,"finance:coverage","Data quality",coverage,quality||basis);
     if(range)container.append(mcEl("p","muted small",mcTr("Finance snapshot")+" · "+mcTime(range.snapshot_at,this._data.timezone)));
     if(view.group!=="total"){
       const owners=source.period_costs?.[view.group]||{};

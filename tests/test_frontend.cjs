@@ -2594,6 +2594,30 @@ async function main(){
   electricalCard.render();technical=null;visit(electricalCard.shadowRoot,node=>{if(node.getAttribute("data-disclosure")==="charger:drive:states")technical=node;});
   assert.ok(content(technical).includes("Unknown")&&!content(technical).includes("6–15 A"));
   electricalCard.disconnectedCallback();
+  // Display preferences remain in the one typed controller form, while
+  // the saved price/priority/opportunity summary is meaningful when closed.
+  actionable._tab="Settings";actionable._detailLevel="Basic";actionable.render();
+  const controller=ownerDraft(actionable.shadowRoot,"controller:site");
+  let preferences;visit(controller,node=>{if(node.getAttribute("data-owner-group")==="controller:site:Dashboard preferences")preferences=node;});
+  assert.ok(preferences&&ownerDraftField(preferences,"controller:site:plan_label_mode"));
+  assert.ok(ownerDraftField(preferences,"controller:site:show_indicative_forecast"));
+  actionable._tab="Chargeable Assets";actionable._open="asset:car";actionable.render();
+  let decisions;visit(actionable.shadowRoot,node=>{if(node.getAttribute("data-owner-group")==="asset:car:Price & charging decisions")decisions=node;});
+  assert.ok(decisions&&!decisions.open&&content(decisions.children[0]).includes("0.50")&&content(decisions.children[0]).includes("type2"));
+  // Financial qualification is visible before the data-quality fold opens.
+  actionable._data.period_costs={controller:{site:{today:{observed_energy_kwh:2,observed_seconds:60,
+    expected_seconds:120,cost:null,covered_cost:-0.15,covered_energy_kwh:1,currency:"EUR",
+    basis:"variable_reference",average_price_per_kwh:-0.15}}}};
+  actionable._financeView={period:"today",group:"total",owner:""};
+  actionable._tab="Finance & Consumption";actionable.render();
+  let financeTotals,quality;visit(actionable.shadowRoot,node=>{
+    if(node.className==="grid finance-totals")financeTotals=node;
+    if(node.getAttribute("data-disclosure")==="finance:coverage")quality=node;
+  });
+  assert.ok(financeTotals&&content(financeTotals).includes("Variable reference price")&&
+    content(financeTotals).includes("Partial coverage")&&content(financeTotals).includes("2.00 kWh")&&
+    content(financeTotals).includes("1.00 kWh"));
+  assert.ok(quality&&!quality.open&&content(quality.children[0]).includes("Data quality"));
   actionable.disconnectedCallback();
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }
