@@ -4549,7 +4549,7 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
 
 @pytest.mark.asyncio
 async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
-    hass: HomeAssistant, hass_ws_client, freezer,
+    hass: HomeAssistant, hass_ws_client, hass_access_token, freezer,
 ):
     """Native WebSocket readback of the exact applied cap, not a UI estimate.
 
@@ -4563,7 +4563,12 @@ async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
     local_day = datetime(2026, 12, 1, tzinfo=zone)
     midnight = local_day.astimezone(timezone.utc)
     at = midnight + timedelta(hours=12)
+    # Authenticate the real fixture user at the original clock, then issue
+    # a native access token at the deterministic planning clock.
+    refresh_token = hass.auth.async_validate_access_token(hass_access_token)
+    assert refresh_token is not None
     freezer.move_to(at)
+    access_token = hass.auth.async_create_access_token(refresh_token)
     source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
     installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
     if not installed.exists():
@@ -4616,7 +4621,7 @@ async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
     entry.add_to_hass(hass)
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
-    client = await hass_ws_client(hass)
+    client = await hass_ws_client(hass, access_token=access_token)
     request_id = 810
 
     async def ws(kind, **fields):
@@ -4642,51 +4647,53 @@ async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
         assert after["configuration_revision"] == result["result"]["expected_revision"]
         return after
 
-    before = await read()
-    goal = before["goal_assessments"]["drive"]
-    assert goal["reason"] == "PRICE_LIMIT_BLOCKED"
-    assert goal["conditional"] is True
-    assert goal["configured_price_cap"] == pytest.approx(0.35)
-    assert goal["effective_price_cap"] == pytest.approx(0.27)
-    assert goal["price_currency"] == "EUR"
-    assert goal["planned_grid_kwh"] == pytest.approx(1.0)
-    assert goal["shortfall_grid_kwh"] == pytest.approx(2.0)
-    assert before["slots"] == []
+    try:
+        before = await read()
+        goal = before["goal_assessments"]["drive"]
+        assert goal["reason"] == "PRICE_LIMIT_BLOCKED"
+        assert goal["conditional"] is True
+        assert goal["configured_price_cap"] == pytest.approx(0.35)
+        assert goal["effective_price_cap"] == pytest.approx(0.27)
+        assert goal["price_currency"] == "EUR"
+        assert goal["planned_grid_kwh"] == pytest.approx(1.0)
+        assert goal["shortfall_grid_kwh"] == pytest.approx(2.0)
+        assert before["slots"] == []
 
-    # Merely raising the configured ceiling does not remove a stricter
-    # opportunistic threshold. The displayed reason must remain truthful.
-    raised = await save(before, {"maximum_price_per_kwh": 0.5})
-    goal = raised["goal_assessments"]["drive"]
-    assert goal["configured_price_cap"] == pytest.approx(0.5)
-    assert goal["effective_price_cap"] == pytest.approx(0.27)
-    assert goal["reason"] == "PRICE_LIMIT_BLOCKED"
+        # Merely raising the configured ceiling does not remove a stricter
+        # opportunistic threshold. The displayed reason must remain truthful.
+        raised = await save(before, {"maximum_price_per_kwh": 0.5})
+        goal = raised["goal_assessments"]["drive"]
+        assert goal["configured_price_cap"] == pytest.approx(0.5)
+        assert goal["effective_price_cap"] == pytest.approx(0.27)
+        assert goal["reason"] == "PRICE_LIMIT_BLOCKED"
 
-    rejected = await ws("update_settings", scope="asset", target_id="car",
-                        changes={"opportunistic_kind": "off"}, structural=True,
-                        expected_revision=before["configuration_revision"])
-    assert not rejected["success"], rejected
-    unchanged = await read()
-    assert unchanged["configuration_revision"] == raised["configuration_revision"]
-    assert unchanged["goal_assessments"]["drive"]["effective_price_cap"] == pytest.approx(0.27)
+        rejected = await ws("update_settings", scope="asset", target_id="car",
+                            changes={"opportunistic_kind": "off"}, structural=True,
+                            expected_revision=before["configuration_revision"])
+        assert not rejected["success"], rejected
+        unchanged = await read()
+        assert unchanged["configuration_revision"] == raised["configuration_revision"]
+        assert unchanged["goal_assessments"]["drive"]["effective_price_cap"] == pytest.approx(0.27)
 
-    # Explicit second preference change, followed by genuine native
-    # Config Entry readback and recomputation by the same planner.
-    after = await save(raised, {"opportunistic_kind": "off"})
-    goal = after["goal_assessments"]["drive"]
-    assert goal["effective_price_cap"] == pytest.approx(0.5)
-    assert goal["status"] == "achievable"
-    assert goal["conditional"] is True
-    assert goal["shortfall_grid_kwh"] == pytest.approx(0.0)
-    assert entry.options["configuration"]["assets"][0]["opportunistic_kind"] == "off"
-    assert after["slots"] == []
-    assert commands == []
-    assert hass.states.get("switch.policy_drive").state == "off"
+        # Explicit second preference change, followed by genuine native
+        # Config Entry readback and recomputation by the same planner.
+        after = await save(raised, {"opportunistic_kind": "off"})
+        goal = after["goal_assessments"]["drive"]
+        assert goal["effective_price_cap"] == pytest.approx(0.5)
+        assert goal["status"] == "achievable"
+        assert goal["conditional"] is True
+        assert goal["shortfall_grid_kwh"] == pytest.approx(0.0)
+        assert entry.options["configuration"]["assets"][0]["opportunistic_kind"] == "off"
+        assert after["slots"] == []
+        assert commands == []
+        assert hass.states.get("switch.policy_drive").state == "off"
 
-    assert await hass.config_entries.async_reload(entry.entry_id)
-    await hass.async_block_till_done()
-    reopened = await read()
-    assert reopened["configuration_revision"] == after["configuration_revision"]
-    assert reopened["goal_assessments"]["drive"]["effective_price_cap"] == pytest.approx(0.5)
-    assert commands == []
-    await client.close()
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        reopened = await read()
+        assert reopened["configuration_revision"] == after["configuration_revision"]
+        assert reopened["goal_assessments"]["drive"]["effective_price_cap"] == pytest.approx(0.5)
+        assert commands == []
+    finally:
+        await client.close()
     assert await hass.config_entries.async_unload(entry.entry_id)

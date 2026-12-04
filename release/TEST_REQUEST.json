@@ -1,9 +1,9 @@
 {
-  "status": "HOLD",
+  "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
   "expected_tag": "v0.1.45",
   "precompile": false,
-  "qualification_scope": "Approved 4 December 2026 six-tab human-first UX and omnidevice batch (at least 29/30 observable tab criteria and every mandatory common, safety, permission, retained-functionality and maximum-three-native-disclosure-depth gate). Shared actionable goal assessment, qualified effective price cap and Ready By chart annotations, native owner editors, compact preferences, honest source and electrical evidence, and qualified finance. Existing planner, physical writer, Config Entry, identities, native entities, history and contracts retained. Exact source, installed HA, Chromium, shipped archive and native backup/restore gates. Candidate prepared for qualification; version-specific publication authorization is not yet recorded.",
+  "qualification_scope": "Approved 4 December 2026 six-tab human-first UX and omnidevice batch (at least 29/30 observable tab criteria and every mandatory common, safety, permission, retained-functionality and maximum-three-native-disclosure-depth gate). Shared actionable goal assessment, qualified effective price cap and Ready By chart annotations, native owner editors, compact preferences, honest source and electrical evidence, and qualified finance. Existing planner, physical writer, Config Entry, identities, native entities, history and contracts retained. Exact source, installed HA, Chromium, shipped archive and native backup/restore gates. Owner instruction 4 December 2026: proceed through release TEST v0.1.45, conditional on all existing exact-candidate and exact-main gates passing.",
   "limitations": "TEST only, not STABLE or physical commissioning. Provider recovery, real site Recorder reconciliation and workload, iPad/Safari, physical EVSE/readback, endurance, independent installed consumer and remaining parity acceptance are separate. No site mapping or writer transfer. Roll back using v0.1.44 and the matching pre-upgrade native HA backup; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
     "tag": "v0.1.44",
