@@ -153,7 +153,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         if (row.get("proof") != expected or not 1 <= row.get("maxDepth", 99) <= 3
                 or not all(row.get(key) is True for key in (
                     "primaryVisible", "retained", "rotated", "restored",
-                    "navigationRetained", "cancelled", "rejected", "saved"))
+                    "navigationRetained", "cancelled", "rejected", "saved", "filterApplied"))
                 or row.get("commands") != 0):
             raise AssertionError(f"{label}: responsive six-tab/depth/guarded editing failed: {row}")
         print(f"BROWSER PASS {label}: 18 view/depth combinations, maximum native fold depth {row['maxDepth']}, visible daily actions, rotation and guarded edit")

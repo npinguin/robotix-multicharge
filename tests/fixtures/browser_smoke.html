@@ -767,13 +767,22 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const rejected=visible(form())&&form().querySelector("input").value==="0.5"&&writes===1;
     reject=false;button("Save").click();await new Promise(resolve=>setTimeout(resolve,120));
     const saved=writes===2&&a.maximum_price_per_kwh===0.5&&fold().textContent.includes("Goal achievable by deadline");
-    if(![retained,rotated,restored,navigationRetained,cancelled,rejected,saved].every(Boolean)||commands)
-      throw Error("Guarded contextual edit failed: "+JSON.stringify({retained,rotated,restored,navigationRetained,cancelled,rejected,saved,writes,commands}));
+    await clickTab("Charging Plan");
+    const range=()=>root.querySelector('[data-mc-view-select="range"]');
+    const original=range();
+    original.focus();original.value="asset:"+a.id;
+    original.dispatchEvent(new Event("input",{bubbles:true}));
+    original.dispatchEvent(new Event("change",{bubbles:true}));
+    await new Promise(resolve=>setTimeout(resolve,480));
+    const filterApplied=card._filter==="asset:"+a.id&&card._queryScope==="asset:"+a.id&&
+      range()?.value==="asset:"+a.id&&!original.isConnected&&!card._unsavedInput;
+    if(![retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied].every(Boolean)||commands)
+      throw Error("Guarded contextual edit failed: "+JSON.stringify({retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied,writes,commands}));
     document.getElementById("smoke-result").textContent=JSON.stringify({
       view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
       documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
-      proof,maxDepth,primaryVisible,retained,rotated,restored,navigationRetained,cancelled,rejected,saved,commands
+      proof,maxDepth,primaryVisible,retained,rotated,restored,navigationRetained,cancelled,rejected,saved,filterApplied,commands
     });return;
   }
   if(view==="goal"){

@@ -1464,7 +1464,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._liveUpdates=[];
     this.shadowRoot.addEventListener("input",event=>{
       const tag=String(event?.target?.tagName||"").toUpperCase();
-      if(["INPUT","SELECT","TEXTAREA"].includes(tag))this._unsavedInput=true;
+      if(["INPUT","SELECT","TEXTAREA"].includes(tag)&&
+          event.target?.getAttribute?.("data-mc-view-select")==null)this._unsavedInput=true;
     },true);
     this._tab="Overview";
     this._day="today";
@@ -1568,10 +1569,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       (configuration?.assets||[]).some(x=>filter==="asset:"+x.id);
   }
   selectViewRange(day,filter=this._filter){
+    if(!this.guardDraftNavigation())return false;
     this._day=day;this._filter=filter;this._restoredFilter=null;
     this.rememberViewPreferences();
     this._last=0;
     if(this._loading)this._refreshPending=true;else void this.load();
+    return true;
   }
   watchedEntities(){
     const data=this._data||{};
@@ -1613,7 +1616,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         this._goalEditor||this._scheduleEditor||this._windowsOpen)||
       tab==="Charging Plan"&&(this._goalEditor||this._scheduleEditor)||
       tab==="Chargers"&&(this._createCharger||this._goalEditor||this._scheduleEditor)||
-      focused&&(focused.isContentEditable||
+      focused&&focused.getAttribute?.("data-mc-view-select")==null&&
+        (focused.isContentEditable||
         ["INPUT","SELECT","TEXTAREA"].includes(
           String(focused.tagName||"").toUpperCase())));
   }
@@ -2976,6 +2980,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const filter=mcEl("select");
     filter.setAttribute("aria-label","Filter by charger or vehicle");
+    // A view selection is not an unsaved Config Entry edit.
+    filter.setAttribute("data-mc-view-select","range");
     for(const [value,title] of [["","All chargers"],
       ...chargers.map(x=>["charger:"+x.id,x.name]),
       ...cars.map(x=>["asset:"+x.id,x.name+" (vehicle)"])]){
@@ -2983,17 +2989,23 @@ class RobotixMultiChargeCard extends HTMLElement {
       o.selected=this._filter===value;filter.append(o);
     }
     filter.value=this._filter;
-    filter.addEventListener("change",()=>{this.selectViewRange(this._day,filter.value);});
+    filter.addEventListener("change",()=>{
+      if(!this.selectViewRange(this._day,filter.value))filter.value=this._filter;
+    });
     day.append(filter);
     if(this._filter)day.append(mcButton("All chargers",()=>this.selectViewRange(this._day,"")));
     const perspective=mcEl("select");
     perspective.setAttribute("aria-label",mcTr("Group by"));
     perspective.setAttribute("title",mcTr("Group by"));
+    perspective.setAttribute("data-mc-view-select","perspective");
     for(const [value,title] of [["vehicle","Vehicle"],["charger","Charger"]]){
       const option=mcEl("option","",mcTr(title));option.value=value;perspective.append(option);
     }
     perspective.value=mcPlanDimension(d);
-    perspective.addEventListener("change",()=>{this._planPerspective=perspective.value;this.render();});
+    perspective.addEventListener("change",()=>{
+      if(!this.guardDraftNavigation()){perspective.value=mcPlanDimension(d);return;}
+      this._planPerspective=perspective.value;this.render();
+    });
     day.append(perspective);
     container.append(day);
     const visibleCosts=[[d.view_planned_cost,"Planned charging cost"],

@@ -2553,6 +2553,31 @@ async function main(){
   assert.equal(selectedChart.annotations.yaxis[0].y,0.27);
   assert.equal(selectedChart.annotations.yaxis[0].yAxisIndex,selectedChart.yaxis.length-1);
   assert.ok(selectedChart.annotations.xaxis.some(mark=>mark.x===Date.parse(goalData.goal_assessments.drive.deadline)));
+  const planSelect=kind=>{let select;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-mc-view-select")===kind)select=n;});return select;};
+  const rangeSelect=planSelect("range");
+  actionable.shadowRoot.activeElement=rangeSelect;
+  rangeSelect.value="charger:drive";
+  actionable.shadowRoot.events.input({target:rangeSelect});
+  assert.equal(actionable.editingInProgress(),false,"Focused plan filter is navigation, not a settings draft");
+  rangeSelect.events.change();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actionable._queryScope,"charger:drive");
+  assert.notEqual(planSelect("range"),rangeSelect,"Filtered query repaints the actual view");
+  // Select controls do not generate a click on the protected editor buttons.
+  // Both view selectors must still honor the existing dirty-owner guard.
+  let priceEdit;visit(priceSummary(),n=>{if(n.getAttribute("aria-label")==="Edit Maximum price per kWh")priceEdit=n;});
+  priceEdit.click();
+  let planEditor;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-edit-field")==="asset:car:maximum_price_per_kwh")planEditor=n;});
+  const dirtyPrice=find(planEditor,"input");
+  dirtyPrice.value="0.50";dirtyPrice.events.input();
+  const dirtyRange=planSelect("range"),dirtyPerspective=planSelect("perspective"),previousPerspective=dirtyPerspective.value;
+  dirtyRange.value="asset:car";dirtyRange.events.change();
+  dirtyPerspective.value=previousPerspective==="vehicle"?"charger":"vehicle";dirtyPerspective.events.change();
+  assert.equal(actionable._filter,"charger:drive");assert.equal(dirtyRange.value,"charger:drive");
+  assert.equal(dirtyPerspective.value,previousPerspective);
+  assert.equal(find(planEditor,"input").value,"0.50");assert.equal(goalWrites.length,0);
+  find(planEditor,"button","Cancel").click();
+  actionable.shadowRoot.activeElement=null;
   actionable._tab="Overview";actionable._filter="";actionable.render();
   const editCap=()=>{let found;visit(priceSummary(),n=>{if(n.getAttribute("aria-label")==="Edit Maximum price per kWh")found=n;});found.click();};
   editCap();
