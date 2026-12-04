@@ -3859,10 +3859,12 @@ async def test_native_discovery_activation_and_reload_through_websocket(
     assert (proposal["phase_count"], proposal["voltage_v"]) == (1, 230)
     assert not {"min_current_a", "max_current_a", "current_step_a"} & proposal.keys()
     assert initial["charger_setup_draft"]["proposed_missing"] == proposal
+    assert initial["charger_setup"]["native"]["operating_current"] is None
     assert entry.options.get("configuration") is None  # discovery never writes
     saved = await ws("update_settings", scope="charger", target_id="native",
                      structural=True, changes={**proposal, "min_current_a": 6, "max_current_a": 16,
-                                                "current_step_a": 1},
+                                                "current_step_a": 1, "phase_ids": ["L2"],
+                                                "circuit_id": "drive", "circuit_limit_a": 12},
                      expected_revision=initial["configuration_revision"])
     assert saved["success"], saved
     await hass.async_block_till_done()
@@ -3872,6 +3874,11 @@ async def test_native_discovery_activation_and_reload_through_websocket(
     assert setup["configured_current"]["max_current_a"] == 16
     assert setup["native_current"]["max_current_a"] == 32
     assert setup["effective_current"]["max_current_a"] == 16
+    assert setup["operating_current"] == {"min_current_a": 6, "max_current_a": 12, "current_step_a": 1}
+    assert setup["operating_power_kw"]["max"] == pytest.approx(2.76)
+    assert setup["effective_electrical"]["phase_ids"] == ["L2"]
+    assert setup["effective_electrical"]["circuit_id"] == "drive"
+    assert setup["effective_electrical"]["circuit_limit_a"] == 12
     assert "current_control_entity" not in setup["proposed_missing"]
     hass.states.async_set(switch, "on")
     hass.states.async_set(power, "2000", power_attrs)

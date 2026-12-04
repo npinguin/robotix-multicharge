@@ -1442,6 +1442,15 @@ for(const [locale,labels] of Object.entries({
   de:["SoC bis zur Abfahrtszeit halten","Prognoseintervalle","Preise verfügbar bis","Kapazität","Durchgehendes Laden erforderlich","Mindestakkuladestand-Priorität","Start bei niedrigem Akkustand","Start bei niedrigem Preis","Opportunistische Strategie","Fahrzeug-Ladepriorität"],
   es:["Mantener SoC hasta la hora límite","Intervalos previstos","Precios disponibles hasta","Capacidad","Carga continua requerida","Prioridad de batería mínima","Inicio por batería baja","Inicio por precio bajo","Estrategia oportunista","Prioridad de carga del vehículo"]
 }))for(const [i,key] of ["Maintain SoC until Ready By","Forecast intervals","Prices available until","Capacity","Require continuous charging","Minimum battery priority","Early low-battery trigger","Immediate low-price trigger","Opportunistic strategy","Vehicle charging priority"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Bedrijfsstroombereik","Aangesloten fasen","Voedingskring","Kringlimiet","Vaste stroom bij aansluiting","Aantal aangesloten fasen","Nominale spanning"],
+  fr:["Plage de courant de fonctionnement","Phases raccordées","Circuit d’alimentation","Limite du circuit","Courant fixe à la connexion","Nombre de phases raccordées","Tension nominale"],
+  da:["Driftsstrømområde","Tilsluttede faser","Forsyningskreds","Kredsgrænse","Fast strøm ved tilslutning","Antal tilsluttede faser","Nominel spænding"],
+  nb:["Driftsstrømområde","Tilkoblede faser","Forsyningskrets","Kretsgrense","Fast strøm ved tilkobling","Antall tilkoblede faser","Nominell spenning"],
+  sv:["Driftströmsområde","Anslutna faser","Matningskrets","Kretsgräns","Fast ström vid anslutning","Antal anslutna faser","Nominell spänning"],
+  de:["Betriebsstrombereich","Angeschlossene Phasen","Versorgungsstromkreis","Stromkreisgrenze","Fester Strom bei Anschluss","Anzahl angeschlossener Phasen","Nennspannung"],
+  es:["Rango de corriente de funcionamiento","Fases conectadas","Circuito de alimentación","Límite del circuito","Corriente fija al conectar","Número de fases conectadas","Tensión nominal"]
+}))for(const [i,key] of ["Operating current range","Connected phases","Supply circuit","Circuit breaker limit","Fixed current when connected","Connected phase count","Nominal voltage"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
@@ -4965,13 +4974,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       const format=b=>b?.min_current_a!=null&&b?.max_current_a!=null?
         b.min_current_a+"–"+b.max_current_a+" A"+(b.current_step_a!=null?" · "+b.current_step_a+" A step":""):mcTr("Unknown");
       mcPair(card,"Effective current range",format(bounds));
+      mcPair(card,"Operating current range",format(setup.operating_current));
       const range=setup.operating_power_kw;
       mcPair(card,"Operating power range",Number.isFinite(range?.min)&&Number.isFinite(range?.max)?
         range.min.toFixed(2)+"–"+range.max.toFixed(2)+" kW":mcTr("Unknown"));
-      const electrical=setup.effective_electrical||{};
-      if(electrical.phase_count!=null&&electrical.voltage_v!=null)
-        mcPair(card,mcTr("Electrical limits & optional sources"),
-          electrical.phase_count+" × "+electrical.voltage_v+" V");
+      if(setup.current_capability_reason)mcPair(card,"Reason",mcReason(setup.current_capability_reason));
       if(setup.missing_electrical?.length)
         card.append(mcEl("p","plan-caution",mcTr("Check charger phases and voltage")+" · "+
           setup.missing_electrical.map(f=>mcTr(MC_OWNER_NAMES[f]||f)).join(", ")));
@@ -4979,6 +4986,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       mcPair(card,"Configured current range",format(setup.configured_current));
       if(setup.native_current?.max_current_a!=null&&setup.configured_current?.max_current_a>setup.native_current.max_current_a)
         card.append(mcEl("p","plan-caution","Configured maximum exceeds native hardware range; correct the setting."));
+    }
+    // Wiring and circuit declarations belong to the Charger, not native
+    // current metadata. Show the runtime projection without a browser conversion.
+    const electrical=setup.effective_electrical||{};
+    for(const field of ["phase_count","voltage_v","phase_ids","circuit_id","circuit_limit_a","fixed_current_a"]){
+      if(field==="fixed_current_a"&&charger.kind==="variable_current")continue;
+      mcPair(card,MC_OWNER_NAMES[field],mcOwnerReadValue(electrical[field],field,this._data.timezone));
     }
   }
   chargerSetup(card,charger,showEntry=true){

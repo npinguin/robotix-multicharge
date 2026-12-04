@@ -79,12 +79,16 @@ def charger_setup_projection(hass, registry, runtime, charger):
         "configured_current": {field: charger.get(field) for field in bounds},
         "effective_current": {field: effective.get(field) for field in bounds},
         "native_current": {field: (native or {}).get(field) for field in bounds},
+        # The setpoint intersection is not the final legal operating grid.
+        # Publish the already calculated local power/circuit-constrained grid.
+        "operating_current": dict(zip(bounds, grid[:3])) if grid else None,
         "operating_power_kw": ({"min": round(grid[0] * grid[3], 6),
                                 "max": round(grid[1] * grid[3], 6),
                                 "step": round(grid[2] * grid[3], 6)} if grid else None),
         "current_capability_reason": effective.get("_current_capability_reason"),
         "effective_electrical": {field: effective.get(field)
-                                 for field in ("phase_count", "voltage_v")},
+                                 for field in ("phase_count", "voltage_v", "phase_ids",
+                                               "circuit_id", "circuit_limit_a", "fixed_current_a")},
         "missing_electrical": [
             field for field in ("phase_count", "voltage_v")
             if charger["kind"] == "variable_current" and effective.get(field) is None

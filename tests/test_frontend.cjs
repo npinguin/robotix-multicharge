@@ -2656,8 +2656,9 @@ async function main(){
     native_current:{min_current_a:6,max_current_a:32,current_step_a:1},
     configured_current:{min_current_a:6,max_current_a:16,current_step_a:1},
     effective_current:{min_current_a:6,max_current_a:15,current_step_a:1},
-    effective_electrical:{phase_count:1,voltage_v:230},
-    operating_power_kw:{min:1.38,max:3.45,step:0.23}}};
+    operating_current:{min_current_a:6,max_current_a:12,current_step_a:1},
+    effective_electrical:{phase_count:1,voltage_v:230,phase_ids:["L2"],circuit_id:"drive-circuit",circuit_limit_a:12},
+    operating_power_kw:{min:1.38,max:2.76,step:0.23}}};
   const electricalCard=new Card();
   electricalCard.hass={user:{is_admin:false},states:{},callWS:async()=>electricalData};
   await new Promise(resolve=>setImmediate(resolve));
@@ -2666,13 +2667,15 @@ async function main(){
   assert.ok(technical&&!technical.open);
   const evidence=content(technical);
   for(const value of ["Native device current range","6–32 A","Configured current range","6–16 A",
-    "Effective current range","6–15 A","1.38–3.45 kW"])assert.ok(evidence.includes(value),value);
+    "Effective current range","6–15 A","Operating current range","6–12 A","1.38–2.76 kW",
+    "Connected phases","L2","Supply circuit","drive-circuit","Circuit breaker limit","12 A"])assert.ok(evidence.includes(value),value);
   assert.ok(!find(technical,"button","Change activation"));
   assert.ok(!find(technical,"button","Review charger setup"));
   electricalData.charger_setup.drive.effective_current={};
+  electricalData.charger_setup.drive.operating_current=null;
   electricalData.charger_setup.drive.operating_power_kw=null;
   electricalCard.render();technical=null;visit(electricalCard.shadowRoot,node=>{if(node.getAttribute("data-disclosure")==="charger:drive:states")technical=node;});
-  assert.ok(content(technical).includes("Unknown")&&!content(technical).includes("6–15 A"));
+  assert.ok(content(technical).includes("Unknown")&&!content(technical).includes("6–15 A")&&!content(technical).includes("6–12 A"));
   electricalCard.disconnectedCallback();
   // Display preferences remain in the one typed controller form, while
   // the saved price/priority/opportunity summary is meaningful when closed.
