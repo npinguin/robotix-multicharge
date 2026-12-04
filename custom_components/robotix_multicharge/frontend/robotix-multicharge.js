@@ -418,7 +418,7 @@ const MC_STYLE = [
   "@media(max-width:650px){.quick-owner-line{grid-template-columns:1fr;gap:3px}.quick-owner-line .quick-vehicle-select{max-width:none}.quick-assignment{align-items:flex-start}.quick-assignment label{flex:0 0 100%}}",
   ".settings-grid{align-items:start}.object-grid{align-items:stretch}.object-grid>.topic-card{align-self:stretch;height:auto;min-height:0}.object-grid>.topic-card.expanded{grid-column:1/-1}.topic-card .topic-quick{margin-top:0}.topic-card>.topic-actions{margin-top:0}.topic-card>.financial-headline{margin-top:0}.topic-card .active-session .session-metrics{gap:4px 8px}.topic-card .active-session .session-metrics .metric{padding:5px 7px}.topic-card .active-session{margin:2px 0;padding:5px 0}.topic-card>.object-disclosure:last-child{margin-bottom:0}.topic-card>.topic-quick:empty{display:none}.dashboard-edit-actions[hidden]{display:none!important}.compact-plan-lane .plan-lane{border:0;margin:0}.compact-plan-lane .owner-group{margin:7px 0}.header-actions{justify-content:flex-end}.detail-level{display:flex;gap:3px;flex-wrap:wrap}.detail-level button{padding:5px 9px}.charger-power>.small:last-child{flex-basis:100%;text-align:right}.operational-indicator.charging,.operational-indicator.ready{color:var(--success-color,#278355)}.operational-indicator.problem{color:var(--error-color,#c62828)}.operational-indicator.unknown{color:var(--warning-color,#b57418)}.operational-indicator.unknown:before{background:var(--warning-color,#b57418)}.operational-indicator.idle{color:var(--secondary-text-color,#65717e)}.charge-controls>button[data-primary-action=true]:not(:disabled),button[data-mc-charging-options][data-primary-action=true]:not(:disabled){background:var(--primary-color,#1976d2);color:var(--text-primary-color,#fff);border-color:var(--primary-color,#1976d2)}.charge-controls>button[data-mc-live-command=manual_stop][data-primary-action=true]:not(:disabled){background:transparent;color:var(--error-color,#c62828);border-color:var(--error-color,#c62828)}.charge-controls>button:disabled{opacity:.55;cursor:not-allowed}.plan-lane .plan-key{margin:2px 0}.plan-summary{margin:6px 0}.finance-chart-panel{margin:12px 0;min-width:0}.finance-chart-panel h4{margin:8px 0;font-size:13px}.finance-chart{border-top:1px solid var(--divider-color,#ddd);padding:4px 0;min-width:0}.finance-chart .chart{overflow:hidden}.finance-chart .mc-apex{min-height:200px}.finance-chart .legend{margin:0 0 6px}.topic-card:has(>details[open]){align-self:stretch}.topic-card .goal-outcome{border-top:0}.topic-card .financial-headline{gap:6px}",
   ".finance-totals{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}.finance-totals .value{overflow-wrap:anywhere}.owner-group>summary{overflow-wrap:anywhere}.owner-summary-count{display:inline-block;max-width:100%;overflow-wrap:anywhere}.root{container-type:inline-size}",
-  "@container(max-width:600px){.tabs{display:flex;overflow-x:auto;flex-wrap:nowrap}.tabs button{white-space:nowrap;flex-shrink:0;min-height:44px}.topic-card .topic-actions>button,.site-actions>button,.topic-actions.charge-controls>button,.topic-card .topic-actions.planning-controls>button,.dashboard-edit-actions>button{min-height:44px}.finance-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-totals .metric .value{font-size:16px}.goal-controls,.settings-grid{grid-template-columns:1fr}.owner-inventory[data-owner-editor] .owner-fields{grid-template-columns:1fr}.finance-session-controls .field{flex-basis:100%}.owner-field button:not(.entity-reference){min-height:44px}.goal-summary-values{overflow-wrap:anywhere}.owner-group>summary:focus-visible{outline:2px solid var(--primary-color,#1976d2);outline-offset:-2px}}"
+  "@container(max-width:600px){.tabs{display:flex;overflow-x:auto;flex-wrap:nowrap}.tabs button{white-space:nowrap;flex-shrink:0;min-height:44px}.topic-card .topic-actions>button,.site-actions>button,.topic-actions.charge-controls>button,.planning-controls>button,.dashboard-edit-actions>button{min-height:44px}.finance-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.finance-totals .metric .value{font-size:16px}.goal-controls,.settings-grid{grid-template-columns:1fr}.owner-inventory[data-owner-editor] .owner-fields{grid-template-columns:1fr}.finance-session-controls .field{flex-basis:100%}.owner-field button:not(.entity-reference){min-height:44px}.goal-summary-values{overflow-wrap:anywhere}.owner-group>summary:focus-visible{outline:2px solid var(--primary-color,#1976d2);outline-offset:-2px}}"
 ].join("");
 
 function mcEl(tag, css, text) {
@@ -3603,9 +3603,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       }
       if(controller&&(goal.reason==="SOLAR_UNAVAILABLE"||controllerEdit&&this._editingField==="controller:"+controller.id+":mode"))
         this.contextualField(controls,"controller",controller,"mode",MC_OWNER_NAMES.mode,"",foldKey);
+      // Daily actions stay visible; the same owner editor opens inside the
+      // existing planning disclosure, never a second configuration surface.
       const planning=mcEl("div","topic-actions planning-controls");
-      controls.append(planning);this.assetPlanControls(planning,controls,asset);
-      foldBody.append(controls);
+      this.assetPlanControls(planning,controls,asset);result.append(planning);
+      if(controls.children.length)foldBody.append(controls);
     }else if(missingSoc&&sourceAsset.soc_entity)
       mcPair(foldBody,mcTr(MC_OWNER_NAMES.soc_entity),mcEntityReference(sourceAsset.soc_entity));
     const tariffDetails=mcEl("div");foldBody.append(tariffDetails);
@@ -5069,7 +5071,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       // goal, rather than showing an unidentified battery percentage first.
       this.chargerQuickSelection(card,c);
       const assignedAsset=(d.configuration.assets||[]).find(asset=>asset.id===c.asset);
-      if(assignedAsset){this.vehicleSummary(card,assignedAsset,c);this.goalAssessment(card,assignedAsset,c);}
+      if(assignedAsset){
+        this.vehicleSummary(card,assignedAsset,c);
+        if(!this.goalAssessment(card,assignedAsset,c)&&this.canEditSettings()){
+          const actions=mcEl("div","topic-actions planning-controls");
+          card.append(actions);this.assetPlanControls(actions,card,assignedAsset);
+        }
+      }
       this.financialSummary(card,"charger",c.id,folds);
       if(this.canEditSettings()){
         stateDetails.append(mcButton(mcTr("Change activation"),()=>{

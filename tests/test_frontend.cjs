@@ -2534,9 +2534,20 @@ async function main(){
     assert.ok(fold&&!fold.open,tab+" has the same default-closed goal explanation");
     assert.ok(content(fold.children[0]).includes("Goal not covered at max.")&&content(fold.children[0]).includes("0.27"),tab+" uses effective cap");
     assert.ok(content(fold).includes("0.35")&&content(fold).includes("0.27"));
-    assert.ok(find(fold,"button","Set charging goal")&&find(fold,"button","Schedule charging"));
+    let outcome;visit(actionable.shadowRoot,n=>{if(n.children?.includes(fold))outcome=n;});
+    for(const action of ["Set charging goal","Schedule charging"]){
+      assert.ok(find(outcome,"button",action),tab+" daily action is on the shared card");
+      assert.ok(!find(fold,"button",action),tab+" daily action is not hidden in the explanation");
+    }
   }
   assert.equal(goalWrites.length,0);
+  // A missing plan snapshot must not hide the assigned asset's settings.
+  const assessment=goalData.goal_assessments.drive;
+  delete goalData.goal_assessments.drive;
+  actionable._tab="Chargers";actionable.render();
+  assert.ok(find(actionable.shadowRoot,"button","Set charging goal"));
+  assert.ok(find(actionable.shadowRoot,"button","Schedule charging"));
+  goalData.goal_assessments.drive=assessment;
   actionable._tab="Charging Plan";actionable._filter="asset:car";actionable.render();
   let selectedChart;visit(actionable.shadowRoot,n=>{if(n._mcSignature){const sig=JSON.parse(n._mcSignature);if(sig.chart.id==="MultiCharge combined power and price")selectedChart=sig;}});
   assert.equal(selectedChart.annotations.yaxis[0].y,0.27);

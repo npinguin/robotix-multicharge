@@ -151,10 +151,12 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if view == "omnidevice":
         expected = [f"{level}:{tab}" for level in ("Basic", "Advanced", "Expert") for tab in expected_tabs]
         if (row.get("proof") != expected or not 1 <= row.get("maxDepth", 99) <= 3
-                or not all(row.get(key) is True for key in ("retained", "rejected", "saved"))
+                or not all(row.get(key) is True for key in (
+                    "primaryVisible", "retained", "rotated", "restored",
+                    "navigationRetained", "cancelled", "rejected", "saved"))
                 or row.get("commands") != 0):
             raise AssertionError(f"{label}: responsive six-tab/depth/guarded editing failed: {row}")
-        print(f"BROWSER PASS {label}: 18 view/depth combinations, maximum native fold depth {row['maxDepth']}, guarded save/reject")
+        print(f"BROWSER PASS {label}: 18 view/depth combinations, maximum native fold depth {row['maxDepth']}, visible daily actions, rotation and guarded edit")
         return
     if view == "goal":
         required = ("initial", "compact", "actionable", "allDays", "noImplicitWrite",

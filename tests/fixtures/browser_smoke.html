@@ -726,7 +726,15 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     }
     card.setDetailLevel("Basic");await clickTab("Overview");
     const fold=()=>root.querySelector('details[data-disclosure="goal:'+a.id+':'+c.id+'"]');
-    if(!fold().open)fold().querySelector("summary").click();
+    fold().open=false;await pause();
+    const daily=[...fold().parentElement.querySelectorAll(".planning-controls button")];
+    const primaryVisible=["Set charging goal","Schedule charging"].every(label=>{
+      const button=daily.find(node=>node.textContent===label);
+      return visible(button)&&!fold().contains(button)&&
+        (innerWidth>600||button.getBoundingClientRect().height>=44);
+    });
+    if(!primaryVisible)throw Error("Daily charging actions hidden or too small");
+    fold().querySelector("summary").click();await pause();
     const currentPrice=()=>fold().querySelector('[aria-label="Edit Maximum price per kWh"]');
     if(!visible(currentPrice()))throw Error("Price correction not reachable");
     currentPrice().click();await pause();
@@ -735,18 +743,37 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     input.value="0.5";input.dispatchEvent(new Event("input",{bubbles:true}));input.focus();
     const before=input;
     await card.load();await pause();
-    const retained=form().querySelector("input")===before&&before.value==="0.5";
+    const retained=form().querySelector("input")===before&&before.value==="0.5"&&root.activeElement===before;
+    // Rotate/resize the real same-origin CSS viewport while an input is active.
+    const frame=window.frameElement,width=innerWidth,height=innerHeight;
+    const originalWidth=frame.style.width,originalHeight=frame.style.height;
+    frame.style.width=height+"px";frame.style.height=width+"px";await pause();
+    const rotated=innerWidth===height&&innerHeight===width&&fold().open&&
+      form()?.querySelector("input")===before&&before.value==="0.5"&&root.activeElement===before&&
+      visible(before)&&document.documentElement.scrollWidth<=innerWidth+3;
+    frame.style.width=originalWidth;frame.style.height=originalHeight;await pause();
+    const restored=innerWidth===width&&innerHeight===height&&fold().open&&
+      form()?.querySelector("input")===before&&before.value==="0.5"&&root.activeElement===before;
+    await clickTab("Settings");
+    const navigationRetained=card._tab==="Overview"&&form()?.querySelector("input")===before&&before.value==="0.5"&&writes===0;
     const button=(label)=>[...form().querySelectorAll("button")].find(b=>b.textContent===label);
+    button("Cancel").click();await pause();
+    const cancelled=!form()&&writes===0&&a.maximum_price_per_kwh===0.35;
+    if(!fold().open){fold().querySelector("summary").click();await pause();}
+    currentPrice().click();await pause();
+    const retryInput=form().querySelector("input");
+    retryInput.value="0.5";retryInput.dispatchEvent(new Event("input",{bubbles:true}));
     button("Save").click();await new Promise(resolve=>setTimeout(resolve,80));
     const rejected=visible(form())&&form().querySelector("input").value==="0.5"&&writes===1;
     reject=false;button("Save").click();await new Promise(resolve=>setTimeout(resolve,120));
     const saved=writes===2&&a.maximum_price_per_kwh===0.5&&fold().textContent.includes("Goal achievable by deadline");
-    if(!retained||!rejected||!saved||commands)throw Error("Guarded contextual edit failed: "+JSON.stringify({retained,rejected,saved,writes,commands}));
+    if(![retained,rotated,restored,navigationRetained,cancelled,rejected,saved].every(Boolean)||commands)
+      throw Error("Guarded contextual edit failed: "+JSON.stringify({retained,rotated,restored,navigationRetained,cancelled,rejected,saved,writes,commands}));
     document.getElementById("smoke-result").textContent=JSON.stringify({
       view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
       documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
-      proof,maxDepth,retained,rejected,saved,commands
+      proof,maxDepth,primaryVisible,retained,rotated,restored,navigationRetained,cancelled,rejected,saved,commands
     });return;
   }
   if(view==="goal"){
