@@ -4538,3 +4538,148 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
         await hass.services.async_call(
             DOMAIN, "get_plan", scope, blocking=True, return_response=True,
         )
+
+
+@pytest.mark.asyncio
+async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
+    hass: HomeAssistant, hass_ws_client, freezer,
+):
+    """Native WebSocket readback of the exact applied cap, not a UI estimate.
+
+    Keep an external EVSE read-only. Controlled HA state inputs verify the
+    installed planner and Config Entry writer, not physical charging.
+    """
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+
+    zone = ZoneInfo(hass.config.time_zone)
+    local_day = datetime(2026, 12, 1, tzinfo=zone)
+    midnight = local_day.astimezone(timezone.utc)
+    at = midnight + timedelta(hours=12)
+    freezer.move_to(at)
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Price policy", "mode": "Automatic",
+                       "max_parallel": 1, "max_power_kw": 4,
+                       "current_price_entity": "sensor.policy_tariff"},
+        "assets": [{"id": "car", "name": "Car", "kind": "car",
+                    "soc_entity": "sensor.policy_soc", "target_soc": 80,
+                    "capacity_kwh": 20, "charge_efficiency": 1,
+                    "ready_by": (at + timedelta(hours=2)).isoformat(),
+                    "maximum_price_per_kwh": 0.35, "price_currency": "EUR",
+                    "opportunistic_kind": "type2", "opportunistic_level_pct": 90}],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "on_off",
+                      "asset": "car", "rated_power_kw": 4,
+                      "control_owner": "external", "physical_commissioned": False,
+                      "control_entity": "switch.policy_drive",
+                      "connected_entity": "binary_sensor.policy_cable",
+                      "power_entity": "sensor.policy_power"}],
+    })
+    attrs = {
+        "unit_of_measurement": "EUR/kWh",
+        "prices_today": [
+            {"time": (midnight + timedelta(minutes=15*i)).isoformat(),
+             "price": 0.18 if i == 48 else 0.30 if i == 55 else 0.50}
+            for i in range(96)
+        ],
+        "prices_tomorrow": [
+            {"time": (midnight + timedelta(days=1, minutes=15*i)).isoformat(),
+             "price": 0.50}
+            for i in range(96)
+        ],
+    }
+    hass.states.async_set("sensor.policy_tariff", "0.18", attrs)
+    hass.states.async_set("sensor.policy_soc", "65", {"unit_of_measurement": "%"})
+    hass.states.async_set("sensor.policy_power", "0", {"unit_of_measurement": "W"})
+    hass.states.async_set("binary_sensor.policy_cable", "on")
+    hass.states.async_set("switch.policy_drive", "off")
+    commands = []
+
+    async def command(call):
+        commands.append(call.service)
+
+    hass.services.async_register("switch", "turn_on", command)
+    hass.services.async_register("switch", "turn_off", command)
+    entry = MockConfigEntry(domain=DOMAIN, title="Price policy",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    client = await hass_ws_client(hass)
+    request_id = 810
+
+    async def ws(kind, **fields):
+        nonlocal request_id
+        request_id += 1
+        await client.send_json({"id": request_id, "type": f"{DOMAIN}/{kind}", **fields})
+        reply = await client.receive_json()
+        assert reply["id"] == request_id
+        return reply
+
+    async def read():
+        reply = await ws("get_plan", day="today", include_history=False)
+        assert reply["success"], reply
+        return reply["result"]
+
+    async def save(plan, changes):
+        result = await ws("update_settings", scope="asset", target_id="car",
+                          changes=changes, structural=True,
+                          expected_revision=plan["configuration_revision"])
+        assert result["success"], result
+        await hass.async_block_till_done()
+        after = await read()
+        assert after["configuration_revision"] == result["result"]["expected_revision"]
+        return after
+
+    before = await read()
+    goal = before["goal_assessments"]["drive"]
+    assert goal["reason"] == "PRICE_LIMIT_BLOCKED"
+    assert goal["conditional"] is True
+    assert goal["configured_price_cap"] == pytest.approx(0.35)
+    assert goal["effective_price_cap"] == pytest.approx(0.27)
+    assert goal["price_currency"] == "EUR"
+    assert goal["planned_grid_kwh"] == pytest.approx(1.0)
+    assert goal["shortfall_grid_kwh"] == pytest.approx(2.0)
+    assert before["slots"] == []
+
+    # Merely raising the configured ceiling does not remove a stricter
+    # opportunistic threshold. The displayed reason must remain truthful.
+    raised = await save(before, {"maximum_price_per_kwh": 0.5})
+    goal = raised["goal_assessments"]["drive"]
+    assert goal["configured_price_cap"] == pytest.approx(0.5)
+    assert goal["effective_price_cap"] == pytest.approx(0.27)
+    assert goal["reason"] == "PRICE_LIMIT_BLOCKED"
+
+    rejected = await ws("update_settings", scope="asset", target_id="car",
+                        changes={"opportunistic_kind": "off"}, structural=True,
+                        expected_revision=before["configuration_revision"])
+    assert not rejected["success"], rejected
+    unchanged = await read()
+    assert unchanged["configuration_revision"] == raised["configuration_revision"]
+    assert unchanged["goal_assessments"]["drive"]["effective_price_cap"] == pytest.approx(0.27)
+
+    # Explicit second preference change, followed by genuine native
+    # Config Entry readback and recomputation by the same planner.
+    after = await save(raised, {"opportunistic_kind": "off"})
+    goal = after["goal_assessments"]["drive"]
+    assert goal["effective_price_cap"] == pytest.approx(0.5)
+    assert goal["status"] == "achievable"
+    assert goal["conditional"] is True
+    assert goal["shortfall_grid_kwh"] == pytest.approx(0.0)
+    assert entry.options["configuration"]["assets"][0]["opportunistic_kind"] == "off"
+    assert after["slots"] == []
+    assert commands == []
+    assert hass.states.get("switch.policy_drive").state == "off"
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    reopened = await read()
+    assert reopened["configuration_revision"] == after["configuration_revision"]
+    assert reopened["goal_assessments"]["drive"]["effective_price_cap"] == pytest.approx(0.5)
+    assert commands == []
+    await client.close()
+    assert await hass.config_entries.async_unload(entry.entry_id)
