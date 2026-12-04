@@ -2567,6 +2567,33 @@ async function main(){
     actionable._tab=tab;actionable._open=tab==="Chargeable Assets"?"asset:car":tab==="Chargers"?"charger:drive":"";
     for(const level of ["Basic","Advanced","Expert"]){actionable._detailLevel=level;actionable.render();assert.ok(maxDepth(actionable.shadowRoot)<=3,tab+" "+level+" maximum disclosure depth");}
   }
+  // Read-only charger details distinguish native hardware, configured
+  // preference and the actually usable electrical range without guessing.
+  const electricalData=JSON.parse(JSON.stringify(goalData));
+  Object.assign(electricalData.configuration.chargers[0],{kind:"variable_current",rated_power_kw:7.4,
+    phase_count:1,voltage_v:230,min_current_a:6,max_current_a:16,current_step_a:1});
+  electricalData.charger_setup={drive:{
+    native_current:{min_current_a:6,max_current_a:32,current_step_a:1},
+    configured_current:{min_current_a:6,max_current_a:16,current_step_a:1},
+    effective_current:{min_current_a:6,max_current_a:15,current_step_a:1},
+    effective_electrical:{phase_count:1,voltage_v:230},
+    operating_power_kw:{min:1.38,max:3.45,step:0.23}}};
+  const electricalCard=new Card();
+  electricalCard.hass={user:{is_admin:false},states:{},callWS:async()=>electricalData};
+  await new Promise(resolve=>setImmediate(resolve));
+  electricalCard._tab="Chargers";electricalCard.render();
+  let technical;visit(electricalCard.shadowRoot,node=>{if(node.getAttribute("data-disclosure")==="charger:drive:states")technical=node;});
+  assert.ok(technical&&!technical.open);
+  const evidence=content(technical);
+  for(const value of ["Native device current range","6–32 A","Configured current range","6–16 A",
+    "Effective current range","6–15 A","1.38–3.45 kW"])assert.ok(evidence.includes(value),value);
+  assert.ok(!find(technical,"button","Change activation"));
+  assert.ok(!find(technical,"button","Review charger setup"));
+  electricalData.charger_setup.drive.effective_current={};
+  electricalData.charger_setup.drive.operating_power_kw=null;
+  electricalCard.render();technical=null;visit(electricalCard.shadowRoot,node=>{if(node.getAttribute("data-disclosure")==="charger:drive:states")technical=node;});
+  assert.ok(content(technical).includes("Unknown")&&!content(technical).includes("6–15 A"));
+  electricalCard.disconnectedCallback();
   actionable.disconnectedCallback();
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }

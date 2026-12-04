@@ -4886,19 +4886,19 @@ class RobotixMultiChargeCard extends HTMLElement {
       host.replaceChildren(panel);
     });
   }
-  chargerSetup(card,charger,showEntry=true){
-    const setup=this._data.charger_setup?.[charger.id];
-    if(!setup)return;
-    const key="charger:"+charger.id+":setup";
-    const proposal=setup.proposed_missing||{};
-    const fields=Object.keys(proposal);
+  chargerElectricalEvidence(card,charger){
+    // Native metadata, configured preferences and effective operating limits
+    // are separate evidence. Read-only users can inspect each without an
+    // edit route, and a missing effective range never falls back to nominal.
+    const setup=this._data.charger_setup?.[charger.id]||{};
     const bounds=setup.effective_current||{};
     if(charger.kind==="variable_current"){
       const format=b=>b?.min_current_a!=null&&b?.max_current_a!=null?
         b.min_current_a+"–"+b.max_current_a+" A"+(b.current_step_a!=null?" · "+b.current_step_a+" A step":""):mcTr("Unknown");
       mcPair(card,"Effective current range",format(bounds));
-      if(setup.operating_power_kw)mcPair(card,"Operating power range",
-        setup.operating_power_kw.min+"–"+setup.operating_power_kw.max+" kW");
+      const range=setup.operating_power_kw;
+      mcPair(card,"Operating power range",Number.isFinite(range?.min)&&Number.isFinite(range?.max)?
+        range.min.toFixed(2)+"–"+range.max.toFixed(2)+" kW":mcTr("Unknown"));
       const electrical=setup.effective_electrical||{};
       if(electrical.phase_count!=null&&electrical.voltage_v!=null)
         mcPair(card,mcTr("Electrical limits & optional sources"),
@@ -4906,13 +4906,18 @@ class RobotixMultiChargeCard extends HTMLElement {
       if(setup.missing_electrical?.length)
         card.append(mcEl("p","plan-caution",mcTr("Check charger phases and voltage")+" · "+
           setup.missing_electrical.map(f=>mcTr(MC_OWNER_NAMES[f]||f)).join(", ")));
-      if(this._editingField===key){
-        mcPair(card,"Native device current range",format(setup.native_current));
-        mcPair(card,"Configured current range",format(setup.configured_current));
-      }
+      mcPair(card,"Native device current range",format(setup.native_current));
+      mcPair(card,"Configured current range",format(setup.configured_current));
       if(setup.native_current?.max_current_a!=null&&setup.configured_current?.max_current_a>setup.native_current.max_current_a)
         card.append(mcEl("p","plan-caution","Configured maximum exceeds native hardware range; correct the setting."));
     }
+  }
+  chargerSetup(card,charger,showEntry=true){
+    const setup=this._data.charger_setup?.[charger.id];
+    if(!setup)return;
+    const key="charger:"+charger.id+":setup";
+    const proposal=setup.proposed_missing||{};
+    const fields=Object.keys(proposal);
     const required=["control_entity","power_entity"];
     if(charger.kind==="variable_current")required.push("current_control_entity","connected_entity");
     const absent=required.filter(f=>!charger[f]);
@@ -5013,6 +5018,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         stateGrid.append(cell);
       }
       const stateDetails=mcEl("div");stateDetails.append(chip,stateGrid);
+      this.chargerElectricalEvidence(stateDetails,c);
       const stateKey="charger:"+c.id+":states";
       if(["charger:"+c.id+":setup","charger:"+c.id+":control_owner"].includes(this._editingField))this._folds[stateKey]=true;
 
@@ -5024,12 +5030,16 @@ class RobotixMultiChargeCard extends HTMLElement {
         card.append(mcEl("p","muted small",mcTr("Switch on · charging not measured")));
       this.actualPower(card,c);
       const powerRange=d.charger_setup?.[c.id]?.operating_power_kw;
-      if(Number.isFinite(powerRange?.max))mcPair(card,"Operating power range",(Number.isFinite(powerRange.min)?powerRange.min.toFixed(2)+"–":"")+powerRange.max.toFixed(2)+" kW");
+      if(c.kind==="variable_current")mcPair(card,"Operating power range",
+        Number.isFinite(powerRange?.min)&&Number.isFinite(powerRange?.max)?
+          powerRange.min.toFixed(2)+"–"+powerRange.max.toFixed(2)+" kW":mcTr("Unknown"));
       if(Number.isFinite(c.rated_power_kw))mcPair(card,"Rated power",c.rated_power_kw.toFixed(2)+" kW");
+      // Keep the one native assignment control next to the selected asset's
+      // goal, rather than showing an unidentified battery percentage first.
+      this.chargerQuickSelection(card,c);
       const assignedAsset=(d.configuration.assets||[]).find(asset=>asset.id===c.asset);
       if(assignedAsset){this.vehicleSummary(card,assignedAsset,c);this.goalAssessment(card,assignedAsset,c);}
       this.financialSummary(card,"charger",c.id,folds);
-      this.chargerQuickSelection(card,c);
       if(this.canEditSettings()){
         stateDetails.append(mcButton(mcTr("Change activation"),()=>{
           if(this._unsavedInput)return;
@@ -5072,9 +5082,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         detail.append(mcEl("h4","",mcTr("Physical Charger & verified sources")));
         if(states.switch_state==="on"||(obs.power_kw?.quality==="ok"&&obs.power_kw.value>0.05))
           detail.append(mcEl("p","plan-caution",mcTr("Stop charging with the current owner before changing activation")));
-        const bounds=d.charger_setup?.[c.id]?.effective_current||c;
-        mcPair(detail,"Current range",bounds.min_current_a!=null&&bounds.max_current_a!=null?
-          bounds.min_current_a+"–"+bounds.max_current_a+" A":"Unknown");
+        // Technical details already expose qualified native/configured/
+        // effective current evidence. This owner editor retains all settings.
         mcPair(detail,"Source state",obs.power_kw?mcTr(obs.power_kw.quality==="ok"?"Ready":"Unavailable"):"Unknown");
         const actual=(d.command_outcomes||{})[c.id]||{};
         mcPair(detail,"Status",mcTr(actual.status==="confirmed"?"Confirmed":actual.status==="rejected"?"Rejected":actual.status==="execution_unknown"?"Unavailable":"No action"));
