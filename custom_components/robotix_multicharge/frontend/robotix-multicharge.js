@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.44";
+const MC_FRONTEND_VERSION="0.1.45";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -1451,6 +1451,15 @@ for(const [locale,labels] of Object.entries({
   de:["Betriebsstrombereich","Angeschlossene Phasen","Versorgungsstromkreis","Stromkreisgrenze","Fester Strom bei Anschluss","Anzahl angeschlossener Phasen","Nennspannung"],
   es:["Rango de corriente de funcionamiento","Fases conectadas","Circuito de alimentación","Límite del circuito","Corriente fija al conectar","Número de fases conectadas","Tensión nominal"]
 }))for(const [i,key] of ["Operating current range","Connected phases","Supply circuit","Circuit breaker limit","Fixed current when connected","Connected phase count","Nominal voltage"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Geplande laadkosten","Indicatieve laadkosten"],
+  fr:["Coût de recharge prévu","Coût de recharge indicatif"],
+  da:["Planlagt ladeomkostning","Vejledende ladeomkostning"],
+  nb:["Planlagt ladekostnad","Indikativ ladekostnad"],
+  sv:["Planerad laddkostnad","Indikativ laddkostnad"],
+  de:["Geplante Ladekosten","Indikative Ladekosten"],
+  es:["Coste de carga previsto","Coste de carga indicativo"]
+}))for(const [i,key] of ["Planned charging cost","Indicative charging cost"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
@@ -3134,6 +3143,18 @@ class RobotixMultiChargeCard extends HTMLElement {
         this.goalAssessment(card,selected,charger);
       }
       else if(pastOnly)card.append(summary);
+      else if(this.canEditSettings()&&this.ownerEntity("charger",charger.id,"asset")){
+        // Navigate to the existing native Charger assignment editor.
+        // Never change a historical attribution or add a plan-side writer.
+        const assign=mcButton(mcTr("Edit")+" "+mcTr("Selected vehicle"),()=>{
+          if(!this.guardDraftNavigation()||this._unsavedInput)return;
+          this._tab="Chargers";this._editingField="charger:"+charger.id+":asset";
+          this.render();
+          if(this._queryScope){if(this._loading)this._refreshPending=true;else void this.load();}
+        });
+        assign.setAttribute("data-plan-assignment",charger.id);
+        card.append(assign);
+      }
       if(typeof shortfall==="number"&&shortfall>0&&!d.goal_assessments?.[charger.id])
         card.append(mcEl("p","plan-caution",mcTr("Shortfall")+" · "+
           shortfall.toFixed(2)+" kWh"));
@@ -3222,16 +3243,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
     const next=mcEl("div","card");
     next.append(mcEl("h3","","Next planned session"));
-    const upcoming=rows.filter(s=>typeof s.proposed_power_kw==="number"&&s.proposed_power_kw>0)
-      .sort((a,b)=>new Date(a.start)-new Date(b.start))[0];
+    const upcoming=rows.filter(s=>Number.isFinite(s.proposed_power_kw)&&s.proposed_power_kw>0&&Date.parse(s.end)>Date.now())
+      .sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0];
     next.append(mcEl("p","",upcoming?
       mcPlanName(upcoming,c,labelMode)+" · "+mcTime(upcoming.start,d.timezone)+
       " · "+upcoming.proposed_power_kw+" kW":
       "No active plan"));
-    const reasons=Object.entries(d.reasons||{}).filter(([,v])=>v!=="PROPOSED");
-    if(reasons.length)next.append(mcEl("p","muted small",
-      reasons.filter(([k])=>shown.some(charger=>charger.id===k))
-        .map(([k,val])=>(chargers.find(charger=>charger.id===k)?.name||k)+" · "+mcReason(val)).join("; ")));
+    // The owning lane already exposes its actual reason and recovery action.
     container.append(next);
   }
   // One visible resident-readable goal control, one authorized atomic
@@ -4886,7 +4904,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
   }
   planCostLine(container,row,label){
-    mcPair(container,mcTr(label),this.formatCost(row));
+    const energy=Number.isFinite(row.energy_kwh)?row.energy_kwh.toFixed(2)+" kWh":mcTr("Unknown");
+    mcPair(container,mcTr(label),energy+" · "+this.formatCost(row));
   }
   sessionMetrics(container,row,observed,omitCost=false){
     const num=(v,unit,dec=2)=>typeof v==="number"&&Number.isFinite(v)?v.toFixed(dec)+" "+unit:mcTr("Unknown");

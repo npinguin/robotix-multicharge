@@ -2677,6 +2677,29 @@ async function main(){
   electricalCard.render();technical=null;visit(electricalCard.shadowRoot,node=>{if(node.getAttribute("data-disclosure")==="charger:drive:states")technical=node;});
   assert.ok(content(technical).includes("Unknown")&&!content(technical).includes("6–15 A")&&!content(technical).includes("6–12 A"));
   electricalCard.disconnectedCallback();
+  // Show the backend's selected-range energy independently of tariff coverage.
+  // The missing-asset recovery route opens the existing native Charger editor.
+  goalData.view_planned_cost={energy_kwh:4,cost:null,currency:null,basis:null,quality:"incomplete_tariff"};
+  goalData.view_indicative_cost={energy_kwh:2,cost:0.4,currency:"EUR",basis:"spot",quality:"qualified_plan_estimate"};
+  const assigned=goalData.configuration.chargers[0].asset;
+  delete goalData.configuration.chargers[0].asset;
+  actionable._tab="Charging Plan";actionable._filter="";actionable.render();
+  const planText=content(actionable.shadowRoot);
+  assert.ok(planText.includes("Planned charging cost")&&planText.includes("4.00 kWh · Unknown"));
+  assert.ok(planText.includes("Indicative charging cost")&&planText.includes("2.00 kWh")&&planText.includes("Spot price"));
+  let assignment;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-plan-assignment")==="drive")assignment=n;});
+  assert.ok(assignment,"Unassigned Charger has a contextual recovery action");
+  const writesBefore=goalWrites.length;
+  assignment.click();
+  assert.equal(actionable._tab,"Chargers");
+  assert.equal(actionable._editingField,"charger:drive:asset");
+  let nativeSelect;visit(actionable.shadowRoot,n=>{if(n.getAttribute("data-quick-assignment")==="drive")nativeSelect=n;});
+  assert.ok(nativeSelect,"Recovery reuses the native assignment control");
+  assert.equal(goalWrites.length,writesBefore);
+  actionable._editingField="";
+  goalData.configuration.chargers[0].asset=assigned;
+  delete goalData.view_planned_cost;delete goalData.view_indicative_cost;
+  actionable.render();
   // Display preferences remain in the one typed controller form, while
   // the saved price/priority/opportunity summary is meaningful when closed.
   actionable._tab="Settings";actionable.setDetailLevel("Basic");
