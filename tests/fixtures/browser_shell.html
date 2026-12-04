@@ -6,13 +6,13 @@
 <script>
 (function(){
   // Headless Chrome enforces a 500px top-level minimum on Linux. A real
-  // same-origin iframe owns the exact CSS viewport (390/1024/1600) so the
+  // same-origin iframe owns the exact CSS viewport (320–1920) so the
   // integration's native responsive @media rules are genuinely exercised.
   const params=new URLSearchParams(location.search);
   const width=Number(params.get("width")||390);
   const frame=document.createElement("iframe");
   frame.style.width=width+"px";
-  frame.style.height=({390:844,1024:768,1600:900}[width]||900)+"px";
+  frame.style.height=({320:640,375:812,390:844,768:1024,1024:768,1280:900,1600:900,1920:1080}[width]||900)+"px";
   frame.setAttribute("title","MultiCharge genuine responsive viewport");
   params.delete("width");
   frame.src="browser_smoke.html?"+params.toString();

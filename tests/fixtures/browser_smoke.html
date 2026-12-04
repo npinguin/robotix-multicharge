@@ -78,7 +78,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   };
   // Nonfabricated source-backed plan test observations: missing intervals
   // remain empty, and price may only appear with one explicit EUR/spot basis.
-  if(count>0&&view==="plan"){
+  if(count>0&&(view==="plan"||view==="omnidevice")){
     assets[0].plan_color="blue";
     if(count>1)assets[1].plan_color="orange";
     data.actual_slots=[{charger_id:"charger_0",asset_id:null,
@@ -117,7 +117,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
   }
   card.setConfig({});
   const requests=[],services=[];
-  if((view==="overview"||view==="finance")&&count){
+  if((view==="overview"||view==="finance"||view==="omnidevice")&&count){
     const period={start:"2026-11-23T00:00:00+01:00",end:"2026-11-23T14:00:00+01:00",cost:2.4,currency:"EUR",basis:"spot",average_price_per_kwh:0.24,covered_energy_kwh:10,observed_energy_kwh:10,expected_seconds:3600,observed_seconds:3600,days_available:1,days_expected:1};
     const periods={today:period,month:{...period,start:"2026-11-01T00:00:00+01:00",cost:12},year:{...period,start:"2026-01-01T00:00:00+01:00",cost:null,covered_cost:80,days_available:10,days_expected:300}};
     data.period_costs={controller:{site:periods},asset:{[assets[0].id]:periods},charger:{[devices[0].id]:periods}};
@@ -333,6 +333,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     dayField().value="2026-11-22";dayField().dispatchEvent(new Event("input",{bubbles:true}));
     card.passiveRender();
     const retainedDate=dayField().value==="2026-11-22";
+    const sessionFold=panel().querySelector('details[data-disclosure="finance:sessions"]');
+    if(sessionFold&&!sessionFold.open)sessionFold.querySelector("summary").click();
     button("Show sessions").click();
     await new Promise(resolve=>setTimeout(resolve,80));
     const session=panel().querySelector('details[data-disclosure^="finance:session:"]');
@@ -386,6 +388,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     financeButton("This month").click();
     await new Promise(resolve=>setTimeout(resolve,40));
     financeCompact=financeCompact&&!!siteFinance().querySelector(".finance-time-breakdown")&&requests.some(r=>r.finance_start==="2026-11-01"&&r.finance_end==="2026-11-23");
+    const sessionFold=siteFinance().querySelector('details[data-disclosure="finance:sessions"]');
+    if(sessionFold&&!sessionFold.open)sessionFold.querySelector("summary").click();
     financeButton("Show sessions").click();
     await new Promise(resolve=>setTimeout(resolve,60));
     const session=siteFinance().querySelector('details[data-disclosure^="finance:session:"]');
@@ -497,6 +501,8 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     const compact=!root.textContent.includes("1.50 kWh")&&!root.textContent.includes("0.42 EUR");
     root.querySelector('button[data-finance-owner="charger:'+c.id+'"]').click();
     await new Promise(resolve=>setTimeout(resolve,40));
+    const sessionFold=root.querySelector('details[data-disclosure="finance:sessions"]');
+    if(sessionFold&&!sessionFold.open)sessionFold.querySelector("summary").click();
     btn("Show sessions").click();
     await new Promise(resolve=>setTimeout(resolve,60));
     const receipt=root.querySelector('details[data-disclosure^="finance:session:"]');
@@ -668,6 +674,81 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     document.getElementById("smoke-result").textContent=JSON.stringify({view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),documentWidth:document.documentElement.scrollWidth,tabs:[...root.querySelectorAll(".tabs button")].map(x=>x.textContent),direct,adjusted,opensWithoutWrite,bounded,active,sameControl,stopped,automatic,denied,cancelled,liveDraft,capabilityRecovery,alternativeReady,upgradeVersion});
     return;
   }
+  if(view==="omnidevice"){
+    // Use real browser dimensions, native disclosure, the existing owner writer,
+    // and a representative controlled response, never a physical charging claim.
+    const a=assets[0],c=devices[0],root=card.shadowRoot;
+    Object.assign(a,{maximum_price_per_kwh:0.35,price_currency:"EUR",opportunistic_kind:"type2",opportunistic_level_pct:90});
+    const goal=data.goal_assessments[c.id];
+    Object.assign(goal,{status:"shortfall",conditional:false,reason:"PRICE_LIMIT_BLOCKED",
+      configured_price_cap:0.35,effective_price_cap:0.27,price_currency:"EUR",
+      planned_grid_kwh:0.345,required_grid_kwh:4,shortfall_grid_kwh:3.655});
+    let writes=0,reject=true,commands=0;
+    card.hass={user:{id:"omnidevice-"+innerWidth,is_admin:true},language:"en",states:{},
+      callWS:async req=>{
+        if(req.type==="robotix_multicharge/command"){commands++;throw Error("Unexpected physical command");}
+        if(req.type==="robotix_multicharge/update_settings"){
+          if(req.target_id!==a.id||req.changes.maximum_price_per_kwh!==0.5)throw Error("Wrong owner/value");
+          writes++;
+          if(reject)throw Error("Controlled rejection");
+          Object.assign(a,req.changes);data.configuration_revision="omnidevice-saved";
+          Object.assign(goal,{status:"achievable",reason:"PROPOSED",configured_price_cap:0.5,effective_price_cap:0.45,planned_grid_kwh:4,shortfall_grid_kwh:0});
+          return {status:"accepted_unconfirmed",expected_revision:data.configuration_revision};
+        }
+        return data;
+      },callService:async()=>{commands++;throw Error("Unexpected HA service");}};
+    const pause=()=>new Promise(resolve=>setTimeout(resolve,30));
+    const visible=node=>!!node&&node.getBoundingClientRect().height>0;
+    const tabs=["Overview","Charging Plan","Chargeable Assets","Chargers","Finance & Consumption","Settings"];
+    const clickTab=async tab=>{[...root.querySelectorAll(".tabs button")].find(b=>b.textContent===tab).click();await pause();};
+    const depth=()=>Math.max(0,...[...root.querySelectorAll("details")].map(node=>{
+      let n=1;for(let p=node.parentElement;p;p=p.parentElement)if(p.tagName==="DETAILS")n++;return n;
+    }));
+    const proof=[];let maxDepth=0;
+    for(const level of ["Basic","Advanced","Expert"]){
+      card.setDetailLevel(level);
+      for(const tab of tabs){
+        await clickTab(tab);
+        if(tab==="Chargeable Assets"||tab==="Chargers"){
+          const owner=root.querySelector('details[data-disclosure$=":settings"]');
+          if(owner&&!owner.open){owner.querySelector("summary").click();await pause();}
+        }
+        // Open all already materialized native details. No editor or settings
+        // change is executed by a disclosure toggle.
+        for(const node of root.querySelectorAll("details"))if(!node.open&&visible(node.querySelector("summary")))node.open=true;
+        await pause();
+        const shell=root.querySelector(".root"),rect=shell.getBoundingClientRect();
+        const depthNow=depth();maxDepth=Math.max(maxDepth,depthNow);
+        if(depthNow>3||document.documentElement.scrollWidth>innerWidth+3||rect.right>innerWidth+3)
+          throw Error("Fold or viewport overflow: "+tab+" "+level+" depth "+depthNow+" width "+document.documentElement.scrollWidth);
+        proof.push(level+":"+tab);
+      }
+    }
+    card.setDetailLevel("Basic");await clickTab("Overview");
+    const fold=()=>root.querySelector('details[data-disclosure="goal:'+a.id+':'+c.id+'"]');
+    if(!fold().open)fold().querySelector("summary").click();
+    const currentPrice=()=>fold().querySelector('[aria-label="Edit Maximum price per kWh"]');
+    if(!visible(currentPrice()))throw Error("Price correction not reachable");
+    currentPrice().click();await pause();
+    const form=()=>fold().querySelector(".dashboard-field-edit");
+    const input=form().querySelector("input");
+    input.value="0.5";input.dispatchEvent(new Event("input",{bubbles:true}));input.focus();
+    const before=input;
+    await card.load();await pause();
+    const retained=form().querySelector("input")===before&&before.value==="0.5";
+    const button=(label)=>[...form().querySelectorAll("button")].find(b=>b.textContent===label);
+    button("Save").click();await new Promise(resolve=>setTimeout(resolve,80));
+    const rejected=visible(form())&&form().querySelector("input").value==="0.5"&&writes===1;
+    reject=false;button("Save").click();await new Promise(resolve=>setTimeout(resolve,120));
+    const saved=writes===2&&a.maximum_price_per_kwh===0.5&&fold().textContent.includes("Goal achievable by deadline");
+    if(!retained||!rejected||!saved||commands)throw Error("Guarded contextual edit failed: "+JSON.stringify({retained,rejected,saved,writes,commands}));
+    document.getElementById("smoke-result").textContent=JSON.stringify({
+      view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
+      documentWidth:document.documentElement.scrollWidth,
+      tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
+      proof,maxDepth,retained,rejected,saved,commands
+    });return;
+  }
   if(view==="goal"){
     // Real browser interaction on a representative planner-shaped payload.
     // Source tests separately prove the actual planner's 192-quarter result.
@@ -706,7 +787,9 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       summary()?.textContent.includes("Inactive")&&
       !!root.querySelector(".goal-window")&&!!root.querySelector(".goal-deadline-marker")&&
       root.querySelector('details[data-disclosure^="goal:"]')?.textContent.includes("1.56 kWh")&&outcome().textContent.includes("Not reserved");
-    const compact=!!btn("Set charging goal")&&!btn("Save charging goal")&&
+    const goalFold=()=>root.querySelector('details[data-disclosure^="goal:"]');
+    const openGoal=()=>{const fold=goalFold();if(fold&&!fold.open)fold.querySelector("summary").click();};
+    const compact=!!btn("Set charging goal")&&!goalFold()?.open&&!btn("Save charging goal")&&
       summary().getBoundingClientRect().height<135;
     const variants={};
     for(const status of ["target_met","shortfall","cannot_assess"]){
@@ -718,10 +801,10 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       card.render();
       variants[status]=outcome()?.getAttribute("data-goal-status")===status;
     }
-    const actionable=!!btn("Complete battery data");
+    openGoal();const actionable=!!btn("Complete battery data")&&btn("Complete battery data").getBoundingClientRect().height>0;
     a.capacity_kwh=20;data.goal_assessments[c.id].status="achievable";
     data.goal_assessments[c.id].reason="PROPOSED";card.render();
-    btn("Schedule charging").click();btn("Specific days").click();
+    openGoal();btn("Schedule charging").click();btn("Specific days").click();
     const day=name=>root.querySelector('button[aria-label="'+name+'"]');
     const allDays=day("Saturday")?.getAttribute("aria-pressed")==="true";
     day("Saturday").click();day("Sunday").click();btn("Different times per day").click();
@@ -731,7 +814,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     btn("Save schedule").click();
     await new Promise(resolve=>setTimeout(resolve,150));
     const saved=writes===1&&a.ready_by_weekdays?.fri==="08:00"&&a.ready_by_weekdays?.mon==="06:00"&&!a.ready_by_weekdays?.sat;
-    btn("Schedule charging").click();
+    openGoal();btn("Schedule charging").click();
     const reopened=[...root.querySelectorAll(".field")].some(n=>n.querySelector("label")?.textContent==="Friday"&&n.querySelector("input")?.value==="08:00");
     btn("Cancel").click();
     card._tab="Overview";card.render();

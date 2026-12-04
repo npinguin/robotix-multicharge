@@ -2561,6 +2561,12 @@ async function main(){
   assert.equal(goalWrites.length,1);assert.deepEqual(goalWrites[0].changes,{maximum_price_per_kwh:0.5});
   assert.equal(goalWrites[0].target_id,"car");
   assert.ok(content(priceSummary()).includes("Goal achievable by deadline"));
+  // Every materialized native disclosure remains inside the agreed depth.
+  const maxDepth=(node,depth=0)=>{const here=depth+(node.tagName==="DETAILS"?1:0);return Math.max(here,...(node.children||[]).map(child=>maxDepth(child,here)));};
+  for(const tab of ["Overview","Charging Plan","Chargeable Assets","Chargers","Finance & Consumption","Settings"]){
+    actionable._tab=tab;actionable._open=tab==="Chargeable Assets"?"asset:car":tab==="Chargers"?"charger:drive":"";
+    for(const level of ["Basic","Advanced","Expert"]){actionable._detailLevel=level;actionable.render();assert.ok(maxDepth(actionable.shadowRoot)<=3,tab+" "+level+" maximum disclosure depth");}
+  }
   actionable.disconnectedCallback();
   console.log("MultiCharge source-only six-view and native-command wiring PASS (not HA browser acceptance)");
 }

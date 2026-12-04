@@ -48,6 +48,7 @@ CASES = [
     (390, 4, "admin", "depth", False),
     (1024, 4, "resident", "depth", True),
     (1600, 4, "admin", "depth", False),
+    *((width, 2, "admin", "omnidevice", False) for width in (320, 375, 390, 768, 1024, 1280, 1920)),
 ]
 
 
@@ -75,7 +76,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
         "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
         "--hide-scrollbars", "--force-device-scale-factor=1",
-        f"--window-size={max(500,size)},900", "--virtual-time-budget=3500",
+        f"--window-size={max(500,size)},900", "--virtual-time-budget="+("8000" if view == "omnidevice" else "3500"),
         f"--screenshot={screenshot}", "--dump-dom",
     ]
     if dark:
@@ -100,7 +101,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         raise AssertionError(f"{label}: tab UX drift: {row['tabs']}")
     if row["documentWidth"] > row["viewport"] + 3:
         raise AssertionError(f"{label}: horizontal page overflow: {row}")
-    if (row["viewport"], row["viewportHeight"]) != (size, {390: 844, 1024: 768, 1600: 900}[size]):
+    if (row["viewport"], row["viewportHeight"]) != (size, {320: 640, 375: 812, 390: 844, 768: 1024, 1024: 768, 1280: 900, 1600: 900, 1920: 1080}[size]):
         raise AssertionError(f"{label}: requested viewport not actually honored: {row}")
     if row["dark"] != dark:
         raise AssertionError(f"{label}: requested color scheme not actually honored: {row}")
@@ -146,6 +147,14 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         if not screenshot.is_file() or screenshot.stat().st_size == 0:
             raise AssertionError(f"{label}: manual charging screenshot missing")
         print(f"BROWSER PASS {label}: Start/Stop/Auto, bounded request, owner parity and denied budget")
+        return
+    if view == "omnidevice":
+        expected = [f"{level}:{tab}" for level in ("Basic", "Advanced", "Expert") for tab in expected_tabs]
+        if (row.get("proof") != expected or not 1 <= row.get("maxDepth", 99) <= 3
+                or not all(row.get(key) is True for key in ("retained", "rejected", "saved"))
+                or row.get("commands") != 0):
+            raise AssertionError(f"{label}: responsive six-tab/depth/guarded editing failed: {row}")
+        print(f"BROWSER PASS {label}: 18 view/depth combinations, maximum native fold depth {row['maxDepth']}, guarded save/reject")
         return
     if view == "goal":
         required = ("initial", "compact", "actionable", "allDays", "noImplicitWrite",
