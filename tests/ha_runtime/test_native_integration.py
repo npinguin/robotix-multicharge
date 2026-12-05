@@ -4647,6 +4647,43 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     assert runtime.executor.snapshot() == before
     assert hass.states.get("switch.example").state == "off"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+    # An actual native HA script is an independent, headless consumer. It
+    # only knows the documented action/response contract, not runtime internals.
+    from homeassistant.core import callback
+
+    consumed = []
+
+    @callback
+    def receive(event):
+        consumed.append(dict(event.data))
+
+    remove_listener = hass.bus.async_listen("multicharge_contract_observation", receive)
+    assert await async_setup_component(hass, "script", {
+        "script": {"multicharge_contract_consumer": {"sequence": [
+            {"action": f"{DOMAIN}.get_plan", "data": scope, "response_variable": "plan"},
+            {"event": "multicharge_contract_observation", "event_data": {
+                "schema_major": "{{ plan.schema_major }}",
+                "controller_id": "{{ plan.controller_id }}",
+                "revision": "{{ plan.revision }}",
+                "history_quality": "{{ plan.actual_history_quality }}",
+                "slot_count": "{{ plan.slots | length }}",
+            }},
+        ]}},
+    })
+    await hass.async_block_till_done()
+    await hass.services.async_call("script", "multicharge_contract_consumer", {}, blocking=True)
+    await hass.async_block_till_done()
+    remove_listener()
+    assert len(consumed) == 1
+    assert str(consumed[0]["schema_major"]) == str(response["schema_major"])
+    assert consumed[0]["controller_id"] == response["controller_id"]
+    assert str(consumed[0]["revision"]) == str(response["revision"])
+    assert consumed[0]["history_quality"] == "NOT_REQUESTED"
+    assert int(consumed[0]["slot_count"]) == len(response["slots"])
+    assert runtime.executor.snapshot() == before
+    assert hass.states.get("switch.example").state == "off"
+
     for invalid in (
         {"charger_id": "missing"},
         {"controller_id": "missing"},
