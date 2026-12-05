@@ -239,7 +239,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       }
       return data;
     },callService:async(...args)=>{services.push(args);}};
-  if(nativePanel){nativePanel.narrow=innerWidth<768;nativePanel.hass=fixtureHass;}
+  if(nativePanel){nativePanel.narrow=innerWidth<=870;nativePanel.hass=fixtureHass;}
   else card.hass=fixtureHass;
   for(let elapsed=0;elapsed<400;elapsed+=10){
     if(firstLiveMs===null&&card._data){firstLiveMs=performance.now()-initialStarted;firstLiveBeforeHistory=!historyReturned;}
@@ -275,7 +275,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       nativePanel.narrow=true;
       if(menu.hidden||observed!==1||services.length!==beforeServices||requests.length!==beforeRequests||rootBefore!==card.shadowRoot.querySelector(".root"))throw Error("Native menu event/state preservation failed");
       document.removeEventListener("hass-toggle-menu",receive);
-      nativePanel.narrow=innerWidth<768;
+      nativePanel.narrow=innerWidth<=870;
     }
   }
   if(args.get("metrics")==="1"){
