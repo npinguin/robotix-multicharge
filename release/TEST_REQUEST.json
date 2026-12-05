@@ -1,15 +1,15 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.46",
+  "expected_tag": "v0.1.47",
   "precompile": false,
-  "qualification_scope": "5 December 2026 community release audit and closure request: qualify and publish v0.1.46 as the existing RC field-test artifact, not as STABLE. Preserve the full v0.1.45 six-tab, native and safety contracts. Scope: bundled ApexCharts/SVG isolation with external-card coexistence, retained chart styling, compact plan identity, backend-classified display-only event suppression, bounded idle finance reuse, approved scheduled SoC maintenance and native headless consumer acceptance tests, community README metadata and full exact artifact/upgrade/rollback regression.",
-  "limitations": "TEST only, for the remaining field qualification before STABLE. The pipeline uses HA 2026.11.2/Chromium; actual HA 2026.12.0, Safari/iPad/external-card coexistence, real Recorder workload, Store and platform dispatch latency, provider/EVSE readback and endurance remain separately open. No external-provider management, site deployment, hardware transfer or direct climate-control promise. Roll back using immutable v0.1.45 and matching native pre-upgrade HA backup; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Owner request 5 December 2026: native MultiCharge mobile HA sidebar access and larger existing Robotix.be header logo. Native panel-only 44px hamburger using HA composed hass-toggle-menu, HA localized label, narrow/hidden sidebar with kiosk/external/docked desktop handling. Local brand 64px; retain embedded Lovelace card, all six views, existing state and safety contracts. Correct observed Chromium profile cleanup race without bypassing browser assertions; full exact artifact/upgrade/rollback regression.",
+  "limitations": "TEST only. Actual iPhone/iPad Safari, HA 2026.12.0 native shell, field provider/EVSE, Recorder and Store performance/endurance remain separate acceptance. No runtime engine, physical writer, site settings or data migration changes. Roll back using exact v0.1.46 and matching native pre-upgrade HA backup; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.45",
-    "source_sha": "b62ed2b756ca8719cc674d7960e4deddf3d76d40",
-    "artifact": "robotix_multicharge-0.1.45.zip",
-    "sha256": "73128690af30502ae5c2fd21039412d3a1708ce60128f6609d2a613e82a2b78c",
+    "tag": "v0.1.46",
+    "source_sha": "08839902011c9df7e4b6af3e2d6083f5bd33f957",
+    "artifact": "robotix_multicharge-0.1.46.zip",
+    "sha256": "69450f3df9b464c27d04389e7d9496c8bbacb8576c4c2b053606c498f90efe60",
     "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }
