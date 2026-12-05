@@ -2212,6 +2212,124 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("maintain", [False, True])
+async def test_installed_scheduled_soc_maintenance_target_stop_reload_and_deadline(
+    hass: HomeAssistant, freezer, maintain,
+):
+    """PARITY05/11: the approved replacement on installed HA, not an EVSE field test."""
+    from datetime import datetime, timezone
+    from pytest_homeassistant.common import async_fire_time_changed
+
+    initial = datetime(2026, 11, 26, 8, 1, tzinfo=timezone.utc)
+    due = initial.replace(hour=9, minute=0)
+    freezer.move_to(initial)
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Scheduled target", "mode": "Automatic",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [{"id": "car", "name": "Car", "kind": "car",
+                    "soc_entity": "sensor.target_soc", "target_soc": 80,
+                    "capacity_kwh": 30, "charge_efficiency": 0.9,
+                    "ready_by": due.isoformat(), "maintain_soc_until_ready_by": maintain}],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "on_off",
+                      "asset": "car", "rated_power_kw": 2, "phase_count": 1,
+                      "control_owner": "multicharge", "physical_commissioned": True,
+                      "control_entity": "switch.target_drive",
+                      "connected_entity": "binary_sensor.target_cable",
+                      "power_entity": "sensor.target_power", "energy_entity": "sensor.target_meter"}],
+    })
+
+    def observations(soc, watts=0, energy="5"):
+        hass.states.async_set("binary_sensor.target_cable", "on")
+        hass.states.async_set("sensor.target_soc", str(soc), {"unit_of_measurement": "%"})
+        hass.states.async_set("sensor.target_power", str(watts), {"unit_of_measurement": "W"})
+        hass.states.async_set("sensor.target_meter", energy, {"unit_of_measurement": "kWh"})
+
+    hass.states.async_set("switch.target_drive", "off")
+    observations(79)
+    commands = []
+
+    async def start(call):
+        commands.append(call.service)
+        hass.states.async_set("switch.target_drive", "on")
+        hass.states.async_set("sensor.target_power", "1200", {"unit_of_measurement": "W"})
+
+    async def stop(call):
+        commands.append(call.service)
+        hass.states.async_set("switch.target_drive", "off")
+        hass.states.async_set("sensor.target_power", "0", {"unit_of_measurement": "W"})
+
+    hass.services.async_register("switch", "turn_on", start)
+    hass.services.async_register("switch", "turn_off", stop)
+    entry = MockConfigEntry(domain=DOMAIN, title="Scheduled target",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    assert commands == []
+
+    async def quarter(when, soc, energy):
+        freezer.move_to(when)
+        observations(soc, energy=energy)
+        await hass.async_block_till_done()
+        async_fire_time_changed(hass, when)
+        await hass.async_block_till_done()
+
+    await quarter(initial.replace(minute=15), 79, "5")
+    assert hass.states.get("switch.target_drive").state == "on"
+    freezer.move_to(initial.replace(minute=16))
+    observations(80, watts=1200, energy="5.02")
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.target_drive").state == "off"
+    assert commands == ["turn_on", "turn_off"]
+    receipts = runtime.executor.completed_sessions()
+    assert len(receipts) == 1
+
+    # Restart-equivalent native config-entry reload retains the selected
+    # preference and completed session before considering a fresh SoC drop.
+    freezer.move_to(initial.replace(minute=17))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    replacement = hass.data[DOMAIN][entry.entry_id]
+    assert replacement is not runtime
+    assert replacement.configuration == cfg
+    assert replacement.executor.completed_sessions() == receipts
+    freezer.move_to(initial.replace(minute=18))
+    observations(79, energy="5.02")
+    await hass.async_block_till_done()
+    assert commands == ["turn_on", "turn_off"]
+    assert bool(replacement.assessment.plan.slots) is maintain
+
+    await quarter(initial.replace(minute=30), 79, "5.02")
+    assert hass.states.get("switch.target_drive").state == ("on" if maintain else "off")
+    assert commands.count("turn_on") == (2 if maintain else 1)
+    if maintain:
+        freezer.move_to(initial.replace(minute=31))
+        observations("unavailable", watts=1200, energy="5.04")
+        await hass.async_block_till_done()
+        assert hass.states.get("switch.target_drive").state == "off"
+        assert commands[-1] == "turn_off"
+        await quarter(initial.replace(minute=45), 79, "5.04")
+        assert hass.states.get("switch.target_drive").state == "on"
+
+    freezer.move_to(due)
+    # Refresh the actual source values without inventing target completion.
+    hass.states.async_set("sensor.target_soc", "79", {"unit_of_measurement": "%"})
+    hass.states.async_set("binary_sensor.target_cable", "on")
+    async_fire_time_changed(hass, due)
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.target_drive").state == "off"
+    assert not replacement.assessment.plan.slots
+    assert commands.count("turn_on") == (3 if maintain else 1)
+    assert commands.count("turn_off") == commands.count("turn_on")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
 async def test_installed_late_native_controls_recover_without_reload(hass: HomeAssistant):
     """Native source lifecycle, not provider management or physical acceptance."""
     from homeassistant.helpers import entity_registry as er
