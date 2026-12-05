@@ -141,6 +141,10 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     const name="robotix-multicharge-panel"+suffix;
     if(!customElements.get(name))throw Error("release-specific native panel not registered");
     nativePanel=document.createElement(name);
+    // The native HA host has no Lovelace card gutter. The panel owns its
+    // own 8/16px padding, so do not impose the fixture's card-only gutter twice.
+    card.parentElement.style.padding="0";
+    card.parentElement.style.maxWidth="none";
     card.replaceWith(nativePanel);card=nativePanel._card;
     if(upgradeTag){
       upgradeVersion=card.localName==="robotix-multicharge-card"+suffix&&!(card instanceof stable);
