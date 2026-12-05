@@ -16,6 +16,33 @@ COMPONENT = ROOT / "custom_components" / "robotix_multicharge"
 
 
 class PackageTest(unittest.TestCase):
+    def test_browser_profile_cleanup_retries_only_observed_race(self):
+        import asyncio
+        import errno
+        from unittest.mock import AsyncMock, patch
+        from scripts.qa_browser import keyboard_profile
+
+        async def run_profile():
+            async with keyboard_profile() as profile:
+                self.assertEqual(profile, "/tmp/mc-keyboard-test")
+
+        with patch("scripts.qa_browser.tempfile.mkdtemp",
+                   return_value="/tmp/mc-keyboard-test"), \
+             patch("scripts.qa_browser.shutil.rmtree",
+                   side_effect=[OSError(errno.ENOTEMPTY, "busy helper"), None]) as remove, \
+             patch("scripts.qa_browser.asyncio.sleep", new_callable=AsyncMock) as sleep:
+            asyncio.run(run_profile())
+            self.assertEqual(remove.call_count, 2)
+            sleep.assert_awaited_once_with(.1)
+
+        with patch("scripts.qa_browser.tempfile.mkdtemp",
+                   return_value="/tmp/mc-keyboard-test"), \
+             patch("scripts.qa_browser.shutil.rmtree",
+                   side_effect=PermissionError(errno.EACCES, "denied")) as remove:
+            with self.assertRaises(PermissionError):
+                asyncio.run(run_profile())
+            remove.assert_called_once()
+
     def test_canonical_functional_specification_keeps_every_approved_journey(self):
         """UC authority lives in docs, not in a long-running PR/issue body."""
         spec = (ROOT / "docs" / "FUNCTIONAL_SPECIFICATION.md").read_text(

@@ -173,6 +173,37 @@ assert.ok(freshPanel._card instanceof previousRegistry.get("robotix-multicharge-
 assert.ok(!(freshPanel._card instanceof PriorCard),"native sidebar must not instantiate predecessor card");
 assert.ok(nativePanel.shadowRoot.children.includes(nativePanel._content),
   "sidebar has standalone rendered content");
+assert.equal(nativePanel._content.children[0],nativePanel._menu,"Native HA navigation precedes the card");
+assert.equal(nativePanel._menu.hidden,true,"No navigation before HA host state is known");
+const menuEvents=[];
+nativePanel._menu.dispatchEvent=event=>{menuEvents.push(event);return true;};
+const menuHass={user:{id:"resident",is_admin:false},localize:key=>key==="ui.sidebar.sidebar_toggle"?"Open navigatie":""};
+let handedToCard;
+Object.defineProperty(nativePanel._card,"hass",{set(value){handedToCard=value;}});
+nativePanel.narrow=true;
+nativePanel.hass=menuHass;
+assert.equal(handedToCard,menuHass);
+assert.equal(nativePanel._menu.hidden,false);
+assert.equal(nativePanel._menu.getAttribute("aria-label"),"Open navigatie");
+nativePanel._menu.click();
+assert.equal(menuEvents.length,1);
+assert.equal(menuEvents[0].type,"hass-toggle-menu");
+assert.ok(menuEvents[0].bubbles&&menuEvents[0].composed,"HA event must cross the panel shadow root");
+nativePanel.narrow=false;
+assert.equal(nativePanel._menu.hidden,true,"No duplicate menu on docked desktop");
+nativePanel._menu.click();
+assert.equal(menuEvents.length,1,"Hidden control does not dispatch");
+nativePanel.hass={...menuHass,dockedSidebar:"always_hidden"};
+assert.equal(nativePanel._menu.hidden,false,"Desktop with hidden HA sidebar keeps access");
+nativePanel.narrow=true;
+nativePanel.hass={...menuHass,kioskMode:true};
+assert.equal(nativePanel._menu.hidden,true,"Respect native kiosk mode");
+nativePanel.hass={...menuHass,auth:{external:{config:{hasSidebar:true}}}};
+assert.equal(nativePanel._menu.hidden,true,"External host owns sidebar");
+nativePanel.hass=menuHass;
+assert.equal(nativePanel._menu.hidden,false);
+assert.ok(!freshPanel._card._menu,"Embedded card has no duplicate HA menu");
+
 
 assert.equal(window.customCards.filter(c=>c.type==="robotix-multicharge-card").length,1);
 function saveNativeDraft(card,input,calls){
@@ -2477,6 +2508,8 @@ async function main(){
   visit(liveCard.shadowRoot,node=>{if(node.className==="heading-brand")brandHeading=node;});
   assert.ok(brandHeading&&brandHeading.children[0].tagName==="IMG","Brand precedes title");
   assert.equal(brandHeading.children[0].getAttribute("alt"),"Robotix.be");
+  assert.equal(brandHeading.children[0].getAttribute("width"),"64");
+  assert.equal(brandHeading.children[0].getAttribute("height"),"64");
   assert.ok(brandHeading.children[0].getAttribute("src").startsWith("/robotix_multicharge/frontend/brand/icon.png?v="));
   assert.ok(content(brandHeading.children[1]).includes("MultiCharge"));
   const siteOrder=siteStatus.children.map(node=>node.className);

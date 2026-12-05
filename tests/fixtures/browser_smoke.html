@@ -11,6 +11,9 @@
 }
 html,body { margin:0; padding:0; width:100%; background:var(--secondary-background-color); color:var(--primary-text-color); font:14px/1.5 system-ui,sans-serif; }
 main { padding:8px; max-width:1400px; margin:auto; box-sizing:border-box; }
+/* Machine-readable proof is not part of the rendered application. Like the
+   outer browser shell, keep this JSON marker out of layout/overflow tests. */
+#smoke-result { display:none; }
 </style>
 <script>
 // Model an already installed unrelated HA ApexCharts card. The candidate
@@ -134,15 +137,22 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
   let card=document.querySelector("robotix-multicharge-card");
   let upgradeVersion=false;
   const upgradeTag=args.get("upgrade_tag");
-  if(upgradeTag){
+  let nativePanel=null;
+  if(upgradeTag||args.get("native_panel")==="1"){
     const stable=customElements.get("robotix-multicharge-card");
-    const suffix="-"+upgradeTag.replace(/\./g,"-");
+    const suffix=upgradeTag?"-"+upgradeTag.replace(/\./g,"-"):"";
     const name="robotix-multicharge-panel"+suffix;
     if(!customElements.get(name))throw Error("release-specific native panel not registered");
-    const panel=document.createElement(name);
-    card.replaceWith(panel);card=panel._card;
-    upgradeVersion=card.localName==="robotix-multicharge-card"+suffix&&!(card instanceof stable);
-    if(!upgradeVersion)throw Error("native panel instantiated predecessor card");
+    nativePanel=document.createElement(name);
+    // The native HA host has no Lovelace card gutter. The panel owns its
+    // own 8/16px padding, so do not impose the fixture's card-only gutter twice.
+    card.parentElement.style.padding="0";
+    card.parentElement.style.maxWidth="none";
+    card.replaceWith(nativePanel);card=nativePanel._card;
+    if(upgradeTag){
+      upgradeVersion=card.localName==="robotix-multicharge-card"+suffix&&!(card instanceof stable);
+      if(!upgradeVersion)throw Error("native panel instantiated predecessor card");
+    }
   }
   card.setConfig({});
   const requests=[],services=[];
@@ -154,7 +164,8 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
   }
   const metricsMode=args.get("metrics")==="1", initialStarted=performance.now();
   let firstLiveMs=null,historyReturned=false,firstLiveBeforeHistory=false;
-  card.hass={user:{id:"browser-"+role,is_admin:role==="admin"},language:"en",states:{},
+  const fixtureHass={user:{id:"browser-"+role,is_admin:role==="admin"},language:"en",states:{},
+    localize:key=>key==="ui.sidebar.sidebar_toggle"?"Toggle Home Assistant menu":"",
     callWS:async request=>{
       requests.push(request);
       if(request.finance_start&&request.finance_end){
@@ -235,6 +246,8 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       }
       return data;
     },callService:async(...args)=>{services.push(args);}};
+  if(nativePanel){nativePanel.narrow=innerWidth<=870;nativePanel.hass=fixtureHass;}
+  else card.hass=fixtureHass;
   for(let elapsed=0;elapsed<400;elapsed+=10){
     if(firstLiveMs===null&&card._data){firstLiveMs=performance.now()-initialStarted;firstLiveBeforeHistory=!historyReturned;}
     await new Promise(resolve=>setTimeout(resolve,10));
@@ -251,7 +264,26 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     if(!brand)throw Error("Bundled Robotix.be header icon missing");
     const title=brand.nextElementSibling?.querySelector("h2");
     const rect=brand.getBoundingClientRect();
-    if(!title||rect.width!==40||rect.height!==40||rect.right>title.getBoundingClientRect().left)throw Error("Header branding size/order failed");
+    if(!title||rect.width!==64||rect.height!==64||rect.right>title.getBoundingClientRect().left)throw Error("Header branding size/order failed");
+    if(card.shadowRoot.querySelector(".ha-menu"))throw Error("Embedded card duplicated native navigation");
+    if(nativePanel){
+      const menu=nativePanel.shadowRoot.querySelector(".ha-menu");
+      const rootBefore=card.shadowRoot.querySelector(".root");
+      const beforeServices=services.length,beforeRequests=requests.length;
+      let observed=0;
+      const receive=event=>{if(event.composed&&event.bubbles&&event.target===nativePanel)observed++;};
+      document.addEventListener("hass-toggle-menu",receive);
+      nativePanel.narrow=true;
+      const bounds=menu?.getBoundingClientRect();
+      if(!menu||menu.hidden||bounds.width<44||bounds.height<44||bounds.bottom>card.getBoundingClientRect().top||menu.getAttribute("aria-label")!=="Toggle Home Assistant menu")throw Error("Native menu geometry/label failed");
+      menu.click();
+      nativePanel.narrow=false;
+      if(!menu.hidden)throw Error("Duplicate menu on desktop");
+      nativePanel.narrow=true;
+      if(menu.hidden||observed!==1||services.length!==beforeServices||requests.length!==beforeRequests||rootBefore!==card.shadowRoot.querySelector(".root"))throw Error("Native menu event/state preservation failed");
+      document.removeEventListener("hass-toggle-menu",receive);
+      nativePanel.narrow=innerWidth<=870;
+    }
   }
   if(args.get("metrics")==="1"){
     await new Promise(resolve=>setTimeout(resolve,1400));
