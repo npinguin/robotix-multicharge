@@ -1533,6 +1533,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._fieldSequence=0;
     this._refreshTimer=null;
     this._refreshPending=false;
+    this._displayRefreshPending=false;
     this._detached=false;
     this._viewEpoch=0;
     this._watchedData=null;
@@ -1738,9 +1739,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     // high-frequency updates do not change another tab's plan or controls.
     const showDisplay=["Overview","Settings"].includes(this._tab);
     const displayOnly=new Set(this._data?.display_only_sources||[]);
-    const changed=before&&this._data&&this.watchedEntities().some(
-      id=>(showDisplay||!displayOnly.has(id))&&before.states?.[id]!==value.states?.[id]
-    );
+    const changedIds=before&&this._data?this.watchedEntities().filter(
+      id=>before.states?.[id]!==value.states?.[id]):[];
+    if(!showDisplay&&changedIds.some(id=>displayOnly.has(id)))this._displayRefreshPending=true;
+    const changed=changedIds.some(id=>showDisplay||!displayOnly.has(id));
     if(changed)this.scheduleSourceRefresh();
     else if(!this._loading&&(!this._last||Date.now()-this._last>60000))this.load();
     else if(this._data && before?.locale?.language!==value?.locale?.language)this.passiveRender();
@@ -1801,7 +1803,8 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   async load(){
     if(!this._hass||this._loading||this._detached)return;
-    this._loading=true;if(!this._data)this.passiveRender();
+    this._loading=true;this._displayRefreshPending=false;
+    if(!this._data)this.passiveRender();
     const epoch=this._viewEpoch;
     const requestedDay=this._day,requestedFilter=this._filter,requestedTab=this._tab;
     // A personal plan filter must not hide other vehicles' status/history.
@@ -2697,7 +2700,6 @@ class RobotixMultiChargeCard extends HTMLElement {
     for(const item of MC_TABS){
       const btn=mcButton(item,()=>{
         if(!this.guardDraftNavigation())return;
-        const previousTab=this._tab;
         this._tab=item;
         // A main tab is a top-level destination, not the previous object drill-down.
         if(item==="Charging Plan"){
@@ -2709,10 +2711,13 @@ class RobotixMultiChargeCard extends HTMLElement {
         if(item==="Finance & Consumption")this.refreshFinancePeriod();
         const scope=item==="Charging Plan"?this._filter:"";
         if(this._queryScope!==scope||
-            (["Overview","Settings"].includes(item)&&!["Overview","Settings"].includes(previousTab))||
             (["Charging Plan","Chargeable Assets","Chargers"].includes(item)&&
              this._data?.actual_history_quality==="NOT_REQUESTED")){
           if(this._loading)this._refreshPending=true;else{this._last=0;this.load();}
+        }else if(["Overview","Settings"].includes(item)&&this._displayRefreshPending){
+          // Coalesce skipped display evidence with the existing timer. A
+          // display-only catch-up must not block an immediate plan drill-down.
+          this._displayRefreshPending=false;this.scheduleSourceRefresh();
         }
       });
       btn.setAttribute("aria-selected",String(this._tab===item));

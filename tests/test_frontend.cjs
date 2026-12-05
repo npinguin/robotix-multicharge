@@ -1556,11 +1556,16 @@ async function main(){
     scopedCard._hass={user:{is_admin:true},states:scopedStates};
     scopedCard.hass={...scopedCard._hass,states:{...scopedStates,"sensor.display_only":{state:"2"}}};
     assert.equal(scheduled,0,"Plan does not refresh on unrelated display meters");
+    assert.equal(scopedCard._displayRefreshPending,true);
     scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,"sensor.control_price":{state:"0.30"}}};
     assert.equal(scheduled,1,"Plan still refreshes on its tariff source");
-    scopedCard._tab="Overview";
+    scopedCard.render();
+    find(scopedCard.shadowRoot,"button","Overview").click();
+    assert.equal(scopedCard._tab,"Overview");
+    assert.equal(scheduled,2,"Returning to Overview coalesces skipped display evidence");
+    assert.equal(scopedCard._displayRefreshPending,false);
     scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,"sensor.display_only":{state:"3"}}};
-    assert.equal(scheduled,2,"Overview still receives actual display-source updates");
+    assert.equal(scheduled,3,"Overview still receives actual display-source updates");
     scopedCard.disconnectedCallback();
   }
 
