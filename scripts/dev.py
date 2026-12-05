@@ -50,6 +50,8 @@ def check() -> None:
         "custom_components", "tests", "scripts")
     run("node", "--check",
         "custom_components/robotix_multicharge/frontend/robotix-multicharge.js")
+    run("node", "--check",
+        "custom_components/robotix_multicharge/frontend/vendor/apexcharts.min.js")
     run("node", "tests/test_frontend.cjs")
     test()
     # Run the same independent finite economic oracle during development

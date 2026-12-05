@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.45";
+const MC_FRONTEND_VERSION="0.1.46";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -552,35 +552,30 @@ function mcPlanName(slot,configuration,labels){
 // The browser must never fetch a third-party CDN or masquerade SVG as Apex.
 let mcApexLibrary=null;
 function mcEnsureApex(){
-  if(typeof window!=="undefined"&&typeof window.ApexCharts==="function")
-    return Promise.resolve(window.ApexCharts);
+  const local=()=>globalThis.RobotixMultiChargeApex3491;
+  if(typeof local()==="function")return Promise.resolve(local());
   if(mcApexLibrary)return mcApexLibrary;
   mcApexLibrary=new Promise((resolve,reject)=>{
     if(typeof document==="undefined"||!document.head){
       reject(Error("Local ApexCharts requires a real browser"));return;
     }
-    const existing=document.querySelector?.('script[data-multicharge-apex]');
-    if(existing){
-      existing.addEventListener("load",()=>resolve(window.ApexCharts),{once:true});
-      existing.addEventListener("error",()=>reject(Error("Local ApexCharts unavailable")),{once:true});
-      return;
-    }
-    const node=document.createElement("script");
-    node.async=true;
-    node.src="/robotix_multicharge/frontend/vendor/apexcharts.min.js";
-    node.dataset.multichargeApex="3.49.1";
+    const existing=document.querySelector?.('script[data-multicharge-apex="3.49.1-private"]');
+    const node=existing||document.createElement("script");
+    const fail=error=>{node.remove();reject(error);};
     node.addEventListener("load",()=>{
-      if(typeof window.ApexCharts==="function")resolve(window.ApexCharts);
-      else reject(Error("Bundled ApexCharts did not initialize"));
+      if(typeof local()==="function")resolve(local());
+      else fail(Error("Bundled ApexCharts did not initialize"));
     },{once:true});
-    node.addEventListener("error",()=>reject(Error("Bundled ApexCharts unavailable")),{once:true});
-    document.head.append(node);
+    node.addEventListener("error",()=>fail(Error("Bundled ApexCharts unavailable")),{once:true});
+    if(!existing){
+      node.async=true;
+      node.src="/robotix_multicharge/frontend/vendor/apexcharts.min.js?v="+MC_FRONTEND_VERSION;
+      node.dataset.multichargeApex="3.49.1-private";
+      document.head.append(node);
+    }
   }).catch(error=>{mcApexLibrary=null;throw error;});
   return mcApexLibrary;
 }
-// Align the *rendered* time axes, not just their timestamp ranges. The
-// right-hand price axis, labels and responsive card padding consume different
-// amounts of space. Reuse Apex's actual grid geometry and its native padding.
 function mcPlotBounds(plot){
   const lines=[...plot.querySelectorAll(".apexcharts-gridline")];
   const horizontal=lines.map(el=>el.getBoundingClientRect())
@@ -683,11 +678,14 @@ function mcMountApex(plot,options){
       if(plot._mcApex!==chart)return;
       mcDisposeChart(plot);
       if(plot.isConnected===false)return;
-      plot.append(mcEl("p","plan-caution","ApexCharts render failed: "+String(error?.stack||error?.message||error).slice(0,650)));
+      console.warn("MultiCharge chart render failed",error);
+      plot.append(mcEl("p","plan-caution",mcTr("Unavailable")+" · "+mcTr("Refresh")));
     });
   }).catch(error=>{
-    if(plot.isConnected!==false)
-      plot.append(mcEl("p","plan-caution","ApexCharts unavailable: "+String(error?.message||error)));
+    if(plot.isConnected!==false){
+      console.warn("MultiCharge chart unavailable",error);
+      plot.append(mcEl("p","plan-caution",mcTr("Unavailable")+" · "+mcTr("Refresh")));
+    }
   });
 }
 function mcApexCommon(from,until,height,title,withPrice=false){
@@ -1736,8 +1734,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._settingsFeedback={status:"confirmed",message:"Saved"};
       this.passiveRender();
     }
+    // The backend owns which meters are *only* display evidence. Their
+    // high-frequency updates do not change another tab's plan or controls.
+    const showDisplay=["Overview","Settings"].includes(this._tab);
+    const displayOnly=new Set(this._data?.display_only_sources||[]);
     const changed=before&&this._data&&this.watchedEntities().some(
-      id=>before.states?.[id]!==value.states?.[id]
+      id=>(showDisplay||!displayOnly.has(id))&&before.states?.[id]!==value.states?.[id]
     );
     if(changed)this.scheduleSourceRefresh();
     else if(!this._loading&&(!this._last||Date.now()-this._last>60000))this.load();
@@ -2671,7 +2673,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       {id:oldCard.getAttribute("data-mc-object"),top:oldCard.getBoundingClientRect().top}:null;
     this._renderedTab=this._tab;
     const previousCharts=typeof root.querySelectorAll==="function"?[...root.querySelectorAll(".mc-apex")]:[];
+    const chartStyle=previousCharts.length?root.querySelector?.("#robotix-mc-apexcharts-css"):null;
     root.replaceChildren();
+    // Apex injects its stylesheet into this ShadowRoot. Reused SVGs still
+    // need it after a dashboard repaint; never make a second stylesheet.
+    if(chartStyle)root.append(chartStyle);
     this._fieldSequence=0;
     const style=mcEl("style");style.textContent=MC_STYLE;root.append(style);
     const shell=mcEl("section","root");
@@ -2691,6 +2697,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     for(const item of MC_TABS){
       const btn=mcButton(item,()=>{
         if(!this.guardDraftNavigation())return;
+        const previousTab=this._tab;
         this._tab=item;
         // A main tab is a top-level destination, not the previous object drill-down.
         if(item==="Charging Plan"){
@@ -2702,6 +2709,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         if(item==="Finance & Consumption")this.refreshFinancePeriod();
         const scope=item==="Charging Plan"?this._filter:"";
         if(this._queryScope!==scope||
+            (["Overview","Settings"].includes(item)&&!["Overview","Settings"].includes(previousTab))||
             (["Charging Plan","Chargeable Assets","Chargers"].includes(item)&&
              this._data?.actual_history_quality==="NOT_REQUESTED")){
           if(this._loading)this._refreshPending=true;else{this._last=0;this.load();}
@@ -3123,7 +3131,16 @@ class RobotixMultiChargeCard extends HTMLElement {
       const swatch=mcEl("span","plan-swatch");swatch.style.background=color;
       lhs.append(swatch,mcEl("strong","",fullName));
       if(!pastOnly)lhs.append(this.operationalIndicator(charger,selected||null));
-      label.append(lhs,mcEl("span","muted small",plugged));card.append(label);
+      const plugLabel=mcEl("span","muted small",plugged);
+      this.liveUpdate(()=>{
+        const current=this._data.observations?.chargers?.[charger.id]?.connected;
+        const assigned=this._data.connection_identity?.[charger.id]?.asset_id;
+        const status=this._data.charger_states?.[charger.id];
+        plugLabel.textContent=(current?.quality==="ok"?
+          current.value?(selected&&assigned===selected.id?mcTr("Connected"):mcTr("Connected")+" · "+mcTr("Vehicle unknown")):mcTr("Disconnected"):
+          mcTr("Connection unknown"))+(status?.activation==="inactive"?" · "+mcTr("Inactive"):"");
+      });
+      label.append(lhs,plugLabel);card.append(label);
       const readback=(d.observations||{}).assets?.[selected?.id]||{};
       const next=activeRows.find(item=>typeof item.proposed_power_kw==="number"&&
         Date.parse(item.end)>Date.now());
@@ -3139,7 +3156,8 @@ class RobotixMultiChargeCard extends HTMLElement {
           mcTime(next.start,d.timezone)+" · "+next.proposed_power_kw+" kW":""));
       const hasGoal=!pastOnly&&selected&&d.goal_assessments?.[charger.id]?.asset_id===selected.id;
       if(!pastOnly&&selected){
-        this.vehicleSummary(card,selected,charger);
+        // The lane heading already owns charger identity and connection.
+        this.vehicleSummary(card,selected,charger,false);
         this.goalAssessment(card,selected,charger);
       }
       else if(pastOnly)card.append(summary);
@@ -3534,7 +3552,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       attribution.textContent=attribution.hidden?"":mcTr("Effective charging power")+" · "+mcTr("Unknown");
     });
   }
-  vehicleSummary(card,asset,charger){
+  vehicleSummary(card,asset,charger,showConnection=true){
     const d=this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,obs=d.observations?.assets?.[asset.id]||{};
     const chargerState=d.charger_states?.[charger?.id];
     const connection=charger?mcTr(chargerState?.connection_state==="asset_connected"?"Connected":
@@ -3557,7 +3575,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     });
     state.append(connectionLabel,
       mcEl("div","",charger?.name||mcTr("No charger assigned")));
-    row.append(goal,state);summary.append(row);
+    row.append(goal);if(showConnection)row.append(state);summary.append(row);
     if(!finite){
       const battery=mcEl("div");summary.append(battery);
       this.liveUpdate(()=>{
@@ -4887,7 +4905,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       ["Charging cost today",amount,moneyPartial?(mcTr("Partial coverage")+(estimate?" · "+mcTr("Reference estimate"):"")):estimate?"Reference estimate":moneyKnown?"":"Unknown"]
     ]){
       const cell=mcMetric(label,value,qualification,"",()=>this.openFinance(kind,id));
-      cell.setAttribute("data-finance-owner",kind+":"+id);headline.append(cell);
+      cell.setAttribute("data-finance-owner",kind+":"+id);
+      if(row?.end)cell.setAttribute("title",mcTr("Finance snapshot")+" · "+mcTime(row.end,this._data.timezone));
+      headline.append(cell);
     }
     container.append(headline);
     if(details.children.length)detailsTarget.append(details);

@@ -106,6 +106,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if row["dark"] != dark:
         raise AssertionError(f"{label}: requested color scheme not actually honored: {row}")
     if metrics_tag:
+        if not base_url.endswith("/ux-prior") and row.get("chartIsolation") is not True:
+            raise AssertionError(f"{label}: foreign chart globals changed: {row}")
         if row["apexHosts"] < 1 or row["apexLive"] != row["apexHosts"]:
             raise AssertionError(f"{label}: measured chart hosts did not render: {row}")
         print(f"BROWSER EXACT ARTIFACT METRICS {metrics_tag}: {row}")
@@ -213,6 +215,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         if row["quickSelectors"] != 0 or row["assignmentEdits"] != (count if role == "admin" else 0):
             raise AssertionError(f"{label}: compact assignment or native permission drift: {row}")
     if view == "plan" and count:
+        if row.get("chartIsolation") is not True or (upgrade_tag and row.get("upgradeVersion") is not True):
+            raise AssertionError(f"{label}: foreign chart coexistence or upgrade failed: {row}")
         # Two Chargers have source-qualified plan data; the remaining
         # lanes must not manufacture charts or measurements.
         if not row["chartLifecycle"] or row["defaultChartHosts"] > row["foldedChartHosts"]:
@@ -290,6 +294,9 @@ def compare_frontend_metrics(prior, candidate, work, prior_tag, candidate_tag):
         run_case(chrome, base + "/ux-candidate", 1024, 2, "admin", "manual", False,
                  upgrade_tag=candidate_tag)
         print("Exact predecessor registered before candidate native panel: Start/Stop/Auto PASS")
+        run_case(chrome, base + "/ux-candidate", 1024, 2, "admin", "plan", False,
+                 upgrade_tag=candidate_tag)
+        print("Exact predecessor chart globals coexist with the candidate native plan: PASS")
     finally:
         server.shutdown()
         server.server_close()

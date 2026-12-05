@@ -12,12 +12,37 @@
 html,body { margin:0; padding:0; width:100%; background:var(--secondary-background-color); color:var(--primary-text-color); font:14px/1.5 system-ui,sans-serif; }
 main { padding:8px; max-width:1400px; margin:auto; box-sizing:border-box; }
 </style>
+<script>
+// Model an already installed unrelated HA ApexCharts card. The candidate
+// must render its actual bundled SVG without reading or mutating these globals.
+const mcPriorFixture=location.pathname.includes("/ux-prior/");
+const mcFixtureUpgrade=new URLSearchParams(location.search).has("upgrade_tag");
+const mcForeignGlobals=()=>({
+  ApexCharts:function ForeignChart(){throw Error("Foreign chart constructor used");},
+  Apex:Object.freeze({foreign:true}),SVG:Object.freeze({foreign:true}),
+  TreemapSquared:Object.freeze({foreign:true})
+});
+let mcForeign=mcPriorFixture?null:mcForeignGlobals();
+if(mcForeign)Object.assign(window,mcForeign);
+const mcUnchanged=()=>!mcForeign||Object.entries(mcForeign).every(([key,value])=>window[key]===value);
+</script>
 <script src="../../custom_components/robotix_multicharge/frontend/vendor/apexcharts.min.js"></script>
 <script>
-// The exact-artifact upgrade check loads the immutable previous release first.
-if(new URLSearchParams(location.search).has("upgrade_tag")){
+const mcInitialIsolation=mcPriorFixture||mcUnchanged()&&typeof window.RobotixMultiChargeApex3491==="function";
+// Upgrade proof loads the real predecessor vendor and frontend after
+// the private candidate library, the other HA resource-loading order.
+if(mcFixtureUpgrade){
+  for(const key of Object.keys(mcForeign))delete window[key];
+  document.write('<script src="../../../ux-prior/custom_components/robotix_multicharge/frontend/vendor/apexcharts.min.js"><\/script>');
   document.write('<script src="../../../ux-prior/custom_components/robotix_multicharge/frontend/robotix-multicharge.js"><\/script>');
+}else if(!mcPriorFixture&&new URLSearchParams(location.search).get("role")==="resident"){
+  mcForeign=mcForeignGlobals();Object.assign(window,mcForeign);
 }
+</script>
+<script>
+if(mcFixtureUpgrade)mcForeign=Object.fromEntries(["ApexCharts","Apex","SVG","TreemapSquared"].map(key=>[key,window[key]]));
+const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
+  typeof window.RobotixMultiChargeApex3491==="function"&&window.RobotixMultiChargeApex3491!==window.ApexCharts);
 </script>
 <script src="../../custom_components/robotix_multicharge/frontend/robotix-multicharge.js"></script>
 </head>
@@ -27,6 +52,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
 <script>
 (async function(){
   const args=new URLSearchParams(location.search);
+  if(!mcIsolation())throw Error("MultiCharge vendor changed foreign chart globals");
   const count=Math.max(0,Math.min(10,Number(args.get("count")||0)));
   const role=args.get("role")==="resident"?"resident":"admin";
   const view=args.get("view")||"overview";
@@ -240,7 +266,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
       render:!!root.querySelector(".root"),viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
       apexHosts:hosts.length,apexLive:hosts.filter(h=>h.querySelector(".apexcharts-svg")).length,
-      laneCharts,siteCharts,
+      laneCharts,siteCharts,chartIsolation:mcIsolation(),
       domElements:root.querySelectorAll("*").length,renderMs,firstLiveMs,firstLiveBeforeHistory,
       planRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan").length,
       historyRequests:requests.filter(r=>r.type==="robotix_multicharge/get_plan"&&r.include_history).length
@@ -1160,7 +1186,7 @@ if(new URLSearchParams(location.search).has("upgrade_tag")){
     documentWidth:document.documentElement.scrollWidth,
     tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
     cards:cards.length,folds:folds.length,equalCardRows,cardGeometry,balancedActions,orderedActions,stableFoldWidth,
-    apexHosts:apexHosts.length,apexLive,defaultChartHosts,foldedChartHosts,chartLifecycle,sameRange,forecastVisible,pixelAligned,geometry:geometry.map(r=>r?[r.left,r.right]:null),
+    apexHosts:apexHosts.length,apexLive,chartIsolation:mcIsolation(),upgradeVersion,defaultChartHosts,foldedChartHosts,chartLifecycle,sameRange,forecastVisible,pixelAligned,geometry:geometry.map(r=>r?[r.left,r.right]:null),
     legendContained:!!chartLegend&&chartLegend.getBoundingClientRect().top>=chartHost.getBoundingClientRect().bottom-1,
     legendToggle:toggle?.getAttribute("aria-pressed")==="false",
     priceAndForecast:!!chartLegend&&chartLegend.textContent.includes("Reference price")&&chartLegend.textContent.includes("Indicative"),
