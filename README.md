@@ -78,7 +78,11 @@ remain server-side. Configuring sources does **not** command
 hardware. Existing imported file-owned configurations remain read-only.
 
 The automatic sidebar at `/robotix-multicharge` uses the same six
-tabs for novice and expert use:
+tabs for novice and expert use. On a narrow viewport or when the HA sidebar
+is explicitly hidden, the top-left menu button opens Home Assistant's own
+navigation; it is not a second menu. It respects HA kiosk/external-sidebar
+settings and is not duplicated on embedded Lovelace cards. The existing
+local Robotix.be header logo is displayed at 64px:
 
 - **Overview:** site status and mode first, then per-vehicle goals, schedule, charger assignment and source-qualified connection status, all without leaving the vehicle card. STOP is visible where allowed.
 - **Charging Plan:** source-qualified measured, accepted, proposed and indicative
