@@ -1,10 +1,10 @@
 {
-  "status": "HOLD",
+  "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
   "expected_tag": "v0.1.46",
   "precompile": false,
-  "qualification_scope": "5 December 2026 owner-approved release-candidate reliability/UX workload batch following v0.1.45 field use: private bundled ApexCharts/SVG isolation with external-card coexistence, retained chart styling, compact plan identity, backend-classified display-only event suppression, exact bounded idle finance reuse, full retained six-tab/native/safety/upgrade/rollback regression. Candidate qualification only; version-specific TEST publication not yet authorized.",
-  "limitations": "RC only, not authorized for TEST publication or STABLE. Field is HA 2026.12.0/iPad Safari; isolated pinned HA/Chromium proof is separate. Real Wessels chart rendering, Recorder workload, control Store and platform dispatch latency, physical EVSE/readback, endurance and independent consumer acceptance remain field gates. No site mapping or writer transfer. Roll back using v0.1.45 and matching native pre-upgrade HA backup; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "5 December 2026 community release audit and closure request: qualify and publish v0.1.46 as the existing RC field-test artifact, not as STABLE. Preserve the full v0.1.45 six-tab, native and safety contracts. Scope: bundled ApexCharts/SVG isolation with external-card coexistence, retained chart styling, compact plan identity, backend-classified display-only event suppression, bounded idle finance reuse, approved scheduled SoC maintenance and native headless consumer acceptance tests, community README metadata and full exact artifact/upgrade/rollback regression.",
+  "limitations": "TEST only, for the remaining field qualification before STABLE. The pipeline uses HA 2026.11.2/Chromium; actual HA 2026.12.0, Safari/iPad/external-card coexistence, real Recorder workload, Store and platform dispatch latency, provider/EVSE readback and endurance remain separately open. No external-provider management, site deployment, hardware transfer or direct climate-control promise. Roll back using immutable v0.1.45 and matching native pre-upgrade HA backup; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
     "tag": "v0.1.45",
     "source_sha": "b62ed2b756ca8719cc674d7960e4deddf3d76d40",
