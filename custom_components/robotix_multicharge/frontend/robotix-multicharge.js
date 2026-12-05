@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.46";
+const MC_FRONTEND_VERSION="0.1.47";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -362,7 +362,7 @@ const MC_MODES = ["Automatic", "Solar", "Economy", "Ready By", "Force Charge", "
 const MC_STYLE = [
   ":host{display:block;color:var(--primary-text-color,#20252b);font:inherit}",
   ".root{background:var(--ha-card-background,var(--card-background-color,#fff));border:1px solid var(--divider-color,#e5e7eb);border-radius:14px;padding:20px;box-shadow:0 1px 4px #0000000b}",
-  ".heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.heading-brand{display:flex;align-items:center;gap:10px;min-width:0}.heading-brand img{display:block;width:40px;height:40px;flex:0 0 40px;object-fit:contain;border-radius:4px}",
+  ".heading{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.heading-brand{display:flex;align-items:center;gap:10px;min-width:0}.heading-brand img{display:block;width:64px;height:64px;flex:0 0 64px;object-fit:contain;border-radius:4px}",
   "h2{font-size:20px;font-weight:650;line-height:1.4;margin:0 0 8px}h3{font-size:15px;font-weight:600;margin:0}p{margin:5px 0;line-height:1.5}",
   ".muted{color:var(--secondary-text-color,#65717e)}.small{font-size:12px}.value{font-weight:700;font-size:22px}",
   ".tabs,.controls,.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.tabs{gap:3px;border-bottom:1px solid var(--divider-color,#e5e7eb);margin-bottom:20px}",
@@ -2686,7 +2686,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const shell=mcEl("section","root");
     const head=mcEl("div","heading");const heading=mcEl("div","heading-brand");
     const brand=mcEl("img");brand.setAttribute("src","/robotix_multicharge/frontend/brand/icon.png?v="+MC_FRONTEND_VERSION);
-    brand.setAttribute("alt","Robotix.be");brand.setAttribute("width","40");brand.setAttribute("height","40");
+    brand.setAttribute("alt","Robotix.be");brand.setAttribute("width","64");brand.setAttribute("height","64");
     const title=mcEl("div");title.append(mcEl("h2","","MultiCharge"),mcEl("p","muted small","v"+MC_FRONTEND_VERSION));
     heading.append(brand,title);
     const headerActions=mcEl("div","row header-actions");
@@ -5365,7 +5365,7 @@ class RobotixMultiChargeCard extends HTMLElement {
 if(!customElements.get("robotix-multicharge-card"))customElements.define("robotix-multicharge-card",RobotixMultiChargeCard);
 if(!customElements.get(MC_CARD_TAG))customElements.define(MC_CARD_TAG,class extends RobotixMultiChargeCard {});
 
-/* Native HA sidebar view: reuse the one source-backed card and its five tabs.
+/* Native HA sidebar view: reuse the one source-backed card and its six tabs.
  * No second state store, permissions model, or physical command channel.
  */
 class RobotixMultiChargePanel extends HTMLElement {
@@ -5378,23 +5378,55 @@ class RobotixMultiChargePanel extends HTMLElement {
       .panel { max-width:1440px; margin:0 auto; padding:16px;
                box-sizing:border-box; }
       ${MC_CARD_TAG} { display:block; width:100%; }
+      .ha-menu { display:grid; place-items:center; box-sizing:border-box; width:44px; height:44px;
+        margin:0 0 8px; padding:0; border:1px solid var(--divider-color,#d1d5db);
+        border-radius:50%; background:var(--card-background-color,#fff);
+        color:var(--primary-text-color,#20252b); cursor:pointer; }
+      .ha-menu[hidden] { display:none; }
+      .ha-menu svg { width:24px; height:24px; fill:currentColor; }
+      .ha-menu:focus-visible { outline:3px solid var(--primary-color,#1976d2); outline-offset:2px; }
       @media (max-width:600px) { .panel { padding:8px; } }
     `;
     this._content=document.createElement("main");
     this._content.className="panel";
+    // Native custom panels have no Lovelace app header. Request the existing
+    // Home Assistant drawer; never recreate sidebar routes or change card state.
+    this._menu=document.createElement("button");
+    this._menu.className="ha-menu";
+    this._menu.setAttribute("type","button");
+    this._menu.setAttribute("aria-label","Home Assistant menu");
+    this._menu.hidden=true;
+    const icon=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    icon.setAttribute("viewBox","0 0 24 24");icon.setAttribute("aria-hidden","true");
+    const path=document.createElementNS("http://www.w3.org/2000/svg","path");
+    path.setAttribute("d","M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z");
+    icon.append(path);this._menu.append(icon);
+    this._menu.addEventListener("click",()=>{
+      if(!this._menu.hidden)this._menu.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}));
+    });
     this._card=document.createElement(MC_CARD_TAG);
     this._card.setConfig({});
-    this._content.append(this._card);
+    this._content.append(this._menu,this._card);
     this.shadowRoot.append(style,this._content);
   }
   set hass(value){
     this._hass=value;
+    this.updateMenu();
     this._card.hass=value;
   }
   get hass(){return this._hass;}
   set panel(value){this._panel=value;}
   get panel(){return this._panel;}
-  set narrow(value){this._narrow=value;}
+  updateMenu(){
+    const hass=this._hass;
+    // Match HA sidebar visibility: narrow or explicitly hidden, but not kiosk
+    // mode or an app that owns its own external sidebar.
+    this._menu.hidden=!(hass&&(this._narrow||hass.dockedSidebar==="always_hidden")&&
+      !hass.kioskMode&&hass.auth?.external?.config?.hasSidebar!==true);
+    const label=hass?.localize?.("ui.sidebar.sidebar_toggle")||"Home Assistant menu";
+    this._menu.setAttribute("aria-label",label);this._menu.setAttribute("title",label);
+  }
+  set narrow(value){this._narrow=value;this.updateMenu();}
   get narrow(){return this._narrow;}
   disconnectedCallback(){
     if(typeof this._card.disconnectedCallback==="function"){
