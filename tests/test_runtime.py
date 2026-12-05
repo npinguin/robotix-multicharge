@@ -1216,6 +1216,52 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         rt.stop()
         self.assertEqual(rt._recorder_completed, {})
 
+    async def test_idle_finance_reuses_exact_snapshot_without_skipping_changed_native_power(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        now = datetime.now(timezone.utc)
+        days = module.civil_cost_days(now, "UTC")
+        day = next(reversed(days))
+        cutoff = max(days[day][0], now-timedelta(seconds=60))
+        power = state("0", "W")
+        power.last_updated = cutoff
+        power.last_changed = cutoff
+        readings = {"sensor.power": power}
+        cfg = sample()
+        rt = _ProductionRuntime(SimpleNamespace(states=SimpleNamespace(get=readings.get),
+                                                config=SimpleNamespace(time_zone="UTC")), cfg)
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=0)
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._daily_costs[day] = row
+        rt._cost_time_zone = "UTC"
+        rt._session_cost_identity = rt._current_session_cost_identity()
+        rt._cost_snapshot_at = cutoff
+        rt._archive_checked_days.update(days)
+        rt._closed_cost_days.update(key for key in days if key != day)
+        with patch.object(rt, "read_history", new=AsyncMock(
+                return_value=([], "MEASURED", {}, [], {}, {day: row}))) as reader:
+            await rt.refresh_session_costs()
+            reader.assert_not_awaited()
+            self.assertEqual(rt.period_costs["controller"]["site"]["today"]["end"], cutoff.isoformat())
+            self.assertEqual(rt.performance_snapshot()["idle_finance_snapshot_reused"]["count"], 1)
+            # Even a completed external power excursion returning to zero
+            # changes native state history and must invalidate idle reuse.
+            power.last_updated = now + timedelta(microseconds=1)
+            await rt.refresh_session_costs()
+            self.assertEqual(reader.await_count, 1)
+            self.assertGreater(rt._cost_snapshot_at, cutoff)
+        identity = rt._current_session_cost_identity()
+        self.assertFalse(rt._reuse_idle_finance_snapshot(
+            rt._cost_snapshot_at+timedelta(minutes=5), day, days[day][0], identity, {}))
+        self.assertFalse(rt._reuse_idle_finance_snapshot(
+            rt._cost_snapshot_at, day, days[day][0], identity, {"drive": {}}))
+        power.state = "unavailable"
+        self.assertFalse(rt._reuse_idle_finance_snapshot(
+            rt._cost_snapshot_at, day, days[day][0], identity, {}))
+
     async def test_current_finance_period_keeps_actual_evidence_cutoff_and_rejects_stale_identity(self):
         from multicharge_runtime_test import runtime as module
         from multicharge_runtime_test.history import _cost_bucket

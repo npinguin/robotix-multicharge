@@ -59,10 +59,12 @@ def chrome_path():
     raise RuntimeError("Real Chromium not installed; browser acceptance cannot PASS")
 
 
-def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view: str, dark: bool, *, metrics_tag=None, upgrade_tag=None):
+def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view: str, dark: bool, *, metrics_tag=None, upgrade_tag=None, lazy_vendor=False):
     params = {"width": size, "count": count, "role": role, "view": view, "metrics": "1" if metrics_tag else "0"}
     if upgrade_tag:
         params["upgrade_tag"] = upgrade_tag
+    if lazy_vendor:
+        params["lazy_vendor"] = "1"
     query = urlencode(params)
     url = base_url + "/tests/fixtures/browser_shell.html?" + query
     label = f"{size}px_{count}chargers_{role}_{view}_{'dark' if dark else 'light'}"
@@ -106,6 +108,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
     if row["dark"] != dark:
         raise AssertionError(f"{label}: requested color scheme not actually honored: {row}")
     if metrics_tag:
+        if not base_url.endswith("/ux-prior") and row.get("chartIsolation") is not True:
+            raise AssertionError(f"{label}: foreign chart globals changed: {row}")
         if row["apexHosts"] < 1 or row["apexLive"] != row["apexHosts"]:
             raise AssertionError(f"{label}: measured chart hosts did not render: {row}")
         print(f"BROWSER EXACT ARTIFACT METRICS {metrics_tag}: {row}")
@@ -213,6 +217,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         if row["quickSelectors"] != 0 or row["assignmentEdits"] != (count if role == "admin" else 0):
             raise AssertionError(f"{label}: compact assignment or native permission drift: {row}")
     if view == "plan" and count:
+        if row.get("chartIsolation") is not True or (upgrade_tag and row.get("upgradeVersion") is not True):
+            raise AssertionError(f"{label}: foreign chart coexistence or upgrade failed: {row}")
         # Two Chargers have source-qualified plan data; the remaining
         # lanes must not manufacture charts or measurements.
         if not row["chartLifecycle"] or row["defaultChartHosts"] > row["foldedChartHosts"]:
@@ -239,6 +245,11 @@ class QuietFiles(SimpleHTTPRequestHandler):
             if not (root / "custom_components").is_dir():
                 root = root / "ux-candidate"
             return str(root / "custom_components" / "robotix_multicharge" / "brand" / "icon.png")
+        if path.split("?", 1)[0] == "/robotix_multicharge/frontend/vendor/apexcharts.min.js":
+            root = Path(self.directory)
+            if not (root / "custom_components").is_dir():
+                root = root / "ux-candidate"
+            return str(root / "custom_components" / "robotix_multicharge" / "frontend" / "vendor" / "apexcharts.min.js")
         return super().translate_path(path)
 
     def log_message(self, format, *args):
@@ -290,6 +301,9 @@ def compare_frontend_metrics(prior, candidate, work, prior_tag, candidate_tag):
         run_case(chrome, base + "/ux-candidate", 1024, 2, "admin", "manual", False,
                  upgrade_tag=candidate_tag)
         print("Exact predecessor registered before candidate native panel: Start/Stop/Auto PASS")
+        run_case(chrome, base + "/ux-candidate", 1024, 2, "admin", "plan", False,
+                 upgrade_tag=candidate_tag, lazy_vendor=True)
+        print("Exact predecessor chart globals coexist with the lazy-loaded candidate native plan: PASS")
     finally:
         server.shutdown()
         server.server_close()

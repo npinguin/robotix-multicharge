@@ -23,7 +23,7 @@ from .domain import ChargeController, Charger
 from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_recurring_ready_by
 from .source_evidence import (
     Evidence, binding, connection, intervals, number, session_status,
-    live_power, live_price, soc_with_health,
+    live_power, live_price, soc_with_health, native_connection_origin,
 )
 from .execution import NativeSwitchExecutor
 from .cost_archive import (
@@ -400,6 +400,34 @@ class MultiChargeRuntime:
                                for label, dates in periods.items() if label != "selected"],
         }
 
+    def _reuse_idle_finance_snapshot(self, at, today, first, identity, active):
+        """Keep an exact idle snapshot for at most five minutes.
+
+        This is a read-only finance cadence, never a physical admission or
+        observation cache. Fresh zero power and unchanged native source
+        states are mandatory; any active/unknown/changed meter, new session,
+        config revision or civil day returns to the ordinary minute read.
+        """
+        cutoff = self._cost_snapshot_at
+        if (active or not self.configuration["chargers"] or cutoff is None
+                or today not in self._daily_costs or identity != self._session_cost_identity
+                or self._daily_costs[today]["controller"]["site"]["observed_seconds"] <= 0
+                or not first <= cutoff <= at or at-cutoff >= timedelta(minutes=5)):
+            return False
+        for charger in self.configuration["chargers"]:
+            for field, kind in (("power_entity", "power"), ("energy_entity", "energy")):
+                entity = charger.get(field)
+                if kind == "energy" and not entity:
+                    continue
+                reading = number(self.hass, entity, kind, at)
+                state = self.hass.states.get(entity) if entity else None
+                changed = getattr(state, "last_updated", None)
+                if (reading.quality != "ok" or not isinstance(changed, datetime)
+                        or changed.utcoffset() is None or changed > cutoff
+                        or (kind == "power" and reading.value != 0)):
+                    return False
+        return True
+
     async def refresh_session_costs(self):
         """Shared session and civil-period projections, bounded Recorder work.
 
@@ -438,22 +466,28 @@ class MultiChargeRuntime:
             tariff_bindings=self.tariff_bindings, active_sessions=active,
             tariff_entity=forecast_tariff_source(cfg["controller"]),
         )
-        _, _, estimates, observed, metrics, daily = await self.read_history(
-            cfg, at-timedelta(hours=48), at+timedelta(minutes=1),
-            include_valuations=True, include_observed_sessions=True, include_quarters=False,
-            financial_days={today: days[today]}, **common,
-        )
-        if not self.active or identity != self._current_session_cost_identity():
-            return
-        self._daily_costs.pop(today, None)
-        self._daily_costs.update(daily)
-        self._cost_snapshot_at = at if today in daily else None
-        self.period_costs = civil_period_costs(days, self._daily_costs,
-            incomplete_days=self._incomplete_finance_days(days),
-            entry_created_at=self.config_entry_created_at)
-        self.session_costs = session_costs(receipts, active, observed, estimates, metrics)
-        self._session_cost_identity = identity
-        self.notify()
+        if self._reuse_idle_finance_snapshot(at, today, days[today][0], identity, active):
+            # Preserve the actual covered interval, including the end in
+            # native/UI aggregates. Still advance older-day backfill below.
+            days[today] = (days[today][0], self._cost_snapshot_at)
+            self._record_performance("idle_finance_snapshot_reused", perf_counter())
+        else:
+            _, _, estimates, observed, metrics, daily = await self.read_history(
+                cfg, at-timedelta(hours=48), at+timedelta(minutes=1),
+                include_valuations=True, include_observed_sessions=True, include_quarters=False,
+                financial_days={today: days[today]}, **common,
+            )
+            if not self.active or identity != self._current_session_cost_identity():
+                return
+            self._daily_costs.pop(today, None)
+            self._daily_costs.update(daily)
+            self._cost_snapshot_at = at if today in daily else None
+            self.period_costs = civil_period_costs(days, self._daily_costs,
+                incomplete_days=self._incomplete_finance_days(days),
+                entry_created_at=self.config_entry_created_at)
+            self.session_costs = session_costs(receipts, active, observed, estimates, metrics)
+            self._session_cost_identity = identity
+            self.notify()
 
         # Recover native statistics in bounded month-sized windows; reconstruct
         # one absent raw civil day per cycle, never query a year of raw states.
@@ -1927,6 +1961,10 @@ class MultiChargeRuntime:
             )["controller"]["site"]
         result.update({
             "plan_palette": dict(PLAN_COLORS),
+            "display_only_sources": sorted(display_only_power_sources(self.configuration) - {
+                native_connection_origin(c["connected_entity"], self.hass.states.get(c["connected_entity"]))
+                for c in self.configuration["chargers"] if c.get("connected_entity")
+            }),
             "nominal_setup_defaults": {"phase_count": NOMINAL_PHASE_COUNT,
                                        "voltage_v": NOMINAL_PHASE_VOLTAGE_V},
             "asset_policy_defaults": {"priority": DEFAULT_ASSET_PRIORITY,

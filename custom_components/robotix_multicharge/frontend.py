@@ -82,11 +82,10 @@ def reconcile_frontend(hass, entry=None):
         return
     try:
         if enabled:
-            frontend.add_extra_js_url(hass, APEX_RESOURCE)
+            # Only the owning card loads its private chart library on demand.
             frontend.add_extra_js_url(hass, VERSIONED_RESOURCE)
         else:
             frontend.remove_extra_js_url(hass, VERSIONED_RESOURCE)
-            frontend.remove_extra_js_url(hass, APEX_RESOURCE)
     except (AttributeError, ValueError, KeyError) as exc:
         _LOGGER.warning("MultiCharge optional UI registration pending: %s", exc)
         return

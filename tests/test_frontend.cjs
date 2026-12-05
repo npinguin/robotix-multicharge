@@ -1539,6 +1539,36 @@ async function main(){
   assert.ok(!lifecycleCard.watchedEntities().includes("sensor.lifecycle_home"));
   lifecycleCard.disconnectedCallback();
 
+  // Display-only state changes outside their owning view must not
+  // request another plan; tariff and Overview updates remain live.
+  {
+    const scopedCard=new Card();
+    let scheduled=0;
+    scopedCard.scheduleSourceRefresh=()=>{scheduled++;};
+    scopedCard.load=async()=>{};
+    const scopedData=JSON.parse(JSON.stringify(fixture));
+    Object.assign(scopedData.configuration.controller,{home_power_entity:"sensor.display_only",price_entity:"sensor.control_price"});
+    scopedData.display_only_sources=["sensor.display_only"];
+    scopedCard._data=scopedData;
+    scopedCard._tab="Charging Plan";
+    scopedCard._last=Date.now();
+    const scopedStates={"sensor.display_only":{state:"1"},"sensor.control_price":{state:"0.20"}};
+    scopedCard._hass={user:{is_admin:true},states:scopedStates};
+    scopedCard.hass={...scopedCard._hass,states:{...scopedStates,"sensor.display_only":{state:"2"}}};
+    assert.equal(scheduled,0,"Plan does not refresh on unrelated display meters");
+    assert.equal(scopedCard._displayRefreshPending,true);
+    scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,"sensor.control_price":{state:"0.30"}}};
+    assert.equal(scheduled,1,"Plan still refreshes on its tariff source");
+    scopedCard.render();
+    find(scopedCard.shadowRoot,"button","Overview").click();
+    assert.equal(scopedCard._tab,"Overview");
+    assert.equal(scheduled,2,"Returning to Overview coalesces skipped display evidence");
+    assert.equal(scopedCard._displayRefreshPending,false);
+    scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,"sensor.display_only":{state:"3"}}};
+    assert.equal(scheduled,3,"Overview still receives actual display-source updates");
+    scopedCard.disconnectedCallback();
+  }
+
   // A dashboard opened before its runtime is ready must retry the read,
   // with no state-event dependency, command replay or page reload.
   const recoveringCard=new Card(),recoveryRequests=[];
