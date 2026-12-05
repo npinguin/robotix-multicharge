@@ -424,25 +424,25 @@ async def verify_keyboard(chrome, base):
                             if await evaluate("innerWidth") == width:
                                 break
                             await asyncio.sleep(.05)
-                        assert await evaluate("innerWidth") == width, width
+                        assert await evaluate("innerWidth") == width, (width, "viewport", await evaluate("innerWidth"))
                         await evaluate(f'{panel}.narrow=innerWidth<=870;true')
-                        assert await evaluate(f'{menu}.hidden') == (width > 870), width
+                        assert await evaluate(f'{menu}.hidden') == (width > 870), (width, "sidebar visibility")
                         if width <= 870:
                             assert await evaluate(
                                 f'({menu}.getBoundingClientRect().width>=44 && '
-                                f'{menu}.getBoundingClientRect().height>=44)'), width
+                                f'{menu}.getBoundingClientRect().height>=44)'), (width, "44px touch target")
                             before_menu = await evaluate("window.mcMenuEvents")
                             assert await evaluate(
-                                f'({menu}.focus(),{panel}.shadowRoot.activeElement==={menu})'), width
+                                f'({menu}.focus(),{panel}.shadowRoot.activeElement==={menu})'), (width, "menu focus")
                             for event in ("keyDown", "keyUp"):
                                 await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
                                           code="Enter", windowsVirtualKeyCode=13,
                                           **({"text": "\r"} if event == "keyDown" else {}))
-                            assert await evaluate("window.mcMenuEvents") == before_menu + 1, width
+                            assert await evaluate("window.mcMenuEvents") == before_menu + 1, (width, "native menu event", before_menu, await evaluate("window.mcMenuEvents"))
                             assert await evaluate(
-                                f'getComputedStyle({menu}).outlineStyle!=="none"'), width
-                        assert await evaluate(f'{brand}.getBoundingClientRect().width') == 64, width
-                        assert await evaluate("document.documentElement.scrollWidth<=innerWidth+3"), width
+                                f'getComputedStyle({menu}).outlineStyle!=="none"'), (width, "menu focus outline")
+                        assert await evaluate(f'{brand}.getBoundingClientRect().width') == 64, (width, "brand width", await evaluate(f'{brand}.getBoundingClientRect().width'))
+                        assert await evaluate("document.documentElement.scrollWidth<=innerWidth+3"), (width, "document overflow", await evaluate("document.documentElement.scrollWidth"))
                         print(f"BROWSER PASS {width}px native HA menu and 64px brand")
                         if width not in (320, 768, 1280):
                             continue
