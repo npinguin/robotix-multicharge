@@ -17,6 +17,8 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlencode
 import asyncio
+import errno
+from contextlib import asynccontextmanager
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,16 +312,39 @@ def compare_frontend_metrics(prior, candidate, work, prior_tag, candidate_tag):
         thread.join(timeout=5)
 
 
+@asynccontextmanager
+async def keyboard_profile():
+    """Chrome helpers can finish writing after the parent has exited."""
+    profile = tempfile.mkdtemp(prefix="mc-keyboard-")
+    try:
+        yield profile
+    finally:
+        # Retry only the observed transient cleanup race, never a journey
+        # assertion or an unrelated filesystem/permission error.
+        for attempt in range(20):
+            try:
+                shutil.rmtree(profile)
+                break
+            except FileNotFoundError:
+                if Path(profile).exists():
+                    raise
+                break
+            except OSError as exc:
+                if exc.errno != errno.ENOTEMPTY or attempt == 19:
+                    raise
+                await asyncio.sleep(.1)
+
+
 async def verify_keyboard(chrome, base):
     """One trusted Chromium key sequence; no synthetic KeyboardEvent or new framework."""
     # aiohttp is already supplied by the pinned Home Assistant qualification.
     from aiohttp import ClientSession, ClientTimeout
-    with tempfile.TemporaryDirectory(prefix="mc-keyboard-") as profile:
+    async with keyboard_profile() as profile:
         process = subprocess.Popen([
             chrome, "--headless=new", "--no-sandbox", "--disable-gpu",
             "--disable-dev-shm-usage", "--no-first-run",
             "--remote-debugging-port=0", f"--user-data-dir={profile}",
-            base + "/tests/fixtures/browser_smoke.html?count=1&role=admin&view=charger",
+            base + "/tests/fixtures/browser_smoke.html?count=1&role=admin&view=charger&native_panel=1",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             port_file = Path(profile) / "DevToolsActivePort"
@@ -357,7 +382,13 @@ async def verify_keyboard(chrome, base):
                         await asyncio.sleep(.1)
                     report = await evaluate('JSON.parse(document.getElementById("smoke-result").textContent)')
                     assert report.get("render") and not report.get("fatal"), report
-                    root = 'document.querySelector("robotix-multicharge-card").shadowRoot'
+                    panel = 'document.querySelector("robotix-multicharge-panel")'
+                    card = panel + '._card'
+                    root = card + '.shadowRoot'
+                    menu = panel + '.shadowRoot.querySelector(".ha-menu")'
+                    await evaluate(
+                        'window.mcMenuEvents=0;document.addEventListener("hass-toggle-menu",'
+                        'event=>{if(event.composed&&event.bubbles)window.mcMenuEvents++;});true')
                     # Observe the actual decoded image in this existing real-time
                     # browser session, not in every virtual-time task fixture.
                     brand = root + '.querySelector(".heading-brand img")'
@@ -376,6 +407,23 @@ async def verify_keyboard(chrome, base):
                                 break
                             await asyncio.sleep(.05)
                         assert await evaluate("innerWidth") == width, width
+                        await evaluate(f'{panel}.narrow=innerWidth<=870;true')
+                        assert await evaluate(f'{menu}.hidden') == (width > 870), width
+                        if width <= 870:
+                            assert await evaluate(
+                                f'({menu}.getBoundingClientRect().width>=44 && '
+                                f'{menu}.getBoundingClientRect().height>=44)'), width
+                            before_menu = await evaluate("window.mcMenuEvents")
+                            assert await evaluate(
+                                f'({menu}.focus(),{panel}.shadowRoot.activeElement==={menu})'), width
+                            for event in ("keyDown", "keyUp"):
+                                await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
+                                          code="Enter", windowsVirtualKeyCode=13,
+                                          **({"text": "\r"} if event == "keyDown" else {}))
+                            assert await evaluate("window.mcMenuEvents") == before_menu + 1, width
+                            assert await evaluate(
+                                f'getComputedStyle({menu}).outlineStyle!=="none"'), width
+                        assert await evaluate(f'{brand}.getBoundingClientRect().width') == 64, width
                         for key in ("charger:charger_0:states", "charger:charger_0:settings"):
                             fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
                             summary = fold + '.querySelector("summary")'
@@ -383,7 +431,6 @@ async def verify_keyboard(chrome, base):
                             assert await evaluate(
                                 f'({summary}.focus(), {root}.activeElement === {summary})'
                             ), (width, key, "initial keyboard focus")
-                            card = 'document.querySelector("robotix-multicharge-card")'
                             for expected in (True, False):
                                 for event in ("keyDown", "keyUp"):
                                     await cdp("Input.dispatchKeyEvent", type=event, key="Enter",
