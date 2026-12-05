@@ -17,6 +17,7 @@ main { padding:8px; max-width:1400px; margin:auto; box-sizing:border-box; }
 // must render its actual bundled SVG without reading or mutating these globals.
 const mcPriorFixture=location.pathname.includes("/ux-prior/");
 const mcFixtureUpgrade=new URLSearchParams(location.search).has("upgrade_tag");
+const mcFixtureLazy=new URLSearchParams(location.search).has("lazy_vendor");
 const mcForeignGlobals=()=>({
   ApexCharts:function ForeignChart(){throw Error("Foreign chart constructor used");},
   Apex:Object.freeze({foreign:true}),SVG:Object.freeze({foreign:true}),
@@ -26,9 +27,11 @@ let mcForeign=mcPriorFixture?null:mcForeignGlobals();
 if(mcForeign)Object.assign(window,mcForeign);
 const mcUnchanged=()=>!mcForeign||Object.entries(mcForeign).every(([key,value])=>window[key]===value);
 </script>
-<script src="../../custom_components/robotix_multicharge/frontend/vendor/apexcharts.min.js"></script>
 <script>
-const mcInitialIsolation=mcPriorFixture||mcUnchanged()&&typeof window.RobotixMultiChargeApex3491==="function";
+if(!mcFixtureLazy)document.write('<script src="../../custom_components/robotix_multicharge/frontend/vendor/apexcharts.min.js"><\/script>');
+</script>
+<script>
+const mcInitialIsolation=mcPriorFixture||mcUnchanged()&&(mcFixtureLazy?typeof window.RobotixMultiChargeApex3491==="undefined":typeof window.RobotixMultiChargeApex3491==="function");
 // Upgrade proof loads the real predecessor vendor and frontend after
 // the private candidate library, the other HA resource-loading order.
 if(mcFixtureUpgrade){
@@ -52,7 +55,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
 <script>
 (async function(){
   const args=new URLSearchParams(location.search);
-  if(!mcIsolation())throw Error("MultiCharge vendor changed foreign chart globals");
+  if(!mcInitialIsolation||!mcUnchanged())throw Error("MultiCharge vendor changed foreign chart globals");
   const count=Math.max(0,Math.min(10,Number(args.get("count")||0)));
   const role=args.get("role")==="resident"?"resident":"admin";
   const view=args.get("view")||"overview";

@@ -59,10 +59,12 @@ def chrome_path():
     raise RuntimeError("Real Chromium not installed; browser acceptance cannot PASS")
 
 
-def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view: str, dark: bool, *, metrics_tag=None, upgrade_tag=None):
+def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view: str, dark: bool, *, metrics_tag=None, upgrade_tag=None, lazy_vendor=False):
     params = {"width": size, "count": count, "role": role, "view": view, "metrics": "1" if metrics_tag else "0"}
     if upgrade_tag:
         params["upgrade_tag"] = upgrade_tag
+    if lazy_vendor:
+        params["lazy_vendor"] = "1"
     query = urlencode(params)
     url = base_url + "/tests/fixtures/browser_shell.html?" + query
     label = f"{size}px_{count}chargers_{role}_{view}_{'dark' if dark else 'light'}"
@@ -243,6 +245,11 @@ class QuietFiles(SimpleHTTPRequestHandler):
             if not (root / "custom_components").is_dir():
                 root = root / "ux-candidate"
             return str(root / "custom_components" / "robotix_multicharge" / "brand" / "icon.png")
+        if path.split("?", 1)[0] == "/robotix_multicharge/frontend/vendor/apexcharts.min.js":
+            root = Path(self.directory)
+            if not (root / "custom_components").is_dir():
+                root = root / "ux-candidate"
+            return str(root / "custom_components" / "robotix_multicharge" / "frontend" / "vendor" / "apexcharts.min.js")
         return super().translate_path(path)
 
     def log_message(self, format, *args):
@@ -295,8 +302,8 @@ def compare_frontend_metrics(prior, candidate, work, prior_tag, candidate_tag):
                  upgrade_tag=candidate_tag)
         print("Exact predecessor registered before candidate native panel: Start/Stop/Auto PASS")
         run_case(chrome, base + "/ux-candidate", 1024, 2, "admin", "plan", False,
-                 upgrade_tag=candidate_tag)
-        print("Exact predecessor chart globals coexist with the candidate native plan: PASS")
+                 upgrade_tag=candidate_tag, lazy_vendor=True)
+        print("Exact predecessor chart globals coexist with the lazy-loaded candidate native plan: PASS")
     finally:
         server.shutdown()
         server.server_close()
