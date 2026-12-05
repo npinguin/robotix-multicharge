@@ -61,12 +61,14 @@ def chrome_path():
     raise RuntimeError("Real Chromium not installed; browser acceptance cannot PASS")
 
 
-def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view: str, dark: bool, *, metrics_tag=None, upgrade_tag=None, lazy_vendor=False):
+def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view: str, dark: bool, *, metrics_tag=None, upgrade_tag=None, lazy_vendor=False, native_panel=False):
     params = {"width": size, "count": count, "role": role, "view": view, "metrics": "1" if metrics_tag else "0"}
     if upgrade_tag:
         params["upgrade_tag"] = upgrade_tag
     if lazy_vendor:
         params["lazy_vendor"] = "1"
+    if native_panel:
+        params["native_panel"] = "1"
     query = urlencode(params)
     url = base_url + "/tests/fixtures/browser_shell.html?" + query
     label = f"{size}px_{count}chargers_{role}_{view}_{'dark' if dark else 'light'}"
@@ -74,6 +76,8 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         label += f"_{metrics_tag}_metrics"
     if upgrade_tag:
         label += f"_{upgrade_tag}_upgrade"
+    if native_panel:
+        label += "_native_panel"
     PROOF.mkdir(parents=True, exist_ok=True)
     screenshot = PROOF / (label + ".png")
     args = [
@@ -398,8 +402,22 @@ async def verify_keyboard(chrome, base):
                             break
                         await asyncio.sleep(.1)
                     assert await evaluate(image_loaded), "Bundled Robotix.be icon did not load"
-                    # Reuse this one real browser across representative device classes.
-                    for width, height in ((320, 640), (768, 1024), (1280, 900)):
+                    # Exercise the actual panel host inputs, including the
+                    # negative sidebar ownership policies, in the same browser.
+                    await evaluate(f'window.mcHost={panel}.hass;{panel}.narrow=false;'
+                                   f'{panel}.hass={{...window.mcHost,dockedSidebar:"always_hidden"}};true')
+                    assert not await evaluate(f'{menu}.hidden')
+                    await evaluate(f'{panel}.narrow=true;'
+                                   f'{panel}.hass={{...window.mcHost,kioskMode:true}};true')
+                    assert await evaluate(f'{menu}.hidden')
+                    await evaluate(f'{panel}.hass={{...window.mcHost,auth:{{external:{{config:{{hasSidebar:true}}}}}}}};true')
+                    assert await evaluate(f'{menu}.hidden')
+                    await evaluate(f'{panel}.hass=window.mcHost;true')
+                    # All seven viewport widths for the native menu; retain
+                    # the original complete disclosure journey at three classes.
+                    for width, height in ((320, 640), (375, 812), (390, 844),
+                                          (768, 1024), (1024, 768), (1280, 900),
+                                          (1920, 1080)):
                         await cdp("Emulation.setDeviceMetricsOverride", width=width, height=height,
                                   deviceScaleFactor=1, mobile=False)
                         for _ in range(20):
@@ -424,6 +442,10 @@ async def verify_keyboard(chrome, base):
                             assert await evaluate(
                                 f'getComputedStyle({menu}).outlineStyle!=="none"'), width
                         assert await evaluate(f'{brand}.getBoundingClientRect().width') == 64, width
+                        assert await evaluate("document.documentElement.scrollWidth<=innerWidth+3"), width
+                        print(f"BROWSER PASS {width}px native HA menu and 64px brand")
+                        if width not in (320, 768, 1280):
+                            continue
                         for key in ("charger:charger_0:states", "charger:charger_0:settings"):
                             fold = root + f'.querySelector(\'details[data-disclosure="{key}"]\')'
                             summary = fold + '.querySelector("summary")'
@@ -487,7 +509,7 @@ def main():
         failures = []
         for case in cases:
             try:
-                run_case(chrome, base, *case)
+                run_case(chrome, base, *case, native_panel=(case[0] == 390 and case[2] == "resident" and case[3] == "asset"))
             except (AssertionError, subprocess.TimeoutExpired) as exc:
                 failures.append(f"{case}: {exc}")
                 print(f"BROWSER FAIL {failures[-1]}", flush=True)
