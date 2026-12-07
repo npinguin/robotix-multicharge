@@ -176,9 +176,10 @@ real-site physical acceptance.
 - [Development gaps and acceptance evidence](https://github.com/npinguin/robotix-multicharge/issues/1)
 - [Open development issues](https://github.com/npinguin/robotix-multicharge/issues)
 
-Source checks (Python, Node.js and the pinned Ruff version from Validate; no Home Assistant installation needed):
+Source checks (Python, Node.js and the pinned developer tools from Validate; no Home Assistant installation needed). The existing check reports Python statement/branch coverage for the developer suite and Ruff complexity hotspots; these are investigation evidence, not proof of complete feature, hardware or browser qualification.
 
 ```bash
+python -m pip install ruff==0.14.7 coverage==7.16.2
 python scripts/dev.py check
 python scripts/dev.py package
 ```
