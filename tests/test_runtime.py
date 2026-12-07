@@ -511,6 +511,48 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(rt.observations["sources"]["current_price"]["value"], 0.11)
         self.assertEqual(rt.observations["sources"]["current_price"]["basis"], "variable_reference")
 
+    def test_native_entity_inventory_distinguishes_registry_and_source_states(self):
+        import json
+        from multicharge_runtime_test.diagnostics import _native_entity_inventory
+
+        cfg = sample()
+        rows = []
+        readings = {}
+
+        def add(kind, uid, metric, domain, value, *, disabled=None, attrs=None):
+            entity_id = f"{domain}.private_{len(rows)}"
+            rows.append(SimpleNamespace(
+                platform="robotix_multicharge", unique_id=f"robotix_multicharge:{kind}:{uid}:{metric}",
+                entity_id=entity_id, disabled_by=disabled, entity_category=None,
+            ))
+            if value is not None:
+                readings[entity_id] = SimpleNamespace(state=value, attributes=attrs or {})
+
+        add("asset", "car", "soc", "sensor", "unavailable",
+            attrs={"quality": "stale", "reason": "SOURCE_STALE", "state_class": "measurement"})
+        add("asset", "car", "target_soc", "number", "80")
+        add("asset", "car", "requested_kwh", "number", "unknown")
+        add("asset", "car", "ready_day_mon", "select", "off")
+        add("asset", "car", "current_import_price", "sensor", None, disabled="integration")
+        add("asset", "private_retired", "power", "sensor", "unavailable", attrs={"restored": True})
+        add("charger", "drive", "power", "sensor", None)
+        add("controller", "home", "solar_entity", "text", "")
+        result = _native_entity_inventory(
+            SimpleNamespace(states=SimpleNamespace(get=readings.get)), cfg, rows)
+        self.assertEqual(result["registered"], 8)
+        self.assertEqual(result["counts"], {
+            "unavailable": 1, "reported": 2, "unknown": 1, "disabled": 1,
+            "registry_only": 1, "missing": 1, "empty": 1,
+        })
+        metrics = {row["metric"]: row for row in result["entities"] if row["owner_status"] == "configured"}
+        self.assertTrue(metrics["target_soc"]["direct_configuration_key_present"])
+        self.assertFalse(metrics["requested_kwh"]["direct_configuration_key_present"])
+        self.assertIsNone(metrics["ready_day_mon"]["direct_configuration_key_present"])
+        self.assertEqual(metrics["soc"]["reason"], "SOURCE_STALE")
+        self.assertEqual(metrics["soc"]["state_class"], "measurement")
+        self.assertEqual(sum(row["owner_status"] == "removed_or_unknown" for row in result["entities"]), 1)
+        self.assertNotIn("private_", json.dumps(result))
+
     def test_native_diagnostics_capture_errors_without_leaking_names(self):
         import json
         from multicharge_runtime_test.diagnostics import build_diagnostics
@@ -1273,8 +1315,14 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
 
         rt = _ProductionRuntime(None, sample())
         rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels"))
-        now = datetime.now(timezone.utc)
+        now = NOW
         days = module.civil_cost_days(now, "Europe/Brussels")
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
         today = next(reversed(days))
         previous = list(days)[-2]
         closed = _cost_bucket()
@@ -1293,7 +1341,8 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         rt._cost_snapshot_at = now
         rt.session_costs = {"old": "session"}
         rt.executor.session_history_revision += 1
-        rt.notify()
+        with patch.object(module, "datetime", FixedDateTime):
+            rt.notify()
         self.assertEqual(rt.session_costs, {})
         self.assertIsNone(rt._cost_snapshot_at)
         self.assertIsNone(rt._session_cost_identity)
@@ -1305,7 +1354,8 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(totals["year"]["quality"], "partial_coverage")
         # A later civil-zone change must not reuse even the retained subtotal.
         rt.hass.config.time_zone = "Asia/Kolkata"
-        rt.notify()
+        with patch.object(module, "datetime", FixedDateTime):
+            rt.notify()
         self.assertEqual(rt.period_costs, {})
 
     async def test_current_finance_period_keeps_actual_evidence_cutoff_and_rejects_stale_identity(self):

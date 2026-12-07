@@ -430,9 +430,15 @@ def _native_entity_inventory(hass, configuration, entries):
             "state_status": status,
             "quality": code(attrs.get("quality"), r"[A-Za-z][A-Za-z0-9_]{0,80}"),
             "reason": code(attrs.get("reason"), r"[A-Z][A-Z0-9_]{0,100}"),
-            "configuration_field_set": (
+            "state_class": code(attrs.get("state_class"), r"[a-z][a-z0-9_]{0,80}"),
+            # Derived weekday/window selects and the live power command
+            # are not direct Config Entry fields. Absence of a direct key
+            # is not evidence that the registered native input is obsolete.
+            "direct_configuration_key_present": (
                 metric in owner if owner is not None and metric is not None
-                and domain in ("number", "text", "datetime", "select") else None
+                and domain in ("number", "text", "datetime", "select")
+                and not metric.startswith(("ready_day_", "charging_window_"))
+                and metric != "set_charging_power_kw" else None
             ),
         })
     # The source of truth is HA's actual registry, not a second static list.

@@ -925,6 +925,11 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     await hass.async_block_till_done()
     assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc") == soc_id
     assert hass.states.get(soc_id).attributes["source_entity_id"] is None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc") == soc_id
+    assert hass.states.get(soc_id).state == "unknown"
+    assert hass.states.get(soc_id).attributes["source_entity_id"] is None
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.entry_id not in hass.data.get(DOMAIN, {})
