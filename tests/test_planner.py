@@ -20,11 +20,11 @@ for name in ("domain", "contracts", "planner"):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
 
-from multicharge_plan_test.contracts import ChargeDemand, PowerEnvelope, PowerLimitSlot, PriceSlot  # noqa: E402 - imported after isolated pure-module bootstrap
+from multicharge_plan_test.contracts import ChargeDemand, ChargePlan, PlannedChargeSlot, PowerEnvelope, PowerLimitSlot, PriceSlot  # noqa: E402 - imported after isolated pure-module bootstrap
 from multicharge_plan_test.domain import Charger, ChargeController  # noqa: E402 - imported after isolated pure-module bootstrap
 from multicharge_plan_test.planner import (  # noqa: E402 - imported after isolated pure-module bootstrap
     compile_plan, minimum_planning_power, resolve_recurring_ready_by, charging_window_allows,
-    _quarter_coverage,
+    _quarter_coverage, PlanAssessment, _compare_alternative,
 )
 
 NOW = datetime(2026, 11, 22, 12, tzinfo=timezone.utc)
@@ -53,6 +53,53 @@ def demand(i, kwh=1.0, priority=1, deadline=None):
 
 
 class PlannerTests(unittest.TestCase):
+    def test_alternative_selection_keeps_service_currency_and_ownership(self):
+        quarter = timedelta(minutes=15)
+        request = demand(0, kwh=2)
+        requests = {"c0": request}
+
+        def candidate(starts, *, coverage="COMPLETE", kwh=2):
+            slots = tuple(
+                PlannedChargeSlot("c0", "a0", NOW + i * quarter,
+                                  NOW + (i + 1) * quarter, 4)
+                for i in starts
+            )
+            return PlanAssessment(
+                plan=ChargePlan("home", "revision", NOW, "proposed", slots),
+                reasons={}, shortfall_kwh={}, proposed_kwh={"c0": kwh},
+                coverage={"c0": coverage}, strategy={},
+            )
+
+        current = candidate((1, 2))
+        alternative = candidate((0, 1))
+
+        def select(original, other, *, costs, continuing=(), preferred=(), economics=True):
+            def valuation(plan):
+                return costs[0] if plan is original else costs[1]
+            return _compare_alternative(
+                original, other, ordinary_economics=economics, requests=requests,
+                comparable_cost=valuation, begin=NOW, continuing=continuing,
+                preferred=set(preferred),
+            )
+
+        eur = (2.0, ("EUR", "effective"), 0.0)
+        cheaper = (1.0, ("EUR", "effective"), 0.0)
+        self.assertIs(select(current, alternative, costs=(eur, cheaper)), alternative)
+        self.assertIs(select(current, alternative, costs=(eur, None)), current)
+        self.assertIs(select(current, alternative, costs=(eur, (1.0, ("USD", "effective"), 0.0))), current)
+        self.assertIs(select(current, candidate((0,), kwh=1), costs=(eur, cheaper)), current)
+        self.assertIs(select(current, alternative, costs=(eur, cheaper), economics=False), current)
+        self.assertIs(select(current, alternative, costs=(eur, eur), continuing=("c0",)), alternative)
+
+        # A purely speculative plan must not delay completion to reduce starts.
+        split = candidate((0, 2))
+        delayed = candidate((3, 4))
+        self.assertIs(select(split, delayed, costs=(eur, eur)), split)
+
+        # Improved completion wins only when it does not reduce another goal.
+        incomplete = candidate((0,), coverage="INCOMPLETE", kwh=1)
+        self.assertIs(select(incomplete, alternative, costs=(None, None), economics=False), alternative)
+
     def test_indexed_quarter_coverage_matches_unique_full_interval_scan(self):
         quarter = timedelta(minutes=15)
         starts = [NOW + i * quarter for i in range(192)]
