@@ -57,7 +57,6 @@ async def async_setup_entry(
         _LogicalEvidenceSensor("controller", cfg["controller"], runtime, "power")
     )
     for asset in cfg["assets"]:
-        entities.append(_LogicalEvidenceSensor("asset", asset, runtime, "soc"))
         entities.append(_LogicalEvidenceSensor("asset", asset, runtime, "power"))
         entities.append(_AssetIntentSensor(asset, runtime))
     for charger in cfg["chargers"]:
@@ -107,7 +106,9 @@ async def async_setup_entry(
     # another Charger. Register on first binding, keep existing IDs/history.
     registry = er.async_get(hass)
     registered = set()
+    battery_registered = set()
     meter_bindings = None
+    battery_bindings = None
     measured_owners = {row["charger_id"] for row in runtime.executor.completed_sessions()
                        if row.get("actual_energy_kwh") is not None}
 
@@ -134,8 +135,32 @@ async def async_setup_entry(
                           _LastSessionEnergySensor(charger, runtime)))
         add_entities(added)
 
+    @callback
+    def reconcile_battery_entities():
+        nonlocal battery_bindings
+        assets = runtime.configuration["assets"]
+        bindings = tuple((row["id"], row.get("soc_entity"), row.get("target_soc"))
+                         for row in assets)
+        if bindings == battery_bindings:
+            return
+        battery_bindings = bindings
+        added = []
+        for asset in assets:
+            uid = asset["id"]
+            if uid in battery_registered:
+                continue
+            existing = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{DOMAIN}:asset:{uid}:soc")
+            if not (asset.get("soc_entity") or asset.get("target_soc") is not None or existing):
+                continue
+            battery_registered.add(uid)
+            added.append(_LogicalEvidenceSensor("asset", asset, runtime, "soc"))
+        add_entities(added)
+
     reconcile_session_energy_entities()
+    reconcile_battery_entities()
     runtime.set_unsubscribe(runtime.subscribe(reconcile_session_energy_entities))
+    runtime.set_unsubscribe(runtime.subscribe(reconcile_battery_entities))
     runtime._record_performance("setup_sensor_submit", started)
 
 
@@ -462,15 +487,19 @@ class _LogicalEvidenceSensor(_NativeMultiChargeSensor):
                 )
                 source_name = charger.get("power_entity") if charger else None
             else:
-                source_name = self.data.get("soc_entity")
+                current = next((row for row in self.runtime.configuration["assets"]
+                                if row["id"] == self.data["id"]), {})
+                source_name = current.get("soc_entity")
         elif self.kind == "charger":
+            current = next((row for row in self.runtime.configuration["chargers"]
+                            if row["id"] == self.data["id"]), {})
             readings = self.runtime.observations.get("chargers", {}).get(
                 self.data["id"], {}
             )
             observation = readings.get(
                 "connected" if self.property_name == "connected" else "power_kw"
             )
-            source_name = self.data.get(
+            source_name = current.get(
                 "connected_entity" if self.property_name == "connected"
                 else "power_entity"
             )
@@ -507,7 +536,7 @@ class _LogicalEvidenceSensor(_NativeMultiChargeSensor):
             # separate provider's session flag. This is diagnostic evidence.
             session = readings.get("session")
             self._attr_extra_state_attributes.update({
-                "session_source_entity_id": self.data.get("session_entity"),
+                "session_source_entity_id": current.get("session_entity"),
                 "session_source_state": (
                     session.value if session and session.quality == "ok" else None
                 ),
@@ -869,7 +898,9 @@ class _ChargerCurrentSensor(_NativeMultiChargeSensor):
     def _update_value(self):
         session = self.runtime.executor.session_snapshot().get(self.data["id"])
         setpoint = session.get("target_current_a") if session else None
-        source_id = self.data.get("current_readback_entity")
+        current = next((row for row in self.runtime.configuration["chargers"]
+                        if row["id"] == self.data["id"]), {})
+        source_id = current.get("current_readback_entity")
         actual = number(
             self.runtime.hass, source_id, "current", datetime.now(timezone.utc)
         )

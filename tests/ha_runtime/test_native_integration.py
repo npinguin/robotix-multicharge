@@ -881,9 +881,9 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     assert any(row["metric"] == "power" and row["owner_status"] == "removed_or_unknown"
                and row["state_status"] in ("missing", "registry_only", "unavailable")
                for row in inventory["entities"])
-    assert any(row["metric"] == "soc" and row["state_status"] == "unknown"
-               and row["owner_status"] == "configured"
-               for row in inventory["entities"])
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc") is None
+    assert not any(row["metric"] == "soc" and row["owner_status"] == "configured"
+                   for row in inventory["entities"])
     assert "retired_private" not in str(diagnostic)
     assert diagnostic["schema_major"] == 1
     assert len(diagnostic["chargers"]) == 1
@@ -906,6 +906,25 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     # A provider session observation is never permission to command equipment.
     assert "Local name" not in str(diagnostic)
     assert "sensor.native_power" not in str(diagnostic)
+    # A finite-duration Asset must gain the read-only battery projection
+    # when a real SoC source is selected, retaining its original identity.
+    current_asset = runtime.configuration["assets"][0]
+    current_asset["soc_entity"] = "sensor.first_private_battery"
+    runtime.refresh()
+    await hass.async_block_till_done()
+    soc_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc")
+    assert soc_id is not None
+    assert hass.states.get(soc_id).state == "unknown"
+    assert hass.states.get(soc_id).attributes["source_entity_id"] == "sensor.first_private_battery"
+    current_asset["soc_entity"] = "sensor.second_private_battery"
+    runtime.refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(soc_id).attributes["source_entity_id"] == "sensor.second_private_battery"
+    current_asset.pop("soc_entity")
+    runtime.refresh()
+    await hass.async_block_till_done()
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc") == soc_id
+    assert hass.states.get(soc_id).attributes["source_entity_id"] is None
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.entry_id not in hass.data.get(DOMAIN, {})
