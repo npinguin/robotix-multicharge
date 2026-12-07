@@ -26,6 +26,27 @@ from multicharge_configuration_tests.configuration import (  # noqa: E402 - impo
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_owner_validation_keeps_aggregate_error_order_and_identity_reservation(self):
+        value = default_configuration()
+        value["assets"] = [
+            {"id": "bad", "name": "", "kind": "car"},
+            {"id": "bad", "name": "Duplicate", "kind": "car"},
+        ]
+        value["chargers"] = [
+            {"id": "first", "name": "First", "kind": "on_off",
+             "rated_power_kw": 2, "asset": "missing"},
+            {"id": "first", "name": "Duplicate", "kind": "on_off",
+             "rated_power_kw": 2},
+        ]
+        with self.assertRaises(ValueError) as error:
+            validate_configuration(value)
+        lines = str(error.exception).splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(lines[0].startswith("assets[0] (bad): asset.name"))
+        self.assertEqual(lines[1], "assets[1] (bad): asset.id: duplicate")
+        self.assertEqual(lines[2], "chargers[0] (first): charger.asset: unknown asset")
+        self.assertEqual(lines[3], "chargers[1] (first): charger.id: duplicate")
+
     def test_controller_power_adjustment_interval_roundtrip(self):
         from multicharge_configuration_tests.configuration import (
             apply_settings_change, is_in_place_runtime_preference_change,

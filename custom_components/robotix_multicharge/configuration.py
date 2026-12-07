@@ -193,10 +193,8 @@ def charger_from_configuration(row, controller_uid):
     )
 
 
-def validate_configuration(value):
-    """Return normalized, safe-to-persist settings or fail with a useful reason."""
-    _allowed(value, ("controller", "assets", "chargers"), "configuration")
-    ctl = value.get("controller")
+def _normalize_controller(ctl):
+    """Validate Controller-owned configuration and native source selection."""
     _allowed(ctl, ("id", "name", "max_parallel", "max_power_kw",
                    "price_entity", "site_power_entity", "solar_entity",
                    "solar_power_entity", "home_power_entity",
@@ -273,361 +271,347 @@ def validate_configuration(value):
                 raise ValueError(f"controller.{key}: native sensor required")
             controller[key] = entity_id
     controller_from_configuration(controller)
+    return controller
 
-    errors = []
-    assets = []
-    ids = set()
-    if not isinstance(value.get("assets", []), list):
-        raise ValueError("assets: expected list")
-    for index, source in enumerate(value.get("assets", [])):
+
+def _normalize_asset(source, ids):
+    """Validate one Asset, reserving its declared ID for aggregate errors."""
+    _allowed(source, (*_ASSET_RUNTIME_PREFERENCES, "id", "soc_entity",
+                      "soc_stale_entity", "vehicle_control_entity",
+                      "vehicle_current_entity"), "asset")
+    uid = _text(source.get("id"), "asset.id")
+    if uid in ids:
+        raise ValueError("asset.id: duplicate")
+    ids.add(uid)
+    asset = {"id": uid, "name": _text(source.get("name"), "asset.name"),
+             "kind": _text(source.get("kind", "car"), "asset.kind")}
+    if source.get("plan_color") is not None:
+        if source["plan_color"] not in PLAN_COLORS:
+            raise ValueError("asset.plan_color: invalid palette color")
+        asset["plan_color"] = source["plan_color"]
+    if source.get("soc_entity"):
+        asset["soc_entity"] = _entity(source["soc_entity"], "asset.soc_entity")
+    if source.get("soc_stale_entity"):
+        entity_id = _entity(source["soc_stale_entity"], "asset.soc_stale_entity")
+        if not entity_id.startswith("binary_sensor."):
+            raise ValueError("asset.soc_stale_entity: native binary_sensor required")
+        if not source.get("soc_entity"):
+            raise ValueError("asset.soc_stale_entity: select a SoC sensor first")
+        asset["soc_stale_entity"] = entity_id
+    for key, domain in (("vehicle_control_entity", "switch"),
+                        ("vehicle_current_entity", "number")):
+        if source.get(key):
+            selected_entity = _entity(source[key], "asset." + key)
+            if selected_entity.split(".", 1)[0] != domain:
+                raise ValueError(f"asset.{key}: expected {domain} entity")
+            asset[key] = selected_entity
+    for key in ("capacity_kwh", "max_charge_kw"):
+        if source.get(key) is not None:
+            asset[key] = _number(source[key], "asset." + key)
+    if source.get("target_soc") is not None:
+        asset["target_soc"] = _number(source["target_soc"], "asset.target_soc", zero=True)
+    if source.get("requested_kwh") is not None:
+        asset["requested_kwh"] = _number(
+            source["requested_kwh"], "asset.requested_kwh", zero=True
+        )
+    if source.get("requested_duration_minutes") is not None:
+        minutes = source["requested_duration_minutes"]
+        if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
+            raise ValueError("asset.requested_duration_minutes: positive integer required")
+        asset["requested_duration_minutes"] = minutes
+    if source.get("requested_budget_amount") is not None:
+        asset["requested_budget_amount"] = _number(
+            source["requested_budget_amount"],
+            "asset.requested_budget_amount",
+        )
+        currency = source.get("requested_budget_currency", "EUR")
+        if (not isinstance(currency, str) or
+                fullmatch(r"[A-Z]{3}", currency) is None):
+            raise ValueError("asset.requested_budget_currency: ISO-4217 required")
+        asset["requested_budget_currency"] = currency
+    elif source.get("requested_budget_currency") is not None:
+        raise ValueError("asset.requested_budget_currency: amount required")
+    finite_goals = sum(key in asset for key in (
+        "requested_kwh", "requested_duration_minutes",
+        "requested_budget_amount",
+    ))
+    if finite_goals > 1:
+        raise ValueError("asset: choose kWh, duration OR money")
+    if source.get("temporary") is not None:
+        if type(source["temporary"]) is not bool:
+            raise ValueError("asset.temporary: expected boolean")
+        if source["temporary"]:
+            asset["temporary"] = True
+    if source.get("expires_at") is not None:
+        if not asset.get("temporary"):
+            raise ValueError("asset.expires_at: only temporary assets can expire")
+        raw = _text(source["expires_at"], "asset.expires_at")
         try:
-            _allowed(source, (*_ASSET_RUNTIME_PREFERENCES, "id", "soc_entity",
-                              "soc_stale_entity", "vehicle_control_entity",
-                              "vehicle_current_entity"), "asset")
-            uid = _text(source.get("id"), "asset.id")
-            if uid in ids:
-                raise ValueError("asset.id: duplicate")
-            ids.add(uid)
-            asset = {"id": uid, "name": _text(source.get("name"), "asset.name"),
-                     "kind": _text(source.get("kind", "car"), "asset.kind")}
-            if source.get("plan_color") is not None:
-                if source["plan_color"] not in PLAN_COLORS:
-                    raise ValueError("asset.plan_color: invalid palette color")
-                asset["plan_color"] = source["plan_color"]
-            if source.get("soc_entity"):
-                asset["soc_entity"] = _entity(source["soc_entity"], "asset.soc_entity")
-            if source.get("soc_stale_entity"):
-                entity_id = _entity(source["soc_stale_entity"], "asset.soc_stale_entity")
-                if not entity_id.startswith("binary_sensor."):
-                    raise ValueError("asset.soc_stale_entity: native binary_sensor required")
-                if not source.get("soc_entity"):
-                    raise ValueError("asset.soc_stale_entity: select a SoC sensor first")
-                asset["soc_stale_entity"] = entity_id
-            for key, domain in (("vehicle_control_entity", "switch"),
-                                ("vehicle_current_entity", "number")):
-                if source.get(key):
-                    selected_entity = _entity(source[key], "asset." + key)
-                    if selected_entity.split(".", 1)[0] != domain:
-                        raise ValueError(f"asset.{key}: expected {domain} entity")
-                    asset[key] = selected_entity
-            for key in ("capacity_kwh", "max_charge_kw"):
-                if source.get(key) is not None:
-                    asset[key] = _number(source[key], "asset." + key)
-            if source.get("target_soc") is not None:
-                asset["target_soc"] = _number(source["target_soc"], "asset.target_soc", zero=True)
-            if source.get("requested_kwh") is not None:
-                asset["requested_kwh"] = _number(
-                    source["requested_kwh"], "asset.requested_kwh", zero=True
-                )
-            if source.get("requested_duration_minutes") is not None:
-                minutes = source["requested_duration_minutes"]
-                if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0:
-                    raise ValueError("asset.requested_duration_minutes: positive integer required")
-                asset["requested_duration_minutes"] = minutes
-            if source.get("requested_budget_amount") is not None:
-                asset["requested_budget_amount"] = _number(
-                    source["requested_budget_amount"],
-                    "asset.requested_budget_amount",
-                )
-                currency = source.get("requested_budget_currency", "EUR")
-                if (not isinstance(currency, str) or
-                        fullmatch(r"[A-Z]{3}", currency) is None):
-                    raise ValueError("asset.requested_budget_currency: ISO-4217 required")
-                asset["requested_budget_currency"] = currency
-            elif source.get("requested_budget_currency") is not None:
-                raise ValueError("asset.requested_budget_currency: amount required")
-            finite_goals = sum(key in asset for key in (
-                "requested_kwh", "requested_duration_minutes",
-                "requested_budget_amount",
-            ))
-            if finite_goals > 1:
-                raise ValueError("asset: choose kWh, duration OR money")
-            if source.get("temporary") is not None:
-                if type(source["temporary"]) is not bool:
-                    raise ValueError("asset.temporary: expected boolean")
-                if source["temporary"]:
-                    asset["temporary"] = True
-            if source.get("expires_at") is not None:
-                if not asset.get("temporary"):
-                    raise ValueError("asset.expires_at: only temporary assets can expire")
-                raw = _text(source["expires_at"], "asset.expires_at")
-                try:
-                    instant = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-                except ValueError as exc:
-                    raise ValueError("asset.expires_at: expected ISO time") from exc
-                if instant.tzinfo is None or instant.utcoffset() is None:
-                    raise ValueError("asset.expires_at: timezone required")
-                asset["expires_at"] = instant.isoformat()
-            if asset.get("temporary") and "expires_at" not in asset:
-                raise ValueError("asset.temporary: expiry required")
-            if source.get("expected_connection_at") is not None:
-                arrival = _text(source["expected_connection_at"], "asset.expected_connection_at")
-                try:
-                    moment = datetime.fromisoformat(arrival.replace("Z", "+00:00"))
-                except ValueError as exc:
-                    raise ValueError("asset.expected_connection_at: invalid ISO timestamp") from exc
-                if moment.tzinfo is None or moment.utcoffset() is None:
-                    raise ValueError("asset.expected_connection_at: timezone required")
-                asset["expected_connection_at"] = moment.isoformat()
-            if source.get("priority") is not None:
-                priority = source["priority"]
-                if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 100:
-                    raise ValueError("asset.priority: expected integer 0..100")
-                asset["priority"] = priority
-            if source.get("charge_efficiency") is not None:
-                efficiency = _number(source["charge_efficiency"], "asset.charge_efficiency")
-                if efficiency > 1:
-                    raise ValueError("asset.charge_efficiency: expected >0 and <=1")
-                asset["charge_efficiency"] = efficiency
-            if source.get("ready_by") is not None:
-                ready = _text(source["ready_by"], "asset.ready_by")
-                try:
-                    parsed = datetime.fromisoformat(ready.replace("Z", "+00:00"))
-                except ValueError as exc:
-                    raise ValueError("asset.ready_by: expected ISO-8601 timestamp") from exc
-                if parsed.tzinfo is None or parsed.utcoffset() is None:
-                    raise ValueError("asset.ready_by: explicit timezone required")
-                asset["ready_by"] = parsed.isoformat()
-            # Legacy weekly is readable for exact time-zone migration on user edit.
-            repeat = source.get("ready_by_repeat", "none")
-            if repeat not in ("none", "daily", "specific_days", "weekly"):
-                raise ValueError("asset.ready_by_repeat: unsupported recurrence")
-            if repeat in ("daily", "weekly") and "ready_by" not in asset:
-                raise ValueError("asset.ready_by_repeat: Ready By anchor required")
-            if source.get("ready_by_weekdays") is not None:
-                asset["ready_by_weekdays"] = _ready_day_times(
-                    source["ready_by_weekdays"])
-            if repeat == "specific_days" and not asset.get("ready_by_weekdays"):
-                raise ValueError("asset.ready_by_weekdays: specific days required")
-            if source.get("charging_windows") is not None:
-                asset["charging_windows"] = _charging_windows(
-                    source["charging_windows"])
-            for field in ("continuous_charging", "maintain_soc_until_ready_by"):
-                if source.get(field) is not None:
-                    if type(source[field]) is not bool:
-                        raise ValueError("asset." + field + ": expected boolean")
-                    asset[field] = source[field]
-            for field in ("minimum_soc_pct", "low_soc_trigger_pct",
-                          "opportunistic_level_pct"):
-                if source.get(field) is None:
-                    continue
-                level = _number(source[field], "asset." + field, zero=True)
-                if level > 100:
-                    raise ValueError("asset." + field + ": outside 0..100")
-                asset[field] = level
-            for field in ("maximum_price_per_kwh", "low_price_trigger_per_kwh"):
-                if source.get(field) is None:
-                    continue
-                quote = source[field]
-                if type(quote) not in (float, int) or not isfinite(quote):
-                    raise ValueError("asset." + field + ": finite price required")
-                asset[field] = float(quote)
-            if source.get("opportunistic_kind") is not None:
-                if source["opportunistic_kind"] not in ("off", "type1", "type2"):
-                    raise ValueError("asset.opportunistic_kind: off/type1/type2")
-                asset["opportunistic_kind"] = source["opportunistic_kind"]
-            if (asset.get("opportunistic_kind") in ("type1", "type2")
-                    and "maximum_price_per_kwh" not in asset):
-                raise ValueError("asset.opportunistic_kind: price cap required")
-            if (any(k in asset for k in (
-                    "maximum_price_per_kwh", "low_price_trigger_per_kwh"))
-                    or source.get("price_currency") is not None):
-                currency = source.get("price_currency")
-                if (not isinstance(currency, str)
-                        or fullmatch(r"[A-Z]{3}", currency) is None):
-                    raise ValueError("asset.price_currency: ISO-4217 required")
-                asset["price_currency"] = currency
-            if (asset.get("minimum_soc_pct") is not None
-                    and asset.get("target_soc") is not None
-                    and asset["minimum_soc_pct"] > asset["target_soc"]):
-                raise ValueError("asset.minimum_soc_pct: must not exceed target")
-            if source.get("earliest_start_at") is not None:
-                raw_start = _text(source["earliest_start_at"], "asset.earliest_start_at")
-                try:
-                    start = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
-                except ValueError as exc:
-                    raise ValueError("asset.earliest_start_at: invalid ISO") from exc
-                if start.utcoffset() is None:
-                    raise ValueError("asset.earliest_start_at: timezone required")
-                asset["earliest_start_at"] = start.isoformat()
-            if source.get("ready_by_repeat") is not None:
-                asset["ready_by_repeat"] = repeat
-            ChargeableAsset(uid=uid, name=asset["name"], kind=asset["kind"],
-                            usable_capacity_kwh=asset.get("capacity_kwh"),
-                            target_soc_pct=asset.get("target_soc"),
-                            max_charge_kw=asset.get("max_charge_kw"))
-            assets.append(asset)
+            instant = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         except ValueError as exc:
-            identifier = source.get("id") if isinstance(source, dict) else None
-            label = f" ({identifier})" if isinstance(identifier, str) else ""
-            errors.append(f"assets[{index}]{label}: {exc}")
-
-    chargers = []
-    charger_ids = set()
-    if not isinstance(value.get("chargers", []), list):
-        raise ValueError("chargers: expected list")
-    for index, source in enumerate(value.get("chargers", [])):
+            raise ValueError("asset.expires_at: expected ISO time") from exc
+        if instant.tzinfo is None or instant.utcoffset() is None:
+            raise ValueError("asset.expires_at: timezone required")
+        asset["expires_at"] = instant.isoformat()
+    if asset.get("temporary") and "expires_at" not in asset:
+        raise ValueError("asset.temporary: expiry required")
+    if source.get("expected_connection_at") is not None:
+        arrival = _text(source["expected_connection_at"], "asset.expected_connection_at")
         try:
-            _allowed(source, ("id", "name", "kind", "rated_power_kw", "asset",
-                              "control_entity", "connected_entity", "power_entity",
-                              "connected_states", "disconnected_states",
-                              "energy_entity", "session_entity", "min_current_a", "max_current_a",
-                              "phase_count", "control_owner", "physical_commissioned",
-                              "phase_ids", "voltage_v", "current_step_a", "fixed_current_a",
-                              "circuit_id", "circuit_limit_a", "current_control_entity",
-                              "current_readback_entity", "min_charging_power_kw",
-                              "max_charging_power_kw", "plan_color", "dedicated_asset_id"), "charger")
-            uid = _text(source.get("id"), "charger.id")
-            if uid in charger_ids:
-                raise ValueError("charger.id: duplicate")
-            charger_ids.add(uid)
-            charger = {
-                "id": uid,
-                "name": _text(source.get("name"), "charger.name"),
-                "kind": _text(source.get("kind"), "charger.kind"),
-                "rated_power_kw": _number(source.get("rated_power_kw"), "charger.rated_power_kw"),
-            }
-            if source.get("plan_color") is not None:
-                if source["plan_color"] not in PLAN_COLORS:
-                    raise ValueError("charger.plan_color: invalid palette color")
-                charger["plan_color"] = source["plan_color"]
-            owner = source.get("control_owner", "external")
-            if owner not in ("external", "multicharge"):
-                raise ValueError("charger.control_owner: expected external/multicharge")
-            if "physical_commissioned" in source and type(source["physical_commissioned"]) is not bool:
-                raise ValueError("charger.physical_commissioned: expected boolean")
-            legacy = source.get("physical_commissioned")
-            if legacy is True and owner != "multicharge":
-                raise ValueError("charger: physical commissioning requires MultiCharge owner")
-            # A legacy uncommissioned writer never becomes active on upgrade.
-            if owner == "multicharge" and legacy is False:
-                owner = "external"
-            if owner == "multicharge" and not str(source.get("control_entity", "")).startswith("switch."):
-                raise ValueError("charger: managed control requires a native switch")
-            charger["control_owner"] = owner
-            # Compatibility projection, not an independent user setting.
-            charger["physical_commissioned"] = owner == "multicharge"
-            if ("connected_states" in source or "disconnected_states" in source):
-                entity = source.get("connected_entity")
-                if not isinstance(entity, str) or not entity.startswith("sensor."):
-                    raise ValueError("charger: raw status mapping requires native sensor")
-                for field in ("connected_states", "disconnected_states"):
-                    labels = source.get(field)
-                    if (not isinstance(labels, list)
-                            or not 1 <= len(labels) <= 24
-                            or any(not isinstance(label, str)
-                                   or not label.strip() for label in labels)):
-                        raise ValueError(f"charger.{field}: expected 1..24 state labels")
-                    normalized = [label.strip().casefold() for label in labels]
-                    if len(normalized) != len(set(normalized)):
-                        raise ValueError(f"charger.{field}: duplicate source status")
-                    charger[field] = normalized
-                if set(charger["connected_states"]) & set(charger["disconnected_states"]):
-                    raise ValueError("charger: ambiguous overlapping status mapping")
-            if source.get("phase_count") is not None:
-                p = source["phase_count"]
-                if isinstance(p, bool) or not isinstance(p, int) or p not in (1, 2, 3):
-                    raise ValueError("charger.phase_count: expected 1, 2 or 3")
-                charger["phase_count"] = p
-            for key in ("min_current_a", "max_current_a", "voltage_v",
-                        "current_step_a", "fixed_current_a", "circuit_limit_a",
-                        "min_charging_power_kw", "max_charging_power_kw"):
-                if source.get(key) is not None:
-                    charger[key] = _number(source[key], "charger." + key)
-            if ("min_charging_power_kw" in charger
-                    or "max_charging_power_kw" in charger):
-                if charger["kind"] != "variable_current":
-                    raise ValueError("charger power preferences require adjustable current")
-                phase_count = charger.get("phase_count")
-                chosen_min = charger.get("min_charging_power_kw", 0)
-                chosen_max = charger.get("max_charging_power_kw", charger["rated_power_kw"])
-                if chosen_min > chosen_max or chosen_max > charger["rated_power_kw"]:
-                    raise ValueError("charger charging power limits exceed hardware envelope")
-                # User preferences do not require conversion until actual current control.
-                if phase_count is not None and charger.get("voltage_v"):
-                    factor = charger["voltage_v"] * phase_count / 1000
-                    # Persist user intent independently of live native number metadata.
-                    # If explicit bounds exist, validate the complete declared envelope.
-                    physical_min = charger.get("min_current_a", 0) * factor
-                    physical_max = min(charger["rated_power_kw"],
-                                       charger.get("max_current_a", charger["rated_power_kw"]/factor) * factor)
-                    chosen_min = charger.get("min_charging_power_kw", physical_min)
-                    chosen_max = charger.get("max_charging_power_kw", physical_max)
-                    if (chosen_min < physical_min - 1e-6
-                            or chosen_max > physical_max + 1e-6
-                            or chosen_min > chosen_max + 1e-6):
-                        raise ValueError("charger charging power limits exceed hardware envelope")
-                    if all(key in charger for key in ("min_current_a", "max_current_a", "current_step_a")):
-                        minimum, maximum = charger["min_current_a"], charger["max_current_a"]
-                        step = charger["current_step_a"]
-                        first = max(0, ceil((chosen_min / factor - minimum) / step - 1e-9))
-                        last = min(
-                            floor((maximum - minimum) / step + 1e-9),
-                            floor((chosen_max / factor - minimum) / step + 1e-9),
-                        )
-                        if first > last:
-                            raise ValueError("charger power envelope has no supported current step")
-            if source.get("phase_ids") is not None:
-                phases = source["phase_ids"]
-                if not isinstance(phases, list) or not phases or (
-                    len(phases) != len(set(phases))
-                    or any(p not in ("L1", "L2", "L3") for p in phases)
-                ):
-                    raise ValueError("charger.phase_ids: expected unique L1/L2/L3")
-                charger["phase_ids"] = list(phases)
-                if charger.get("phase_count") is None:
-                    charger["phase_count"] = len(phases)
-            if source.get("circuit_id"):
-                charger["circuit_id"] = _text(source["circuit_id"], "charger.circuit_id")
-            if owner == "multicharge" and source["kind"] == "variable_current":
-                if not str(source.get("current_control_entity", "")).startswith("number."):
-                    raise ValueError("charger: variable current control requires a native number entity")
-                if source.get("current_readback_entity") and not str(
-                        source["current_readback_entity"]).startswith("sensor."):
-                    raise ValueError("charger: independent current sensor required for that readback binding")
-                if charger.get("voltage_v") is not None and not 200 <= charger["voltage_v"] <= 260:
-                    raise ValueError("charger.voltage_v: expected declared line-neutral voltage")
-            if (source.get("current_readback_entity")
-                    and source.get("current_readback_entity") ==
-                    source.get("current_control_entity")):
-                raise ValueError("charger: independent current sensor required")
-            if owner == "multicharge" and ctl.get("phase_limits_a"):
-                if not charger.get("phase_ids") or not charger.get("voltage_v"):
-                    raise ValueError("charger: verified phase wiring and voltage required")
-                if source["kind"] == "on_off" and not charger.get("fixed_current_a"):
-                    raise ValueError("charger: on/off current required for phase protection")
-                if (source["kind"] == "on_off"
-                        and charger.get("fixed_current_a") is not None
-                        and charger["fixed_current_a"] * charger["voltage_v"]
-                        * len(charger["phase_ids"]) + 1e-9
-                        < charger["rated_power_kw"] * 1000):
-                    raise ValueError("charger: phase current understates nominal electrical load")
-            for key in ("control_entity", "connected_entity", "power_entity", "energy_entity",
-                        "session_entity", "current_control_entity", "current_readback_entity"):
-                if source.get(key):
-                    charger[key] = _entity(source[key], "charger." + key)
-            if source.get("asset"):
-                aid = _text(source["asset"], "charger.asset")
-                if aid not in ids:
-                    raise ValueError("charger.asset: unknown asset")
-                charger["asset"] = aid
-            if source.get("dedicated_asset_id") is not None:
-                dedicated = _text(source["dedicated_asset_id"], "charger.dedicated_asset_id")
-                selected = next((a for a in assets if a["id"] == dedicated), None)
-                if (dedicated != charger.get("asset") or not selected
-                        or selected.get("temporary") or not charger.get("connected_entity")):
-                    raise ValueError("dedicated assignment requires the selected permanent asset and connection source")
-                charger["dedicated_asset_id"] = dedicated
-            charger_from_configuration(charger, cid)
-            chargers.append(charger)
+            moment = datetime.fromisoformat(arrival.replace("Z", "+00:00"))
         except ValueError as exc:
-            identifier = source.get("id") if isinstance(source, dict) else None
-            label = f" ({identifier})" if isinstance(identifier, str) else ""
-            errors.append(f"chargers[{index}]{label}: {exc}")
+            raise ValueError("asset.expected_connection_at: invalid ISO timestamp") from exc
+        if moment.tzinfo is None or moment.utcoffset() is None:
+            raise ValueError("asset.expected_connection_at: timezone required")
+        asset["expected_connection_at"] = moment.isoformat()
+    if source.get("priority") is not None:
+        priority = source["priority"]
+        if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 100:
+            raise ValueError("asset.priority: expected integer 0..100")
+        asset["priority"] = priority
+    if source.get("charge_efficiency") is not None:
+        efficiency = _number(source["charge_efficiency"], "asset.charge_efficiency")
+        if efficiency > 1:
+            raise ValueError("asset.charge_efficiency: expected >0 and <=1")
+        asset["charge_efficiency"] = efficiency
+    if source.get("ready_by") is not None:
+        ready = _text(source["ready_by"], "asset.ready_by")
+        try:
+            parsed = datetime.fromisoformat(ready.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("asset.ready_by: expected ISO-8601 timestamp") from exc
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            raise ValueError("asset.ready_by: explicit timezone required")
+        asset["ready_by"] = parsed.isoformat()
+    # Legacy weekly is readable for exact time-zone migration on user edit.
+    repeat = source.get("ready_by_repeat", "none")
+    if repeat not in ("none", "daily", "specific_days", "weekly"):
+        raise ValueError("asset.ready_by_repeat: unsupported recurrence")
+    if repeat in ("daily", "weekly") and "ready_by" not in asset:
+        raise ValueError("asset.ready_by_repeat: Ready By anchor required")
+    if source.get("ready_by_weekdays") is not None:
+        asset["ready_by_weekdays"] = _ready_day_times(
+            source["ready_by_weekdays"])
+    if repeat == "specific_days" and not asset.get("ready_by_weekdays"):
+        raise ValueError("asset.ready_by_weekdays: specific days required")
+    if source.get("charging_windows") is not None:
+        asset["charging_windows"] = _charging_windows(
+            source["charging_windows"])
+    for field in ("continuous_charging", "maintain_soc_until_ready_by"):
+        if source.get(field) is not None:
+            if type(source[field]) is not bool:
+                raise ValueError("asset." + field + ": expected boolean")
+            asset[field] = source[field]
+    for field in ("minimum_soc_pct", "low_soc_trigger_pct",
+                  "opportunistic_level_pct"):
+        if source.get(field) is None:
+            continue
+        level = _number(source[field], "asset." + field, zero=True)
+        if level > 100:
+            raise ValueError("asset." + field + ": outside 0..100")
+        asset[field] = level
+    for field in ("maximum_price_per_kwh", "low_price_trigger_per_kwh"):
+        if source.get(field) is None:
+            continue
+        quote = source[field]
+        if type(quote) not in (float, int) or not isfinite(quote):
+            raise ValueError("asset." + field + ": finite price required")
+        asset[field] = float(quote)
+    if source.get("opportunistic_kind") is not None:
+        if source["opportunistic_kind"] not in ("off", "type1", "type2"):
+            raise ValueError("asset.opportunistic_kind: off/type1/type2")
+        asset["opportunistic_kind"] = source["opportunistic_kind"]
+    if (asset.get("opportunistic_kind") in ("type1", "type2")
+            and "maximum_price_per_kwh" not in asset):
+        raise ValueError("asset.opportunistic_kind: price cap required")
+    if (any(k in asset for k in (
+            "maximum_price_per_kwh", "low_price_trigger_per_kwh"))
+            or source.get("price_currency") is not None):
+        currency = source.get("price_currency")
+        if (not isinstance(currency, str)
+                or fullmatch(r"[A-Z]{3}", currency) is None):
+            raise ValueError("asset.price_currency: ISO-4217 required")
+        asset["price_currency"] = currency
+    if (asset.get("minimum_soc_pct") is not None
+            and asset.get("target_soc") is not None
+            and asset["minimum_soc_pct"] > asset["target_soc"]):
+        raise ValueError("asset.minimum_soc_pct: must not exceed target")
+    if source.get("earliest_start_at") is not None:
+        raw_start = _text(source["earliest_start_at"], "asset.earliest_start_at")
+        try:
+            start = datetime.fromisoformat(raw_start.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("asset.earliest_start_at: invalid ISO") from exc
+        if start.utcoffset() is None:
+            raise ValueError("asset.earliest_start_at: timezone required")
+        asset["earliest_start_at"] = start.isoformat()
+    if source.get("ready_by_repeat") is not None:
+        asset["ready_by_repeat"] = repeat
+    ChargeableAsset(uid=uid, name=asset["name"], kind=asset["kind"],
+                    usable_capacity_kwh=asset.get("capacity_kwh"),
+                    target_soc_pct=asset.get("target_soc"),
+                    max_charge_kw=asset.get("max_charge_kw"))
+    return asset
 
-    if errors:
-        raise ValueError("\n".join(errors))
 
+def _normalize_charger(source, charger_ids, ids, assets, ctl, cid):
+    """Validate one Charger and its declared physical envelope and assignment."""
+    _allowed(source, ("id", "name", "kind", "rated_power_kw", "asset",
+                      "control_entity", "connected_entity", "power_entity",
+                      "connected_states", "disconnected_states",
+                      "energy_entity", "session_entity", "min_current_a", "max_current_a",
+                      "phase_count", "control_owner", "physical_commissioned",
+                      "phase_ids", "voltage_v", "current_step_a", "fixed_current_a",
+                      "circuit_id", "circuit_limit_a", "current_control_entity",
+                      "current_readback_entity", "min_charging_power_kw",
+                      "max_charging_power_kw", "plan_color", "dedicated_asset_id"), "charger")
+    uid = _text(source.get("id"), "charger.id")
+    if uid in charger_ids:
+        raise ValueError("charger.id: duplicate")
+    charger_ids.add(uid)
+    charger = {
+        "id": uid,
+        "name": _text(source.get("name"), "charger.name"),
+        "kind": _text(source.get("kind"), "charger.kind"),
+        "rated_power_kw": _number(source.get("rated_power_kw"), "charger.rated_power_kw"),
+    }
+    if source.get("plan_color") is not None:
+        if source["plan_color"] not in PLAN_COLORS:
+            raise ValueError("charger.plan_color: invalid palette color")
+        charger["plan_color"] = source["plan_color"]
+    owner = source.get("control_owner", "external")
+    if owner not in ("external", "multicharge"):
+        raise ValueError("charger.control_owner: expected external/multicharge")
+    if "physical_commissioned" in source and type(source["physical_commissioned"]) is not bool:
+        raise ValueError("charger.physical_commissioned: expected boolean")
+    legacy = source.get("physical_commissioned")
+    if legacy is True and owner != "multicharge":
+        raise ValueError("charger: physical commissioning requires MultiCharge owner")
+    # A legacy uncommissioned writer never becomes active on upgrade.
+    if owner == "multicharge" and legacy is False:
+        owner = "external"
+    if owner == "multicharge" and not str(source.get("control_entity", "")).startswith("switch."):
+        raise ValueError("charger: managed control requires a native switch")
+    charger["control_owner"] = owner
+    # Compatibility projection, not an independent user setting.
+    charger["physical_commissioned"] = owner == "multicharge"
+    if ("connected_states" in source or "disconnected_states" in source):
+        entity = source.get("connected_entity")
+        if not isinstance(entity, str) or not entity.startswith("sensor."):
+            raise ValueError("charger: raw status mapping requires native sensor")
+        for field in ("connected_states", "disconnected_states"):
+            labels = source.get(field)
+            if (not isinstance(labels, list)
+                    or not 1 <= len(labels) <= 24
+                    or any(not isinstance(label, str)
+                           or not label.strip() for label in labels)):
+                raise ValueError(f"charger.{field}: expected 1..24 state labels")
+            normalized = [label.strip().casefold() for label in labels]
+            if len(normalized) != len(set(normalized)):
+                raise ValueError(f"charger.{field}: duplicate source status")
+            charger[field] = normalized
+        if set(charger["connected_states"]) & set(charger["disconnected_states"]):
+            raise ValueError("charger: ambiguous overlapping status mapping")
+    if source.get("phase_count") is not None:
+        p = source["phase_count"]
+        if isinstance(p, bool) or not isinstance(p, int) or p not in (1, 2, 3):
+            raise ValueError("charger.phase_count: expected 1, 2 or 3")
+        charger["phase_count"] = p
+    for key in ("min_current_a", "max_current_a", "voltage_v",
+                "current_step_a", "fixed_current_a", "circuit_limit_a",
+                "min_charging_power_kw", "max_charging_power_kw"):
+        if source.get(key) is not None:
+            charger[key] = _number(source[key], "charger." + key)
+    if ("min_charging_power_kw" in charger
+            or "max_charging_power_kw" in charger):
+        if charger["kind"] != "variable_current":
+            raise ValueError("charger power preferences require adjustable current")
+        phase_count = charger.get("phase_count")
+        chosen_min = charger.get("min_charging_power_kw", 0)
+        chosen_max = charger.get("max_charging_power_kw", charger["rated_power_kw"])
+        if chosen_min > chosen_max or chosen_max > charger["rated_power_kw"]:
+            raise ValueError("charger charging power limits exceed hardware envelope")
+        # User preferences do not require conversion until actual current control.
+        if phase_count is not None and charger.get("voltage_v"):
+            factor = charger["voltage_v"] * phase_count / 1000
+            # Persist user intent independently of live native number metadata.
+            # If explicit bounds exist, validate the complete declared envelope.
+            physical_min = charger.get("min_current_a", 0) * factor
+            physical_max = min(charger["rated_power_kw"],
+                               charger.get("max_current_a", charger["rated_power_kw"]/factor) * factor)
+            chosen_min = charger.get("min_charging_power_kw", physical_min)
+            chosen_max = charger.get("max_charging_power_kw", physical_max)
+            if (chosen_min < physical_min - 1e-6
+                    or chosen_max > physical_max + 1e-6
+                    or chosen_min > chosen_max + 1e-6):
+                raise ValueError("charger charging power limits exceed hardware envelope")
+            if all(key in charger for key in ("min_current_a", "max_current_a", "current_step_a")):
+                minimum, maximum = charger["min_current_a"], charger["max_current_a"]
+                step = charger["current_step_a"]
+                first = max(0, ceil((chosen_min / factor - minimum) / step - 1e-9))
+                last = min(
+                    floor((maximum - minimum) / step + 1e-9),
+                    floor((chosen_max / factor - minimum) / step + 1e-9),
+                )
+                if first > last:
+                    raise ValueError("charger power envelope has no supported current step")
+    if source.get("phase_ids") is not None:
+        phases = source["phase_ids"]
+        if not isinstance(phases, list) or not phases or (
+            len(phases) != len(set(phases))
+            or any(p not in ("L1", "L2", "L3") for p in phases)
+        ):
+            raise ValueError("charger.phase_ids: expected unique L1/L2/L3")
+        charger["phase_ids"] = list(phases)
+        if charger.get("phase_count") is None:
+            charger["phase_count"] = len(phases)
+    if source.get("circuit_id"):
+        charger["circuit_id"] = _text(source["circuit_id"], "charger.circuit_id")
+    if owner == "multicharge" and source["kind"] == "variable_current":
+        if not str(source.get("current_control_entity", "")).startswith("number."):
+            raise ValueError("charger: variable current control requires a native number entity")
+        if source.get("current_readback_entity") and not str(
+                source["current_readback_entity"]).startswith("sensor."):
+            raise ValueError("charger: independent current sensor required for that readback binding")
+        if charger.get("voltage_v") is not None and not 200 <= charger["voltage_v"] <= 260:
+            raise ValueError("charger.voltage_v: expected declared line-neutral voltage")
+    if (source.get("current_readback_entity")
+            and source.get("current_readback_entity") ==
+            source.get("current_control_entity")):
+        raise ValueError("charger: independent current sensor required")
+    if owner == "multicharge" and ctl.get("phase_limits_a"):
+        if not charger.get("phase_ids") or not charger.get("voltage_v"):
+            raise ValueError("charger: verified phase wiring and voltage required")
+        if source["kind"] == "on_off" and not charger.get("fixed_current_a"):
+            raise ValueError("charger: on/off current required for phase protection")
+        if (source["kind"] == "on_off"
+                and charger.get("fixed_current_a") is not None
+                and charger["fixed_current_a"] * charger["voltage_v"]
+                * len(charger["phase_ids"]) + 1e-9
+                < charger["rated_power_kw"] * 1000):
+            raise ValueError("charger: phase current understates nominal electrical load")
+    for key in ("control_entity", "connected_entity", "power_entity", "energy_entity",
+                "session_entity", "current_control_entity", "current_readback_entity"):
+        if source.get(key):
+            charger[key] = _entity(source[key], "charger." + key)
+    if source.get("asset"):
+        aid = _text(source["asset"], "charger.asset")
+        if aid not in ids:
+            raise ValueError("charger.asset: unknown asset")
+        charger["asset"] = aid
+    if source.get("dedicated_asset_id") is not None:
+        dedicated = _text(source["dedicated_asset_id"], "charger.dedicated_asset_id")
+        selected = next((a for a in assets if a["id"] == dedicated), None)
+        if (dedicated != charger.get("asset") or not selected
+                or selected.get("temporary") or not charger.get("connected_entity")):
+            raise ValueError("dedicated assignment requires the selected permanent asset and connection source")
+        charger["dedicated_asset_id"] = dedicated
+    charger_from_configuration(charger, cid)
+    return charger
+
+
+def _validate_owner_relationships(assets, chargers):
+    """Validate cross-owner physical sources, assignments and shared circuits."""
     circuits = {}
     for c in chargers:
         if c.get("circuit_id"):
@@ -672,6 +656,43 @@ def validate_configuration(value):
                     raise ValueError(
                         f"asset.{field}: source already bound to another physical role"
                     )
+
+
+def validate_configuration(value):
+    """Return normalized, safe-to-persist settings or fail with a useful reason."""
+    _allowed(value, ("controller", "assets", "chargers"), "configuration")
+    ctl = value.get("controller")
+    controller = _normalize_controller(ctl)
+    errors = []
+    assets = []
+    ids = set()
+    if not isinstance(value.get("assets", []), list):
+        raise ValueError("assets: expected list")
+    for index, source in enumerate(value.get("assets", [])):
+        try:
+            assets.append(_normalize_asset(source, ids))
+        except ValueError as exc:
+            identifier = source.get("id") if isinstance(source, dict) else None
+            label = f" ({identifier})" if isinstance(identifier, str) else ""
+            errors.append(f"assets[{index}]{label}: {exc}")
+
+    chargers = []
+    charger_ids = set()
+    if not isinstance(value.get("chargers", []), list):
+        raise ValueError("chargers: expected list")
+    for index, source in enumerate(value.get("chargers", [])):
+        try:
+            chargers.append(_normalize_charger(
+                source, charger_ids, ids, assets, ctl, controller["id"],
+            ))
+        except ValueError as exc:
+            identifier = source.get("id") if isinstance(source, dict) else None
+            label = f" ({identifier})" if isinstance(identifier, str) else ""
+            errors.append(f"chargers[{index}]{label}: {exc}")
+    if errors:
+        raise ValueError("\n".join(errors))
+
+    _validate_owner_relationships(assets, chargers)
     assign_default_plan_colors(assets)
     assign_default_plan_colors(chargers)
     return {"controller": controller, "assets": assets, "chargers": chargers}
