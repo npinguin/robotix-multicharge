@@ -245,6 +245,86 @@ def minimum_planning_power(charger: Charger) -> float:
     return round(target, 6)
 
 
+def _equivalent_energy(current, alternative, requests):
+    """Treat a smaller rounding surplus as equal only for a complete energy goal."""
+    for uid, value in current.proposed_kwh.items():
+        candidate = alternative.proposed_kwh[uid]
+        demand = requests[uid]
+        if abs(candidate-value) < 1e-6:
+            continue
+        if (demand.remaining_grid_kwh is None
+                or current.coverage[uid] != "COMPLETE"
+                or candidate+1e-5 < demand.remaining_grid_kwh
+                or candidate > value+1e-6):
+            return False
+    return True
+
+
+def _run_count(candidate):
+    """Count contiguous runs per Charger in the ordered plan."""
+    last = {}
+    runs = 0
+    for row in candidate.plan.slots:
+        if last.get(row.charger_uid) != row.start:
+            runs += 1
+        last[row.charger_uid] = row.end
+    return runs
+
+
+def _retained_continuity(candidate, requests, begin, continuing, preferred):
+    """Compare already owned continuations, physical starts and prior quarters."""
+    rows = {(row.charger_uid, row.asset_uid, row.start) for row in candidate.plan.slots}
+    return (sum((uid, requests[uid].asset_uid, begin) in rows for uid in continuing),
+            -_run_count(candidate), len(rows & preferred))
+
+
+def _latest_ends(result, requests, begin):
+    latest = dict.fromkeys(requests, begin)
+    for row in result.plan.slots:
+        latest[row.charger_uid] = max(latest[row.charger_uid], row.end)
+    return latest
+
+
+def _compare_alternative(current, alternative, *, ordinary_economics, requests,
+                         comparable_cost, begin, continuing, preferred):
+    """Select a better proposal without changing feasibility or granting authority."""
+    covered = {uid for uid, value in current.coverage.items() if value == "COMPLETE"}
+    alternative_covered = {uid for uid, value in alternative.coverage.items()
+                           if value == "COMPLETE"}
+    if (covered < alternative_covered
+            and all(alternative.proposed_kwh.get(uid, 0) + 1e-6 >= value
+                    for uid, value in current.proposed_kwh.items())):
+        return alternative
+    if not (ordinary_economics
+            and all(value in ("COMPLETE", "NOT_REQUIRED") for value in current.coverage.values())
+            and current.coverage == alternative.coverage
+            and current.proposed_kwh.keys() == alternative.proposed_kwh.keys()
+            and _equivalent_energy(current, alternative, requests)):
+        return current
+
+    original, proposed_cost = comparable_cost(current), comparable_cost(alternative)
+    if original is None or proposed_cost is None or original[1] != proposed_cost[1]:
+        return current
+    if proposed_cost[0] < original[0]-1e-9:
+        return alternative
+    if abs(proposed_cost[0]-original[0]) > 1e-9:
+        return current
+
+    current_continuity = _retained_continuity(current, requests, begin, continuing, preferred)
+    alternative_continuity = _retained_continuity(alternative, requests, begin, continuing, preferred)
+    if alternative_continuity <= current_continuity:
+        return current
+    # Prefer an already owned run at equal cost and complete deadlines. A
+    # speculative proposal must not delay completion merely to reduce starts.
+    if alternative_continuity[0] > current_continuity[0]:
+        return alternative
+    original_ends = _latest_ends(current, requests, begin)
+    if all(value <= original_ends[uid]
+           for uid, value in _latest_ends(alternative, requests, begin).items()):
+        return alternative
+    return current
+
+
 def compile_plan(
     controller: ChargeController,
     chargers: Mapping[str, Charger],
@@ -1011,72 +1091,6 @@ def compile_plan(
     trials = 1
     requests = {d.charger_uid: d for d in ranked}
 
-    def equivalent_energy(current, alternative):
-        for uid, value in current.proposed_kwh.items():
-            candidate = alternative.proposed_kwh[uid]
-            demand = requests[uid]
-            if abs(candidate-value) < 1e-6:
-                continue
-            # A smaller rounding surplus is equivalent only for a completed
-            # finite energy target, never a duration or budget commitment.
-            if (demand.remaining_grid_kwh is None
-                    or current.coverage[uid] != "COMPLETE"
-                    or candidate+1e-5 < demand.remaining_grid_kwh
-                    or candidate > value+1e-6):
-                return False
-        return True
-
-    def run_count(candidate):
-        last = {}
-        runs = 0
-        for row in candidate.plan.slots:
-            if last.get(row.charger_uid) != row.start:
-                runs += 1
-            last[row.charger_uid] = row.end
-        return runs
-
-    def retained_continuity(candidate):
-        rows = {(row.charger_uid, row.asset_uid, row.start) for row in candidate.plan.slots}
-        return (sum((uid, requests[uid].asset_uid, begin) in rows for uid in continuing),
-                -run_count(candidate), len(rows & preferred))
-
-    def compare_alternative(current, alternative):
-        covered = {uid for uid, value in current.coverage.items() if value == "COMPLETE"}
-        alternative_covered = {uid for uid, value in alternative.coverage.items()
-                               if value == "COMPLETE"}
-        if (covered < alternative_covered
-                and all(alternative.proposed_kwh.get(uid, 0) + 1e-6 >= value
-                        for uid, value in current.proposed_kwh.items())):
-            return alternative
-        if (ordinary_economics
-                and all(value in ("COMPLETE", "NOT_REQUIRED") for value in current.coverage.values())
-                and current.coverage == alternative.coverage
-                and current.proposed_kwh.keys() == alternative.proposed_kwh.keys()
-                and equivalent_energy(current, alternative)):
-            original, proposed_cost = comparable_cost(current), comparable_cost(alternative)
-            if (original is not None and proposed_cost is not None
-                    and original[1] == proposed_cost[1]):
-                if proposed_cost[0] < original[0]-1e-9:
-                    return alternative
-                if (abs(proposed_cost[0]-original[0]) <= 1e-9
-                        and retained_continuity(alternative) > retained_continuity(current)):
-                    # A live, already owned run can be preferred at equal
-                    # cost and complete deadlines. For a purely speculative
-                    # plan, do not delay completion just to reduce starts.
-                    if retained_continuity(alternative)[0] > retained_continuity(current)[0]:
-                        return alternative
-                    def ends(result):
-                        latest = dict.fromkeys(requests, begin)
-                        for row in result.plan.slots:
-                            latest[row.charger_uid] = max(latest[row.charger_uid], row.end)
-                        return latest
-
-                    original_ends = ends(current)
-                    if all(value <= original_ends[uid]
-                           for uid, value in ends(alternative).items()):
-                        return alternative
-        return current
-
     if not _constrained_first and (economic_compare or
             any(value == "INCOMPLETE" for value in coverage.values())):
         orders = [sorted(ranked, key=constrained_order)]
@@ -1127,7 +1141,11 @@ def compile_plan(
                 _constrained_first=True, _economic_order=signature,
                 _recovery_ids=_recovery_ids,
             )
-            assessment = compare_alternative(assessment, alternative)
+            assessment = _compare_alternative(
+                assessment, alternative, ordinary_economics=ordinary_economics,
+                requests=requests, comparable_cost=comparable_cost, begin=begin,
+                continuing=continuing, preferred=preferred,
+            )
         if (ordinary_economics and not indicative_only and (continuing or preferred)
                 and all(value in ("COMPLETE", "NOT_REQUIRED") for value in assessment.coverage.values())):
             # One bounded stability trial. No locked future grants and no
@@ -1145,7 +1163,11 @@ def compile_plan(
                 _constrained_first=True, _economic_order=order,
                 _prefer_continuity=True,
             )
-            assessment = compare_alternative(assessment, alternative)
+            assessment = _compare_alternative(
+                assessment, alternative, ordinary_economics=ordinary_economics,
+                requests=requests, comparable_cost=comparable_cost, begin=begin,
+                continuing=continuing, preferred=preferred,
+            )
         if (ordinary_economics and not indicative_only and any(
                 d.remaining_grid_kwh is not None and not d.continuous_charging
                 and d.observed_session_draw_kw is not None
@@ -1166,7 +1188,11 @@ def compile_plan(
                 _economic_order=tuple(d.charger_uid for d in ranked),
                 _economic_current=True,
             )
-            assessment = compare_alternative(assessment, alternative)
+            assessment = _compare_alternative(
+                assessment, alternative, ordinary_economics=ordinary_economics,
+                requests=requests, comparable_cost=comparable_cost, begin=begin,
+                continuing=continuing, preferred=preferred,
+            )
     # Reuse the same planner once for endangered energy deadlines. A higher
     # verified setpoint is a recovery request, not proof of battery draw.
     if not _recovery_ids and not _constrained_first and not indicative_only and mode in (
@@ -1204,9 +1230,10 @@ def compile_plan(
     original_cost = comparable_cost(baseline) if assessment is not baseline else final_cost
     equivalent = (assessment.coverage == baseline.coverage
                   and assessment.proposed_kwh.keys() == baseline.proposed_kwh.keys()
-                  and equivalent_energy(baseline, assessment))
+                  and _equivalent_energy(baseline, assessment, requests))
     comparable = (equivalent and final_cost is not None and original_cost is not None
                   and final_cost[1] == original_cost[1])
+    continuity = _retained_continuity(assessment, requests, begin, continuing, preferred)
     return replace(assessment, economics={
         "quality": "qualified_estimate" if final_cost is not None else "unavailable",
         "scope": "modeled_energy_only",
@@ -1226,11 +1253,11 @@ def compile_plan(
         "baseline_comparable": comparable,
         "estimated_saving": round(original_cost[0]-final_cost[0], 6) if comparable else None,
         "candidate_count": trials,
-        "planned_runs": run_count(assessment),
-        "baseline_runs": run_count(baseline),
+        "planned_runs": -continuity[1],
+        "baseline_runs": _run_count(baseline),
         "continuing_owned_chargers": len(continuing),
-        "retained_owned_continuations": retained_continuity(assessment)[0],
-        "retained_previous_quarters": retained_continuity(assessment)[2],
+        "retained_owned_continuations": continuity[0],
+        "retained_previous_quarters": continuity[2],
         "minimum_deadline_margin_minutes": min((
             round((_utc(requests[uid].ready_by)-end).total_seconds()/60, 3)
             for uid, end in {
