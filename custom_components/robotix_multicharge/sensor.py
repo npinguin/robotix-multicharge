@@ -17,6 +17,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, UnitOfPower, PERCENTAGE
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers import entity_registry as er
 
 from .const import (DOMAIN, DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
@@ -67,9 +68,6 @@ async def async_setup_entry(
         if charger.get("kind") == "variable_current":
             entities.append(_ChargerCurrentSensor(charger, runtime, "setpoint"))
             entities.append(_ChargerCurrentSensor(charger, runtime, "actual"))
-        if charger.get("energy_entity"):
-            entities.append(_LogicalSessionEnergySensor(charger, runtime))
-            entities.append(_LastSessionEnergySensor(charger, runtime))
     # The shared import price is projected on the existing three owner devices.
     # It is a read-only rate, not a claim of actual charging cost.
     for kind, rows in (
@@ -92,14 +90,52 @@ async def async_setup_entry(
         **{f"charging_cost_{period}": f"charging_cost_{period}" for period in ("today", "month", "year")},
         **{f"average_charging_price_{period}": f"average_charging_price_{period}" for period in ("today", "month", "year")},
         "active_session_cost":"active_session_cost","last_session_cost":"last_session_cost","planned_charging_cost":"planned_charging_cost","current_import_price":"current_import_price","readiness":"readiness","plan_status":"plan_status","power":"actual_power","soc":"battery_level","connected":"connection","session_energy":"session_energy","command_status":"command_status","last_session_energy":"last_session_energy","mode":"charging_mode","configuration_revision":"settings_revision","connected_chargers":"connected_chargers","charging_chargers":"charging_chargers","action_health":"action_health","last_action":"last_physical_action","last_settings_action":"last_settings_action","selected_vehicle":"selected_vehicle","intent":"charging_intention","confirmed_current":"confirmed_current_setpoint","actual_current":"actual_current"}
-    for entity in entities:
-        key = names.get(entity.unique_id.rsplit(":", 1)[-1])
-        if key is not None:
-            entity._attr_translation_key = key
-            # HA Entity._name_internal prioritizes even explicit None over
-            # translation_key. Delete the explicit name to use native translations.
-            del entity._attr_name
-    async_add_entities(entities)
+    def add_entities(rows):
+        for entity in rows:
+            key = names.get(entity.unique_id.rsplit(":", 1)[-1])
+            if key is not None:
+                entity._attr_translation_key = key
+                # HA Entity._name_internal prioritizes even explicit None over
+                # translation_key. Use the existing native translations.
+                del entity._attr_name
+        if rows:
+            async_add_entities(rows)
+
+    add_entities(entities)
+
+    # A meter binding can change without reloading HA platforms or stopping
+    # another Charger. Register on first binding, keep existing IDs/history.
+    registry = er.async_get(hass)
+    registered = set()
+    meter_bindings = None
+    measured_owners = {row["charger_id"] for row in runtime.executor.completed_sessions()
+                       if row.get("actual_energy_kwh") is not None}
+
+    @callback
+    def reconcile_session_energy_entities():
+        nonlocal meter_bindings
+        chargers = runtime.configuration["chargers"]
+        bindings = tuple((row["id"], row.get("energy_entity")) for row in chargers)
+        if bindings == meter_bindings:
+            return
+        meter_bindings = bindings
+        added = []
+        for charger in chargers:
+            uid = charger["id"]
+            if uid in registered:
+                continue
+            existing = any(registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{DOMAIN}:charger:{uid}:{metric}"
+            ) for metric in ("session_energy", "last_session_energy"))
+            if not (charger.get("energy_entity") or existing or uid in measured_owners):
+                continue
+            registered.add(uid)
+            added.extend((_LogicalSessionEnergySensor(charger, runtime),
+                          _LastSessionEnergySensor(charger, runtime)))
+        add_entities(added)
+
+    reconcile_session_energy_entities()
+    runtime.set_unsubscribe(runtime.subscribe(reconcile_session_energy_entities))
     runtime._record_performance("setup_sensor_submit", started)
 
 
@@ -150,6 +186,9 @@ class _CurrentImportPriceSensor(_NativeMultiChargeSensor):
         super().__init__(kind, data, runtime)
         self._attr_name = "Current import price"
         self._attr_unique_id = f"{DOMAIN}:{kind}:{data['id']}:current_import_price"
+        if kind != "controller":
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+            self._attr_entity_registry_enabled_default = False
         self._update_value()
 
     def _update_value(self):
@@ -511,7 +550,9 @@ class _LogicalSessionEnergySensor(_NativeMultiChargeSensor):
             "reason": "NO_ACTIVE_SESSION" if session is None else ("METER_UNAVAILABLE" if session["actual_energy_kwh"] is None else "OK"),
             "asset_id": session["asset_id"] if session else None,
             "started_at": session["started_at"] if session else None,
-            "meter_source": self.data.get("energy_entity"),
+            "meter_source": next((row.get("energy_entity")
+                                  for row in self.runtime.configuration["chargers"]
+                                  if row["id"] == self.data["id"]), None),
         }
 
 
@@ -575,6 +616,9 @@ class _ControllerLiveSensor(_NativeMultiChargeSensor):
     def __init__(self, controller: dict, runtime, field: str) -> None:
         super().__init__("controller", controller, runtime)
         self.field = field
+        if field == "mode":
+            # The native Select is the ordinary owner-facing mode entity.
+            self._attr_entity_registry_enabled_default = False
         if field in ("connected_chargers", "charging_chargers"):
             self._attr_entity_category = None
         self._attr_name = {
