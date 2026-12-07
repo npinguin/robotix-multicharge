@@ -53,7 +53,16 @@ def check() -> None:
     run("node", "--check",
         "custom_components/robotix_multicharge/frontend/vendor/apexcharts.min.js")
     run("node", "tests/test_frontend.cjs")
-    test()
+    # Measure existing source tests once, including branches. Native HA and
+    # browser qualification run separately; this is not full product coverage.
+    print("Source Python statement/branch coverage (developer tests only)", flush=True)
+    run(sys.executable, "-m", "coverage", "run", "--branch",
+        f"--source={COMPONENT}", "-m", "unittest", "discover", "-s", "tests", "-v")
+    run(sys.executable, "-m", "coverage", "report")
+    # Report complexity hotspots for review, not an arbitrary size-based gate.
+    run(sys.executable, "-m", "ruff", "check", "--select", "C901",
+        "--config", "lint.mccabe.max-complexity=10", "--exit-zero",
+        "custom_components/robotix_multicharge")
     # Run the same independent finite economic oracle during development
     # and exact artifact qualification. Only the pure domain package is
     # loaded here, before the pinned HA dependency is installed by CI.
