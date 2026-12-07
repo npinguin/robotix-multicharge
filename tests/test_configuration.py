@@ -628,7 +628,8 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_idle_only_vehicle_rebind_is_in_place_not_physical_reload(self):
         from multicharge_configuration_tests.configuration import (
-            apply_settings_change, is_in_place_runtime_preference_change,
+            apply_settings_change, apply_dashboard_structure,
+            is_in_place_runtime_preference_change,
         )
         config = default_configuration()
         config["assets"] = [
@@ -649,11 +650,13 @@ class ConfigurationTests(unittest.TestCase):
         # physical permission: apply_native_preference rejects any active or
         # unobserved target/old charger before persisting (HA integration test).
         replaced = apply_settings_change(before, "charger", "c2", {"asset": "a"})
+        self.assertEqual(apply_dashboard_structure(before, "charger", "c2", {"asset": "a"}), replaced)
         self.assertNotIn("asset", replaced["chargers"][0])
         self.assertEqual(replaced["chargers"][1]["asset"], "a")
         self.assertFalse(any(x.get("asset") == "b" for x in replaced["chargers"]))
         self.assertTrue(is_in_place_runtime_preference_change(before, replaced))
         after = apply_settings_change(before, "charger", "c3", {"asset": "a"})
+        self.assertEqual(apply_dashboard_structure(before, "charger", "c3", {"asset": "a"}), after)
         self.assertTrue(is_in_place_runtime_preference_change(before, after))
         self.assertNotIn("asset", after["chargers"][0])
         self.assertEqual(after["chargers"][1]["asset"], "b")
