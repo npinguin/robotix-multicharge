@@ -16,6 +16,20 @@ from re import fullmatch
 from .domain import ChargeableAsset, Charger, ChargeController, operating_current_grid
 from .const import DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES
 
+# Preferences can change in place without rebuilding logical HA devices.
+# Source bindings and identity are intentionally outside this set.
+_ASSET_RUNTIME_PREFERENCES = (
+    "name", "kind", "plan_color", "capacity_kwh", "target_soc", "max_charge_kw",
+    "requested_kwh", "requested_duration_minutes", "requested_budget_amount",
+    "requested_budget_currency", "ready_by", "ready_by_repeat", "ready_by_weekdays",
+    "charging_windows", "continuous_charging", "maintain_soc_until_ready_by",
+    "minimum_soc_pct", "maximum_price_per_kwh", "price_currency",
+    "low_price_trigger_per_kwh", "low_soc_trigger_pct", "opportunistic_kind",
+    "opportunistic_level_pct", "earliest_start_at", "charge_efficiency", "priority",
+    "temporary", "expires_at", "expected_connection_at",
+)
+
+
 # One shared, accessible identity palette. Keys are stable HA select options.
 PLAN_COLORS = {
     "blue": "#3779B9", "orange": "#BA6B3F", "green": "#32816E",
@@ -245,20 +259,9 @@ def validate_configuration(value):
         raise ValueError("assets: expected list")
     for index, source in enumerate(value.get("assets", [])):
         try:
-            _allowed(source, ("id", "name", "kind", "soc_entity",
-                              "soc_stale_entity", "vehicle_control_entity", "vehicle_current_entity",
-                              "capacity_kwh", "target_soc", "max_charge_kw",
-                              "requested_kwh", "requested_duration_minutes",
-                              "requested_budget_amount", "requested_budget_currency", "ready_by",
-                              "ready_by_repeat", "ready_by_weekdays", "charging_windows",
-                "continuous_charging", "maintain_soc_until_ready_by",
-                "minimum_soc_pct", "maximum_price_per_kwh", "price_currency",
-                "low_price_trigger_per_kwh", "low_soc_trigger_pct",
-                "opportunistic_kind", "opportunistic_level_pct",
-                "earliest_start_at",
-                "charge_efficiency", "priority",
-                              "temporary", "expires_at", "expected_connection_at",
-                              "plan_color"), "asset")
+            _allowed(source, (*_ASSET_RUNTIME_PREFERENCES, "id", "soc_entity",
+                              "soc_stale_entity", "vehicle_control_entity",
+                              "vehicle_current_entity"), "asset")
             uid = _text(source.get("id"), "asset.id")
             if uid in ids:
                 raise ValueError("asset.id: duplicate")
@@ -778,6 +781,18 @@ def configuration_revision(config):
     return sha256(dumps(config, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:20]
 
 
+def _reconcile_asset_assignment(configuration, target, changes):
+    """Keep one selected Charger per Asset in either configuration editor."""
+    selected = changes["asset"]
+    if selected:
+        for old in configuration["chargers"]:
+            if old["id"] != target["id"] and old.get("asset") == selected:
+                old.pop("asset", None)
+                old.pop("dedicated_asset_id", None)
+    if "dedicated_asset_id" not in changes and target.get("dedicated_asset_id") != target.get("asset"):
+        target.pop("dedicated_asset_id", None)
+
+
 def apply_settings_change(configuration, scope, target_id, changes, action="save", *,
                           site_time_zone="UTC"):
     """Narrow user-preference editor through the one native Config Entry authority.
@@ -798,20 +813,7 @@ def apply_settings_change(configuration, scope, target_id, changes, action="save
             "binding_entity", "mode",
             "plan_label_mode", "plan_color_by", "show_indicative_forecast",
         },
-        "asset": {
-            "name", "kind", "soc_entity", "soc_stale_entity", "capacity_kwh", "target_soc",
-            "max_charge_kw", "requested_kwh", "requested_duration_minutes",
-                          "requested_budget_amount", "requested_budget_currency",
-            "ready_by", "ready_by_repeat", "ready_by_weekdays", "charging_windows",
-            "continuous_charging", "maintain_soc_until_ready_by",
-            "minimum_soc_pct", "maximum_price_per_kwh", "price_currency",
-            "low_price_trigger_per_kwh", "low_soc_trigger_pct",
-            "opportunistic_kind", "opportunistic_level_pct",
-            "earliest_start_at",
-            "charge_efficiency", "priority",
-            "temporary", "expires_at", "expected_connection_at",
-            "plan_color",
-        },
+        "asset": {*_ASSET_RUNTIME_PREFERENCES, "soc_entity", "soc_stale_entity"},
         "charger": {"name", "asset", "plan_color", "dedicated_asset_id",
                     "min_charging_power_kw", "max_charging_power_kw"},
     }
@@ -886,16 +888,8 @@ def apply_settings_change(configuration, scope, target_id, changes, action="save
             if chosen.get("asset") is not None:
                 raise ValueError("charger_occupied")
             chosen["asset"] = target_id
-    if scope == "charger" and changes.get("asset"):
-        # One selected Charger per vehicle. Reassignment is one atomic
-        # configuration edit, not delete/recreate or a second ownership store.
-        for old in cfg["chargers"]:
-            if old["id"] != target_id and old.get("asset") == changes["asset"]:
-                old.pop("asset", None)
-                old.pop("dedicated_asset_id", None)
-    if scope == "charger" and "asset" in changes and "dedicated_asset_id" not in changes:
-        if target.get("dedicated_asset_id") != target.get("asset"):
-            target.pop("dedicated_asset_id", None)
+    if scope == "charger" and "asset" in changes:
+        _reconcile_asset_assignment(cfg, target, changes)
     return validate_configuration(cfg)
 
 
@@ -957,14 +951,7 @@ def apply_dashboard_structure(configuration, scope, target_id, changes, action="
         # The existing native row-level editor already implements atomic
         # reassign and single-target goal semantics; preserve those rules.
         if scope == "charger" and "asset" in changes:
-            selected = changes["asset"]
-            if selected:
-                for old in cfg["chargers"]:
-                    if old["id"] != target_id and old.get("asset") == selected:
-                        old.pop("asset", None)
-                        old.pop("dedicated_asset_id", None)
-            if "dedicated_asset_id" not in changes and target.get("dedicated_asset_id") != target.get("asset"):
-                target.pop("dedicated_asset_id", None)
+            _reconcile_asset_assignment(cfg, target, changes)
         if scope == "asset" and changes.get("requested_budget_amount") is not None:
             target.pop("requested_kwh", None)
             target.pop("requested_duration_minutes", None)
@@ -1036,18 +1023,7 @@ def is_in_place_runtime_preference_change(before, after):
                       "power_adjustment_interval_minutes"):
             result["controller"].pop(field, None)
         for asset in result["assets"]:
-            for field in ("name", "kind", "plan_color", "capacity_kwh",
-                          "target_soc", "max_charge_kw", "requested_kwh",
-                          "requested_duration_minutes", "requested_budget_amount",
-                           "requested_budget_currency", "ready_by",
-                          "ready_by_repeat", "ready_by_weekdays", "charging_windows",
-            "continuous_charging", "maintain_soc_until_ready_by",
-            "minimum_soc_pct", "maximum_price_per_kwh", "price_currency",
-            "low_price_trigger_per_kwh", "low_soc_trigger_pct",
-            "opportunistic_kind", "opportunistic_level_pct",
-            "earliest_start_at",
-            "charge_efficiency", "priority",
-                          "temporary", "expires_at", "expected_connection_at"):
+            for field in _ASSET_RUNTIME_PREFERENCES:
                 asset.pop(field, None)
         for charger in result["chargers"]:
             for field in ("name", "plan_color", "asset",
