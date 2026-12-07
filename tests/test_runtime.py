@@ -70,8 +70,11 @@ class RuntimeTests(unittest.TestCase):
         rt.refresh(NOW)
         original = rt.assessment
         self.assertEqual(display_only_power_sources(cfg), {"sensor.house", "sensor.pv"})
+        notifications = []
+        rt.subscribe(lambda: notifications.append(True))
         states["sensor.pv"].state = "900"
         rt.refresh_display_power(NOW)
+        self.assertEqual(notifications, [])
         self.assertIs(rt.assessment, original)
         self.assertEqual(rt.observations["sources"]["solar_power"]["value"], 0.9)
         measured = rt.performance_snapshot()
@@ -82,6 +85,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(display_only_power_sources(cfg), {"sensor.house"})
         cfg["chargers"][0]["power_entity"] = "sensor.house"
         self.assertFalse(display_only_power_sources(cfg))
+        rt.refresh(NOW)
+        self.assertEqual(notifications, [True])
 
     def test_unselected_solar_meters_update_without_replanning(self):
         from multicharge_runtime_test.runtime import display_only_power_sources
@@ -505,6 +510,48 @@ class RuntimeTests(unittest.TestCase):
         rt.refresh(NOW)
         self.assertEqual(rt.observations["sources"]["current_price"]["value"], 0.11)
         self.assertEqual(rt.observations["sources"]["current_price"]["basis"], "variable_reference")
+
+    def test_native_entity_inventory_distinguishes_registry_and_source_states(self):
+        import json
+        from multicharge_runtime_test.diagnostics import _native_entity_inventory
+
+        cfg = sample()
+        rows = []
+        readings = {}
+
+        def add(kind, uid, metric, domain, value, *, disabled=None, attrs=None):
+            entity_id = f"{domain}.private_{len(rows)}"
+            rows.append(SimpleNamespace(
+                platform="robotix_multicharge", unique_id=f"robotix_multicharge:{kind}:{uid}:{metric}",
+                entity_id=entity_id, disabled_by=disabled, entity_category=None,
+            ))
+            if value is not None:
+                readings[entity_id] = SimpleNamespace(state=value, attributes=attrs or {})
+
+        add("asset", "car", "soc", "sensor", "unavailable",
+            attrs={"quality": "stale", "reason": "SOURCE_STALE", "state_class": "measurement"})
+        add("asset", "car", "target_soc", "number", "80")
+        add("asset", "car", "requested_kwh", "number", "unknown")
+        add("asset", "car", "ready_day_mon", "select", "off")
+        add("asset", "car", "current_import_price", "sensor", None, disabled="integration")
+        add("asset", "private_retired", "power", "sensor", "unavailable", attrs={"restored": True})
+        add("charger", "drive", "power", "sensor", None)
+        add("controller", "home", "solar_entity", "text", "")
+        result = _native_entity_inventory(
+            SimpleNamespace(states=SimpleNamespace(get=readings.get)), cfg, rows)
+        self.assertEqual(result["registered"], 8)
+        self.assertEqual(result["counts"], {
+            "unavailable": 1, "reported": 2, "unknown": 1, "disabled": 1,
+            "registry_only": 1, "missing": 1, "empty": 1,
+        })
+        metrics = {row["metric"]: row for row in result["entities"] if row["owner_status"] == "configured"}
+        self.assertTrue(metrics["target_soc"]["direct_configuration_key_present"])
+        self.assertFalse(metrics["requested_kwh"]["direct_configuration_key_present"])
+        self.assertIsNone(metrics["ready_day_mon"]["direct_configuration_key_present"])
+        self.assertEqual(metrics["soc"]["reason"], "SOURCE_STALE")
+        self.assertEqual(metrics["soc"]["state_class"], "measurement")
+        self.assertEqual(sum(row["owner_status"] == "removed_or_unknown" for row in result["entities"]), 1)
+        self.assertNotIn("private_", json.dumps(result))
 
     def test_native_diagnostics_capture_errors_without_leaking_names(self):
         import json
@@ -1261,6 +1308,207 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         power.state = "unavailable"
         self.assertFalse(rt._reuse_idle_finance_snapshot(
             rt._cost_snapshot_at, day, days[day][0], identity, {}))
+
+    async def test_native_finance_invalidation_keeps_closed_day_subtotals(self):
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels"))
+        now = NOW
+        days = module.civil_cost_days(now, "Europe/Brussels")
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+        today = next(reversed(days))
+        previous = list(days)[-2]
+        closed = _cost_bucket()
+        closed.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=1)
+        closed["valuations"][("EUR", "effective")] = [0.25, 1]
+        current = _cost_bucket()
+        current.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=2)
+        current["valuations"][("EUR", "effective")] = [0.50, 2]
+        rt._daily_costs = {
+            previous: {"controller": {"site": closed}, "charger": {}, "asset": {}},
+            today: {"controller": {"site": current}, "charger": {}, "asset": {}},
+        }
+        rt._closed_cost_days.add(previous)
+        rt._cost_time_zone = "Europe/Brussels"
+        rt._session_cost_identity = rt._current_session_cost_identity()
+        rt._cost_snapshot_at = now
+        rt.session_costs = {"old": "session"}
+        rt.executor.session_history_revision += 1
+        with patch.object(module, "datetime", FixedDateTime):
+            rt.notify()
+        self.assertEqual(rt.session_costs, {})
+        self.assertIsNone(rt._cost_snapshot_at)
+        self.assertIsNone(rt._session_cost_identity)
+        totals = rt.period_costs["controller"]["site"]
+        self.assertIsNone(totals["today"]["cost"])
+        self.assertEqual(totals["today"]["quality"], "history_pending")
+        self.assertIsNone(totals["year"]["cost"])
+        self.assertEqual(totals["year"]["covered_cost"], 0.25)
+        self.assertEqual(totals["year"]["quality"], "partial_coverage")
+        # A later civil-zone change must not reuse even the retained subtotal.
+        rt.hass.config.time_zone = "Asia/Kolkata"
+        with patch.object(module, "datetime", FixedDateTime):
+            rt.notify()
+        self.assertEqual(rt.period_costs, {})
+
+    async def test_finance_archive_write_cannot_republish_stale_current_snapshot(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        at = NOW
+        days = module.civil_cost_days(at, "UTC")
+        today = next(reversed(days))
+        previous = list(days)[-2]
+        hour = next(iter(module.hour_slices(*days[previous])))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        async def change_identity_during_write():
+            rt.executor.session_history_revision += 1
+            rt.notify()
+            return True
+
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={})), patch.object(
+                rt, "read_history", new=AsyncMock(side_effect=[
+                    ([], "MEASURED", {}, [], {}, {today: row}),
+                    ([], "FINANCIAL_DAY", {hour: row}),
+                ])), patch.object(rt, "persist_control_state",
+                                   new=AsyncMock(side_effect=change_identity_during_write)) as persist, patch.object(
+                module, "write_archive") as write:
+            await rt.refresh_session_costs()
+            persist.assert_awaited_once()
+            write.assert_called_once()
+        self.assertIsNone(rt._cost_snapshot_at)
+        self.assertIsNone(rt._session_cost_identity)
+        self.assertEqual(rt.period_costs, {})
+        self.assertEqual(rt._archive_pending[previous]["projections"], {hour: row})
+
+    async def test_finance_query_does_not_reuse_previous_timezone_partial_slices(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels", components={"recorder"}))
+        at = NOW
+        selected = at.date()-timedelta(days=1)
+        day = selected.isoformat()
+        old_days = module.civil_cost_days(at, "UTC", selected, selected)
+        first, last = old_days[day]
+        hour = next(iter(module.hour_slices(first, last)))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._cost_time_zone = "UTC"
+        rt._daily_costs[day] = row
+        rt._archive_partial[day] = {hour: row}
+        rt._archive_pending[day] = {"start": first, "end": last, "projections": {hour: row}}
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={})):
+            result = await rt.read_finance_period(selected, selected)
+        period = result["period_costs"]["controller"]["site"]["selected"]
+        self.assertEqual(period["quality"], "history_pending")
+        self.assertEqual(period["days_partial"], 0)
+        self.assertIsNone(period["cost"])
+        self.assertTrue(all(row["cost"] is None for row in
+                            result["finance_hourly"]["period_costs"]["controller"]["site"].values()))
+        self.assertEqual(rt._archive_pending[day]["projections"], {hour: row})
+
+    async def test_previous_live_day_is_not_complete_after_midnight(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        at = datetime(2026, 11, 23, 0, 1, tzinfo=timezone.utc)
+        previous = "2026-11-22"
+        cutoff = at-timedelta(minutes=2)
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._daily_costs[previous] = row
+        rt._cost_time_zone = "UTC"
+        rt._session_cost_identity = rt._current_session_cost_identity()
+        rt._cost_snapshot_at = cutoff
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        selected = cutoff.date()
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={})):
+            response = await rt.read_finance_period(selected, selected)
+            self.assertEqual(response["period_costs"]["controller"]["site"]["selected"]["quality"],
+                             "history_pending")
+            self.assertIsNone(response["period_costs"]["controller"]["site"]["selected"]["cost"])
+            rt._closed_cost_days.add(previous)
+            response = await rt.read_finance_period(selected, selected)
+            self.assertEqual(response["period_costs"]["controller"]["site"]["selected"]["cost"], 0.25)
+
+    async def test_finance_conflict_not_reintroduced_by_hourly_query(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC", components={"recorder"}))
+        at = datetime(2026, 11, 23, 12, tzinfo=timezone.utc)
+        day = "2026-11-22"
+        first = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        last = first + timedelta(days=1)
+        keys = list(module.hour_slices(first, last))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._cost_time_zone = "UTC"
+        rt._daily_costs[day] = row
+        rt._archive_partial[day] = {keys[1]: row}
+        rt._archive_pending[day] = {"start": first, "end": last, "projections": {keys[0]: row}}
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={keys[0]: row, keys[1]: row})):
+            result = await rt.read_finance_period(first.date(), first.date())
+        hourly = result["finance_hourly"]["period_costs"]["controller"]["site"]
+        self.assertIsNone(hourly[keys[0]]["cost"])
+        self.assertEqual(hourly[keys[0]]["quality"], "history_pending")
+        self.assertEqual(hourly[keys[1]]["cost"], 0.25)
+        self.assertIsNone(result["period_costs"]["controller"]["site"]["selected"]["cost"])
+        self.assertEqual(rt._archive_pending[day]["projections"], {keys[0]: row})
 
     async def test_current_finance_period_keeps_actual_evidence_cutoff_and_rejects_stale_identity(self):
         from multicharge_runtime_test import runtime as module

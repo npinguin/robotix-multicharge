@@ -26,6 +26,27 @@ from multicharge_configuration_tests.configuration import (  # noqa: E402 - impo
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_owner_validation_keeps_aggregate_error_order_and_identity_reservation(self):
+        value = default_configuration()
+        value["assets"] = [
+            {"id": "bad", "name": "", "kind": "car"},
+            {"id": "bad", "name": "Duplicate", "kind": "car"},
+        ]
+        value["chargers"] = [
+            {"id": "first", "name": "First", "kind": "on_off",
+             "rated_power_kw": 2, "asset": "missing"},
+            {"id": "first", "name": "Duplicate", "kind": "on_off",
+             "rated_power_kw": 2},
+        ]
+        with self.assertRaises(ValueError) as error:
+            validate_configuration(value)
+        lines = str(error.exception).splitlines()
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(lines[0].startswith("assets[0] (bad): asset.name"))
+        self.assertEqual(lines[1], "assets[1] (bad): asset.id: duplicate")
+        self.assertEqual(lines[2], "chargers[0] (first): charger.asset: unknown asset")
+        self.assertEqual(lines[3], "chargers[1] (first): charger.id: duplicate")
+
     def test_controller_power_adjustment_interval_roundtrip(self):
         from multicharge_configuration_tests.configuration import (
             apply_settings_change, is_in_place_runtime_preference_change,
@@ -381,6 +402,30 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_configuration(fixed)
 
+    def test_declared_phase_ids_qualify_the_same_power_preferences_as_phase_count(self):
+        cfg = default_configuration()
+        cfg["chargers"] = [{
+            "id": "drive", "name": "Driveway", "kind": "variable_current",
+            "rated_power_kw": 3.68, "phase_ids": ["L1"], "voltage_v": 230,
+            "min_current_a": 6, "max_current_a": 16, "current_step_a": 1,
+            "min_charging_power_kw": 2.0, "max_charging_power_kw": 3.0,
+        }]
+        inferred = validate_configuration(cfg)
+        cfg["chargers"][0]["phase_count"] = 1
+        self.assertEqual(inferred, validate_configuration(cfg))
+        cfg["chargers"][0].pop("phase_count")
+        cfg["chargers"][0]["min_charging_power_kw"] = 0.5
+        with self.assertRaisesRegex(ValueError, "exceed hardware envelope"):
+            validate_configuration(cfg)
+        cfg["chargers"][0].update(min_charging_power_kw=2.001,
+                                  max_charging_power_kw=2.009)
+        with self.assertRaisesRegex(ValueError, "no supported current step"):
+            validate_configuration(cfg)
+        for malformed in (["L1", {}], [["L1"]], ["L1", "L1"], ["L4"]):
+            cfg["chargers"][0]["phase_ids"] = malformed
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(ValueError, "charger.phase_ids"):
+                validate_configuration(cfg)
+
     def test_adjustable_power_preferences_can_be_prepared_without_wiring_conversion(self):
         cfg = default_configuration()
         cfg["chargers"] = [{"id":"evse", "name":"EVSE", "kind":"variable_current",
@@ -628,7 +673,8 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_idle_only_vehicle_rebind_is_in_place_not_physical_reload(self):
         from multicharge_configuration_tests.configuration import (
-            apply_settings_change, is_in_place_runtime_preference_change,
+            apply_settings_change, apply_dashboard_structure,
+            is_in_place_runtime_preference_change,
         )
         config = default_configuration()
         config["assets"] = [
@@ -649,11 +695,13 @@ class ConfigurationTests(unittest.TestCase):
         # physical permission: apply_native_preference rejects any active or
         # unobserved target/old charger before persisting (HA integration test).
         replaced = apply_settings_change(before, "charger", "c2", {"asset": "a"})
+        self.assertEqual(apply_dashboard_structure(before, "charger", "c2", {"asset": "a"}), replaced)
         self.assertNotIn("asset", replaced["chargers"][0])
         self.assertEqual(replaced["chargers"][1]["asset"], "a")
         self.assertFalse(any(x.get("asset") == "b" for x in replaced["chargers"]))
         self.assertTrue(is_in_place_runtime_preference_change(before, replaced))
         after = apply_settings_change(before, "charger", "c3", {"asset": "a"})
+        self.assertEqual(apply_dashboard_structure(before, "charger", "c3", {"asset": "a"}), after)
         self.assertTrue(is_in_place_runtime_preference_change(before, after))
         self.assertNotIn("asset", after["chargers"][0])
         self.assertEqual(after["chargers"][1]["asset"], "b")

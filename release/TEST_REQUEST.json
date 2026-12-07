@@ -1,15 +1,15 @@
 {
-  "status": "AUTHORIZED_FOR_TEST",
+  "status": "PREPARED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.47",
+  "expected_tag": "v0.1.48",
   "precompile": false,
-  "qualification_scope": "Owner request 5 December 2026: native MultiCharge mobile HA sidebar access and larger existing Robotix.be header logo. Native panel-only 44px hamburger using HA composed hass-toggle-menu, HA localized label, narrow/hidden sidebar with kiosk/external/docked desktop handling. Local brand 64px; retain embedded Lovelace card, all six views, existing state and safety contracts. Correct observed Chromium profile cleanup race without bypassing browser assertions; full exact artifact/upgrade/rollback regression.",
-  "limitations": "TEST only. Actual iPhone/iPad Safari, HA 2026.12.0 native shell, field provider/EVSE, Recorder and Store performance/endurance remain separate acceptance. No runtime engine, physical writer, site settings or data migration changes. Roll back using exact v0.1.46 and matching native pre-upgrade HA backup; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Complete PR #57 consolidation: native entity lifecycle, one measured finite-goal planner/executor balance, protected physical readback, declared electrical validation, civil-day and archive finance integrity, owner validation/runtime separation, obsolete internal protocol retirement and shared finance formatting. Existing six views, all owner functionality, settings, IDs, receipts and native authority retained. Observable behavior-based regression and exact package/HA/browser/rollback qualification.",
+  "limitations": "TEST candidate prepared, not authorization to publish or STABLE approval. Actual Wessels registry/consumer review, Save/reopen/reboot, HA 2026.12.0 and iPhone/iPad Safari, provider/EVSE, financial reconciliation, Recorder/Store performance and endurance remain field acceptance. Restore matching native pre-upgrade HA backup with exact v0.1.47; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.46",
-    "source_sha": "08839902011c9df7e4b6af3e2d6083f5bd33f957",
-    "artifact": "robotix_multicharge-0.1.46.zip",
-    "sha256": "69450f3df9b464c27d04389e7d9496c8bbacb8576c4c2b053606c498f90efe60",
-    "scope": "Exact predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
+    "tag": "v0.1.47",
+    "source_sha": "763e599cbe6fce9b4d734ef4902b7981bc3b8573",
+    "artifact": "robotix_multicharge-0.1.47.zip",
+    "sha256": "d7ed32120fca099426917e74d8d70a50288325c86e6d7e39c2c185e5a27ead2f",
+    "scope": "Exact published predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
   }
 }

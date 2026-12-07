@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
@@ -29,8 +29,25 @@ async def async_setup_entry(
     runtime._record_performance("setup_button_submit", started)
 
 
-class _SafeStopButton(ButtonEntity):
+class _ChargerButton(ButtonEntity):
+    """Project actual availability without polling or invoking a command."""
     _attr_has_entity_name = True
+    _attr_should_poll = False
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._last_available = self.available
+        self.async_on_remove(self.runtime.subscribe(self._refresh_availability))
+
+    @callback
+    def _refresh_availability(self):
+        available = self.available
+        if available != self._last_available:
+            self._last_available = available
+            self.async_write_ha_state()
+
+
+class _SafeStopButton(_ChargerButton):
     _attr_icon = "mdi:stop-circle-outline"
 
     def __init__(self, charger, runtime):
@@ -120,7 +137,7 @@ class _ResumeButton(_AdminChargeActionButton):
             )
 
 
-class _ConfirmCurrentAssetButton(ButtonEntity):
+class _ConfirmCurrentAssetButton(_ChargerButton):
     """Native per-Charger current-plug identity acknowledgement."""
     _attr_has_entity_name = True
     _attr_icon = "mdi:car-connected"

@@ -13,7 +13,7 @@ ROOT = "multicharge_test_core"
 package = type(sys)(ROOT)
 package.__path__ = [str(PKG)]
 sys.modules[ROOT] = package
-for name in ("domain", "contracts", "interfaces"):
+for name in ("domain", "contracts"):
     spec = importlib.util.spec_from_file_location(f"{ROOT}.{name}", PKG / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module

@@ -1461,6 +1461,46 @@ class NativeSwitchExecutor:
             return "MANUAL_DURATION_LIMIT_INVALID"
         return None
 
+    def _remaining_finite_goal(self, asset, charger, due, at, *, for_plan=False):
+        """One measured finite-intent balance for planning and execution.
+
+        The fourth value is the remaining cumulative budget safety duration.
+        A plan projects completed finite goals as zero demand; physical START
+        and adoption reject completed goals. Explicit resident overrides do
+        not consume the saved Asset intent.
+        """
+        energy = asset.get("requested_kwh")
+        duration = asset.get("requested_duration_minutes")
+        budget = asset.get("requested_budget_amount")
+        budget_minutes = 24 * 60
+        progress = self.measured_intent_usage(asset, charger, due, at)
+        if budget is not None:
+            if progress.get("budget_amount") is None or progress.get("duration_minutes") is None:
+                return None, "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
+            budget = max(0.0, budget - progress["budget_amount"])
+            budget_minutes = max(0.0, budget_minutes - progress["duration_minutes"])
+            if for_plan:
+                if budget_minutes <= 0:
+                    budget = 0.0
+            elif (budget <= 0.000001 or budget_minutes <= 0
+                    or self.intent_completed(asset, charger, due)):
+                return None, "TARGET_ALREADY_MET"
+        if energy is not None:
+            if progress["energy_kwh"] is None:
+                return None, "ASSET_MEASURED_PROGRESS_UNAVAILABLE"
+            energy = max(0, energy - progress["energy_kwh"])
+        if duration is not None:
+            if progress["duration_minutes"] is None:
+                return None, "ASSET_DURATION_PROGRESS_UNAVAILABLE"
+            duration = max(0, duration - progress["duration_minutes"])
+            if duration <= 0:
+                if for_plan:
+                    # ChargeDemand only permits a positive duration.
+                    energy, duration = 0.0, None
+                else:
+                    return None, "TARGET_ALREADY_MET"
+        return (energy, duration, budget, budget_minutes), None
+
     def _admit_start(self, charger, at, *, planned=False, target_current=None,
                      manual_request=None, plan_slot=None, own_intent=False,
                      energized=False):
@@ -1548,28 +1588,10 @@ class NativeSwitchExecutor:
                 )
                 if due is None:
                     return error
-            progress = self.measured_intent_usage(asset, charger, due, at)
-            if money is not None:
-                if progress.get("budget_amount") is None:
-                    return "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
-                money = max(0.0, money - progress["budget_amount"])
-                # An indicative euro budget cannot grant unlimited charging
-                # at free/negative prices. Per-intent physical running time
-                # remains bounded across all earlier confirmed sessions.
-                if (money <= 0.000001
-                        or progress["duration_minutes"] >= 24 * 60
-                        or self.intent_completed(asset, charger, due)):
-                    return "TARGET_ALREADY_MET"
-            if amount is not None:
-                if progress["energy_kwh"] is None:
-                    return "ASSET_MEASURED_PROGRESS_UNAVAILABLE"
-                amount = max(0, amount - progress["energy_kwh"])
-            if duration is not None:
-                if progress["duration_minutes"] is None:
-                    return "ASSET_DURATION_PROGRESS_UNAVAILABLE"
-                duration = max(0, duration - progress["duration_minutes"])
-                if duration <= 0:
-                    return "TARGET_ALREADY_MET"
+            remaining, issue = self._remaining_finite_goal(asset, charger, due, at)
+            if issue:
+                return issue
+            amount, duration, money, _ = remaining
         if (charger["kind"] == "variable_current" or ctl.get("phase_limits_a")
                 or charger.get("circuit_id")) and charger.get("phase_count") not in (1, 2, 3):
             return "PHYSICAL_PHASES_UNVERIFIED"
@@ -1808,17 +1830,14 @@ class NativeSwitchExecutor:
                 return candidate
         return None
 
-    def _physical_budget(self, charger, at, kw, current, *, plan_slot=None,
-                         reserve_minima=False, resident=False):
-        """Conservative site, phase and circuit budget across all configured sources."""
-        cfg = self.runtime.configuration
-        ctl = cfg["controller"]
+    def _site_binding_cap(self, ctl, at):
+        """Intersect the configured site cap with a fully covered guard window."""
         cap = ctl.get("max_power_kw")
         selected = ctl.get("binding_entity") or ctl.get("site_power_entity")
         if selected:
             envelope, quality = binding(self.runtime.hass, selected, at)
             if envelope is None or quality != "OK":
-                return "BINDING_CAPACITY_UNAVAILABLE"
+                return None, "BINDING_CAPACITY_UNAVAILABLE"
             until = at + timedelta(seconds=30)
             # The validated envelope is ordered and non-overlapping. Cover
             # the whole guard window, including adjacent quarter boundaries.
@@ -1833,7 +1852,67 @@ class NativeSwitchExecutor:
                 if cursor >= until:
                     break
             if cursor < until or envelope.valid_until < until:
-                return "BINDING_CAPACITY_SLOT_MISSING"
+                return None, "BINDING_CAPACITY_SLOT_MISSING"
+        return cap, None
+
+    def _active_peer_reservation(self, other, at, power, needs_amps, reserve_minima):
+        """Conservative active-peer reservation, not an actual power measurement."""
+        amps = other.get("fixed_current_a")
+        reserved_kw = max(power.value, other["rated_power_kw"])
+        if other["kind"] == "variable_current":
+            session = self._sessions.get(other["id"])
+            target = session.get("target_current_a") if session else None
+            if needs_amps or target is not None:
+                sensed = number(self.runtime.hass,
+                                other.get("current_readback_entity"), "current", at)
+                if sensed.quality != "ok":
+                    if target is not None and not other.get("current_readback_entity"):
+                        setting = number(self.runtime.hass, other.get("current_control_entity"),
+                                         "current", at)
+                        if setting.quality == "ok" and abs(setting.value-target) <= max(
+                                0.25, (other.get("current_step_a") or 1) / 2):
+                            amps = target
+                            if other.get("voltage_v") and other.get("phase_count"):
+                                reserved_kw = max(power.value, target * other["voltage_v"]
+                                                  * other["phase_count"] / 1000)
+                        elif needs_amps:
+                            return None, "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                    elif needs_amps:
+                        return None, "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                elif target is not None:
+                    amps = max(sensed.value, target)
+                    if other.get("voltage_v") and other.get("phase_count"):
+                        reserved_kw = max(power.value, amps * other["voltage_v"]
+                                          * other["phase_count"] / 1000)
+                else:
+                    # External adjustable load can increase within
+                    # its declared envelope; reserve that envelope
+                    # where a configured ampere constraint depends on it.
+                    limit = other.get("max_current_a")
+                    if limit is None:
+                        return None, "OTHER_CHARGER_CURRENT_RANGE_UNAVAILABLE"
+                    amps = max(sensed.value, limit)
+        if reserve_minima:
+            # A temporarily reduced active charger keeps its admitted
+            # conservative allocation. Only genuinely unreserved
+            # headroom can be spent by the normal regulation cycle.
+            grant = self._accepted.get(other["id"], {}).get("_slot")
+            session = self._sessions.get(other["id"])
+            if (grant is not None and session is not None
+                    and grant.asset_uid == session.get("asset_id")
+                    and grant.start <= at < grant.end):
+                reserved_kw = max(reserved_kw, grant.expected_power_kw)
+                if needs_amps and other["kind"] == "variable_current":
+                    voltage = other.get("voltage_v")
+                    count = other.get("phase_count")
+                    if amps is None or not voltage or not count:
+                        return None, "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                    amps = max(amps, grant.expected_power_kw * 1000 / (voltage * count))
+        return (amps, reserved_kw), None
+
+    def _peer_capacity_reservations(self, charger, at, kw, ctl, reserve_minima):
+        """Read all other physical owners once for this admission attempt."""
+        cfg = self.runtime.configuration
         occupied, reserved = 0, kw
         phase_totals = {}
         circuits = {}
@@ -1853,7 +1932,7 @@ class NativeSwitchExecutor:
             if (unresolved and state is not None and state.state == "off"
                     and power.quality != "ok" and not (
                         other["kind"] == "on_off" and not other.get("power_entity"))):
-                return "OTHER_CHARGER_STOP_UNCONFIRMED"
+                return "OTHER_CHARGER_STOP_UNCONFIRMED", None
             # An unreadable managed peer is never inferred idle. When its
             # independent draw is qualified and no operation is unresolved,
             # the full configured rating and a parallel slot conservatively
@@ -1878,7 +1957,7 @@ class NativeSwitchExecutor:
             if other.get("control_owner") != "multicharge" and power.quality == "ok" and power.value <= stop_power_limit(other) and (state is None or state.state == "off"):
                 continue
             if state is None and not (unknown_external_state or unknown_managed_state):
-                return "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN"
+                return "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN", None
             # Another independently controlled charger may start at any time
             # without exposing its switch. Reserve its full rated capacity
             # even when measured power is currently zero. Known measured
@@ -1893,74 +1972,45 @@ class NativeSwitchExecutor:
             )
             if is_active:
                 occupied += 1
-                amps = other.get("fixed_current_a")
                 shared_circuit = (charger.get("circuit_id")
                                   and other.get("circuit_id") == charger.get("circuit_id"))
                 phase_limits = bool(ctl.get("phase_limits_a"))
                 needs_amps = phase_limits or shared_circuit
-                reserved_kw = max(power.value, other["rated_power_kw"])
-                if other["kind"] == "variable_current":
-                    session = self._sessions.get(other["id"])
-                    target = session.get("target_current_a") if session else None
-                    if needs_amps or target is not None:
-                        sensed = number(self.runtime.hass,
-                                        other.get("current_readback_entity"), "current", at)
-                        if sensed.quality != "ok":
-                            if target is not None and not other.get("current_readback_entity"):
-                                setting = number(self.runtime.hass, other.get("current_control_entity"),
-                                                 "current", at)
-                                if setting.quality == "ok" and abs(setting.value-target) <= max(
-                                        0.25, (other.get("current_step_a") or 1) / 2):
-                                    amps = target
-                                    if other.get("voltage_v") and other.get("phase_count"):
-                                        reserved_kw = max(power.value, target * other["voltage_v"]
-                                                          * other["phase_count"] / 1000)
-                                elif needs_amps:
-                                    return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
-                            elif needs_amps:
-                                return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
-                        elif target is not None:
-                            amps = max(sensed.value, target)
-                            if other.get("voltage_v") and other.get("phase_count"):
-                                reserved_kw = max(power.value, amps * other["voltage_v"]
-                                                  * other["phase_count"] / 1000)
-                        else:
-                            # External adjustable load can increase within
-                            # its declared envelope; reserve that envelope
-                            # where a configured ampere constraint depends on it.
-                            limit = other.get("max_current_a")
-                            if limit is None:
-                                return "OTHER_CHARGER_CURRENT_RANGE_UNAVAILABLE"
-                            amps = max(sensed.value, limit)
-                if reserve_minima:
-                    # A temporarily reduced active charger keeps its admitted
-                    # conservative allocation. Only genuinely unreserved
-                    # headroom can be spent by the normal regulation cycle.
-                    grant = self._accepted.get(other["id"], {}).get("_slot")
-                    session = self._sessions.get(other["id"])
-                    if (grant is not None and session is not None
-                            and grant.asset_uid == session.get("asset_id")
-                            and grant.start <= at < grant.end):
-                        reserved_kw = max(reserved_kw, grant.expected_power_kw)
-                        if needs_amps and other["kind"] == "variable_current":
-                            voltage = other.get("voltage_v")
-                            count = other.get("phase_count")
-                            if amps is None or not voltage or not count:
-                                return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
-                            amps = max(amps, grant.expected_power_kw * 1000 / (voltage * count))
+                reservation, issue = self._active_peer_reservation(
+                    other, at, power, needs_amps, reserve_minima,
+                )
+                if issue:
+                    return issue, None
+                amps, reserved_kw = reservation
                 reserved += reserved_kw
                 if needs_amps and amps is None:
-                    return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                    return "OTHER_CHARGER_CURRENT_UNAVAILABLE", None
                 if phase_limits:
                     if not other.get("phase_ids"):
-                        return "OTHER_CHARGER_PHASES_UNVERIFIED"
+                        return "OTHER_CHARGER_PHASES_UNVERIFIED", None
                     for phase in other["phase_ids"]:
                         phase_totals[phase] = phase_totals.get(phase, 0) + amps
                 if shared_circuit:
                     key = other["circuit_id"]
                     circuits[key] = circuits.get(key, 0) + amps
             elif power.value > stop_power_limit(other):
-                return "OTHER_CHARGER_POWER_WITH_SWITCH_OFF"
+                return "OTHER_CHARGER_POWER_WITH_SWITCH_OFF", None
+        return None, (occupied, reserved, phase_totals, circuits)
+
+    def _physical_budget(self, charger, at, kw, current, *, plan_slot=None,
+                         reserve_minima=False, resident=False):
+        """Conservative site, phase and circuit budget across all configured sources."""
+        cfg = self.runtime.configuration
+        ctl = cfg["controller"]
+        cap, issue = self._site_binding_cap(ctl, at)
+        if issue:
+            return issue
+        issue, reservations = self._peer_capacity_reservations(
+            charger, at, kw, ctl, reserve_minima,
+        )
+        if issue:
+            return issue
+        occupied, reserved, phase_totals, circuits = reservations
         if occupied >= ctl["max_parallel"]:
             return "MAX_PARALLEL_REACHED"
         if cap is not None and reserved > cap + 1e-9:
@@ -2405,22 +2455,12 @@ class NativeSwitchExecutor:
             if resident and manual_request is not None:
                 intent_key = self._inflight[asset["id"]]
             if manual_request is None and (explicit_energy is not None or duration is not None or budget is not None):
-                progress = self.measured_intent_usage(asset, charger, due, now)
-                if budget is not None:
-                    if progress.get("budget_amount") is None or progress.get("duration_minutes") is None:
-                        return "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
-                    budget = max(0.0, budget - progress["budget_amount"])
-                    budget_minutes = max(0.0, budget_minutes - progress["duration_minutes"])
-                    if budget <= 0.000001 or budget_minutes <= 0:
-                        return "TARGET_ALREADY_MET"
-                if explicit_energy is not None:
-                    if progress["energy_kwh"] is None:
-                        return "ASSET_MEASURED_PROGRESS_UNAVAILABLE"
-                    explicit_energy = max(0, explicit_energy - progress["energy_kwh"])
-                if duration is not None:
-                    if progress["duration_minutes"] is None:
-                        return "ASSET_DURATION_PROGRESS_UNAVAILABLE"
-                    duration = max(0, duration - progress["duration_minutes"])
+                remaining, issue = self._remaining_finite_goal(asset, charger, due, now)
+                if issue:
+                    return issue
+                explicit_energy, duration, budget, budget_minutes = remaining
+                if explicit_energy is not None and explicit_energy <= 0:
+                    return "TARGET_ALREADY_MET"
         soc_target = (
             asset.get("target_soc")
             if (asset is not None and explicit_energy is None
@@ -3614,6 +3654,201 @@ class NativeSwitchExecutor:
                 self.request_epoch = uuid4().hex
                 registry.clear()
 
+    async def _prepare_stop_preemption(self, charger_id, request_id, stop_decision, context):
+        """Revoke grants and dispatch urgent STOP before the ordinary command lock.
+
+        Only the existing serialized command path confirms outcomes and
+        persists a resident hold. This phase never adopts a new session.
+        """
+        if stop_decision is not None:
+            try:
+                self._capture_stop_context(charger_id, datetime.now(timezone.utc), stop_decision)
+            except Exception:
+                # An observational diagnostic must never delay or block STOP.
+                _LOGGER.debug("Could not capture STOP context", exc_info=True)
+        charger = next((c for c in self.runtime.configuration["chargers"]
+                        if c["id"] == charger_id), None)
+        if (charger is not None and charger_is_active(charger)
+                and charger.get("kind") in ("on_off", "variable_current")):
+            self._grants.pop(charger_id, None)
+            pending = self._start_pending | self._current_pending | self._stop_pending
+            if charger_id in (self._start_pending | self._current_pending):
+                self._stop_requested.add(charger_id)
+            elif charger_id not in pending and pending and self._lock.locked() and request_id not in self._urgent_stop_requests:
+                switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+                power = number(self.runtime.hass, charger.get("power_entity"),
+                               "power", datetime.now(timezone.utc))
+                if switch is not None and (switch.state == "on" or (
+                        power.quality == "ok" and power.value > stop_power_limit(charger))):
+                    self._urgent_stop_requests.add(request_id)
+                    # Dispatch only; the ordinary serialized path still
+                    # owns independent confirmation and Pause persistence.
+                    await self._protective_stop(charger, context)
+
+    def _admit_current_change(self, charger, state, current_a, requested_kw, at,
+                              *, plan_slot, active_regulation, resident_adjust):
+        """Apply the existing owned-session and accepted-grant modulation gates."""
+        charger_id = charger["id"]
+        cfg = self.runtime.configuration
+        if state.state != "on" or charger_id not in self._sessions:
+            return None, "CURRENT_CHANGE_REQUIRES_OWNED_SESSION"
+        if charger_id in self._quarantine:
+            return None, "PREVIOUS_COMMAND_UNCONFIRMED"
+        if self._session_stop_reason(charger, at) is not None:
+            return None, "ACTIVE_SESSION_NOT_SAFE_FOR_MODULATION"
+        mode = cfg["controller"]["mode"]
+        previous_current = self._sessions[charger_id].get("target_current_a")
+        if not resident_adjust and self._sessions[charger_id].get("resident_override") and (previous_current is None or current_a > previous_current + 1e-6):
+            return None, "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT"
+        if resident_adjust:
+            asset = next((a for a in cfg["assets"] if a["id"] == charger.get("asset")), None)
+            if asset and asset.get("max_charge_kw") is not None and requested_kw > asset["max_charge_kw"] + 1e-9:
+                return None, "ASSET_POWER_CAP_REQUIRES_MODULATION"
+        if mode != "Force Charge" and not resident_adjust:
+            if mode not in ("Automatic", "Solar", "Economy", "Ready By"):
+                return None, "MODE_REQUIRES_PHYSICAL_STOP"
+            granted = plan_slot if active_regulation else self._grants.get(charger_id)
+            authorized = (self._active_grant_is_current(granted, at)
+                          if active_regulation else self._grant_is_current(granted, at))
+            if (previous_current is None
+                    or (current_a > previous_current + 1e-6
+                        and (not authorized or granted.current_a is None
+                             or (not active_regulation
+                                 and current_a > granted.current_a + 1e-6)))):
+                return None, "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT"
+        cable = self._connection(charger, at)
+        if cable.quality != "ok" or cable.value is not True:
+            return None, "PHYSICAL_CONNECTION_UNVERIFIED"
+        effective_slot = plan_slot or self._accepted.get(charger_id, {}).get("_slot")
+        reason = self._physical_budget(charger, at, requested_kw, current_a,
+                                       plan_slot=effective_slot,
+                                       reserve_minima=active_regulation)
+        if reason:
+            return None, reason
+        return effective_slot, None
+
+    async def _execute_current_change(self, charger, state, current_a, requested_kw, at,
+                                      *, context, request_id, plan_slot, active_regulation,
+                                      resident_adjust, adjusted_session, adjust_configuration,
+                                      readback_seconds, result):
+        """Run one serialized modulation transaction with independent readback.
+
+        Called only under the existing executor lock. The originating command
+        still owns outcome publication; this phase owns current pending/cleanup.
+        """
+        charger_id = charger["id"]
+        entity = charger["control_entity"]
+        action = "set_current"
+        effective_slot, issue = self._admit_current_change(
+            charger, state, current_a, requested_kw, at, plan_slot=plan_slot,
+            active_regulation=active_regulation, resident_adjust=resident_adjust,
+        )
+        if issue:
+            return result("rejected", issue)
+        readback_started = None
+
+        def record_readback():
+            nonlocal readback_started
+            if readback_started is not None:
+                self.runtime._record_performance("command_set_current_readback_wait", readback_started)
+                readback_started = None
+
+        self._current_pending.add(charger_id)
+        try:
+            self._publish(charger_id, request_id, action, "requested", "REQUESTED", at)
+            try:
+                await self._set_native_current(charger, current_a, context)
+            except Exception as exc:
+                await self._protective_stop(charger, context)
+                return result("execution_unknown",
+                              "NATIVE_CURRENT_SERVICE_EXCEPTION:" + type(exc).__name__,
+                              service_sent=True)
+            readback_started = perf_counter()
+            deadline = asyncio.get_running_loop().time() + readback_seconds
+            while True:
+                now = datetime.now(timezone.utc)
+                current_problem, kw = self._requested_current(self.effective_charger(charger), current_a, now)
+                latest_switch = self._switch(self.runtime.hass, entity)
+                latest_cable = self._connection(charger, now)
+                issue = ("STOP_REQUESTED_DURING_CURRENT_CHANGE"
+                         if charger_id in self._stop_requested else
+                         "CONTROL_STATE_UNVERIFIED" if not self._persistence_verified else
+                         "NATIVE_SWITCH_STATE_CHANGED_DURING_START" if resident_adjust and (latest_switch is None or latest_switch.state != "on") else
+                         "PHYSICAL_CONNECTION_UNVERIFIED" if resident_adjust and (latest_cable.quality != "ok" or latest_cable.value is not True) else
+                         "CONFIGURATION_CHANGED_DURING_START" if resident_adjust and not plan_authority_unchanged(adjust_configuration, self.runtime.configuration) else
+                         self._session_stop_reason(charger, now) or
+                         (self._session_stop_reason(charger, now, candidate=adjusted_session) if resident_adjust else None) or current_problem
+                         or self._physical_budget(self.effective_charger(charger), now, kw, current_a,
+                                                  plan_slot=effective_slot,
+                                                  reserve_minima=active_regulation))
+                if issue:
+                    record_readback()
+                    protective = await self._protective_stop(charger, context)
+                    return result("execution_unknown", issue
+                                  + (";PROTECTIVE_STOP_SENT" if protective
+                                     else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
+                if self._current_confirmed(charger, current_a, at):
+                    record_readback()
+                    confirmed_at = datetime.now(timezone.utc)
+                    if effective_slot is not None and (
+                            confirmed_at >= effective_slot.end
+                            or not self._slot_tariff_is_current(
+                                effective_slot, confirmed_at,
+                                self._grant_prices if not active_regulation and plan_slot is not None
+                                else self._accepted.get(charger_id, {}).get("_prices", ()),
+                            )):
+                        protective = await self._protective_stop(charger, context)
+                        return result("execution_unknown", "GRANT_EXPIRED_OR_CHANGED_DURING_READBACK" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                      service_sent=True)
+                    if resident_adjust:
+                        self._sessions[charger_id] = adjusted_session
+                    self._sessions[charger_id]["target_current_a"] = current_a
+                    if (not self._record_accepted_current(charger, current_a, confirmed_at)
+                            or not await self.runtime.persist_control_state()):
+                        self._persistence_verified = False
+                        protective = await self._protective_stop(charger, context)
+                        return result("execution_unknown",
+                                      "CURRENT_HISTORY_NOT_PERSISTED" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                      service_sent=True)
+                    if resident_adjust:
+                        # The checkpoint write yielded after physical readback. A
+                        # concurrent STOP or changed physical evidence wins.
+                        checked_at = datetime.now(timezone.utc)
+                        latest_switch = self._switch(self.runtime.hass, entity)
+                        unsafe, limit, issue = self._active_safety(self.effective_charger(charger), checked_at)
+                        if not plan_authority_unchanged(adjust_configuration, self.runtime.configuration):
+                            issue = "CONFIGURATION_CHANGED_DURING_START"
+                        if latest_switch is None or latest_switch.state != "on":
+                            issue = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
+                        if unsafe or limit or issue or charger_id in self._stop_requested:
+                            protective = await self._protective_stop(charger, context)
+                            return result("execution_unknown", (issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE")
+                                          + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                          service_sent=True)
+                    out = result("confirmed", ("INDEPENDENT_CURRENT_READBACK" if charger.get("current_readback_entity")
+                        else "NATIVE_SETPOINT_AND_POWER_READBACK"),
+                        observed_at=datetime.now(timezone.utc),
+                        measured_kw=number(self.runtime.hass,
+                            charger.get("power_entity"), "power",
+                            datetime.now(timezone.utc)).value, service_sent=True)
+                    return out
+                if asyncio.get_running_loop().time() >= deadline:
+                    record_readback()
+                    protective = await self._protective_stop(charger, context)
+                    return result("execution_unknown", "CURRENT_READBACK_TIMEOUT" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                  service_sent=True)
+                await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            record_readback()
+            protective = await self._protective_stop(charger, context)
+            result("execution_unknown", "CURRENT_COMMAND_CANCELLED"
+                   + (";PROTECTIVE_STOP_SENT" if protective
+                      else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
+            raise
+        finally:
+            self._current_pending.discard(charger_id)
+            self._stop_requested.discard(charger_id)
+
     async def _execute_once(self, charger_id, action, request_id, *, context,
                             readback_seconds, current_a, plan_slot, manual_request,
                             active_regulation, completion, stop_decision):
@@ -3640,33 +3875,8 @@ class NativeSwitchExecutor:
             manual_request = {**(manual_request or {}), "_resident": True}
         elif resident_stop:
             action = "stop"
-        # STOP and Pause share one preemption path. Revoke the quarter before
-        # waiting; a same-charger pending writer must finish/cancel first.
         if action in ("stop", "pause") and not self._stopped:
-            if stop_decision is not None:
-                try:
-                    self._capture_stop_context(charger_id, datetime.now(timezone.utc), stop_decision)
-                except Exception:
-                    # An observational diagnostic must never delay or block STOP.
-                    _LOGGER.debug("Could not capture STOP context", exc_info=True)
-            charger = next((c for c in self.runtime.configuration["chargers"]
-                            if c["id"] == charger_id), None)
-            if (charger is not None and charger_is_active(charger)
-                    and charger.get("kind") in ("on_off", "variable_current")):
-                self._grants.pop(charger_id, None)
-                pending = self._start_pending | self._current_pending | self._stop_pending
-                if charger_id in (self._start_pending | self._current_pending):
-                    self._stop_requested.add(charger_id)
-                elif charger_id not in pending and pending and self._lock.locked() and request_id not in self._urgent_stop_requests:
-                    switch = self._switch(self.runtime.hass, charger.get("control_entity"))
-                    power = number(self.runtime.hass, charger.get("power_entity"),
-                                   "power", datetime.now(timezone.utc))
-                    if switch is not None and (switch.state == "on" or (
-                            power.quality == "ok" and power.value > stop_power_limit(charger))):
-                        self._urgent_stop_requests.add(request_id)
-                        # Dispatch only; the ordinary serialized path still
-                        # owns independent confirmation and Pause persistence.
-                        await self._protective_stop(charger, context)
+            await self._prepare_stop_preemption(charger_id, request_id, stop_decision, context)
         lock_started = perf_counter()
         async with self._lock:
             self.runtime._record_performance("command_lock_wait", lock_started)
@@ -3876,136 +4086,14 @@ class NativeSwitchExecutor:
                 elif action == "set_current" or (resident_start and current_a is not None):
                     return result("rejected", "ON_OFF_CANNOT_MODULATE")
             if action == "set_current":
-                if state.state != "on" or charger_id not in self._sessions:
-                    return result("rejected", "CURRENT_CHANGE_REQUIRES_OWNED_SESSION")
-                if charger_id in self._quarantine:
-                    return result("rejected", "PREVIOUS_COMMAND_UNCONFIRMED")
-                if self._session_stop_reason(charger, at) is not None:
-                    return result("rejected", "ACTIVE_SESSION_NOT_SAFE_FOR_MODULATION")
-                mode = cfg["controller"]["mode"]
-                previous_current = self._sessions[charger_id].get("target_current_a")
-                if not resident_adjust and self._sessions[charger_id].get("resident_override") and (previous_current is None or current_a > previous_current + 1e-6):
-                    return result("rejected", "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT")
-                if resident_adjust:
-                    asset = next((a for a in cfg["assets"] if a["id"] == charger.get("asset")), None)
-                    if asset and asset.get("max_charge_kw") is not None and requested_kw > asset["max_charge_kw"] + 1e-9:
-                        return result("rejected", "ASSET_POWER_CAP_REQUIRES_MODULATION")
-                if mode != "Force Charge" and not resident_adjust:
-                    if mode not in ("Automatic", "Solar", "Economy", "Ready By"):
-                        return result("rejected", "MODE_REQUIRES_PHYSICAL_STOP")
-                    granted = plan_slot if active_regulation else self._grants.get(charger_id)
-                    authorized = (self._active_grant_is_current(granted, at)
-                                  if active_regulation else self._grant_is_current(granted, at))
-                    if (previous_current is None
-                            or (current_a > previous_current + 1e-6
-                                and (not authorized or granted.current_a is None
-                                     or (not active_regulation
-                                         and current_a > granted.current_a + 1e-6)))):
-                        return result("rejected", "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT")
-                cable = self._connection(charger, at)
-                if cable.quality != "ok" or cable.value is not True:
-                    return result("rejected", "PHYSICAL_CONNECTION_UNVERIFIED")
-                effective_slot = plan_slot or self._accepted.get(charger_id, {}).get("_slot")
-                reason = self._physical_budget(charger, at, requested_kw, current_a,
-                                               plan_slot=effective_slot,
-                                               reserve_minima=active_regulation)
-                if reason:
-                    return result("rejected", reason)
-                self._current_pending.add(charger_id)
-                try:
-                    self._publish(charger_id, request_id, action, "requested", "REQUESTED", at)
-                    try:
-                        await self._set_native_current(charger, current_a, context)
-                    except Exception as exc:
-                        await self._protective_stop(charger, context)
-                        return result("execution_unknown",
-                                      "NATIVE_CURRENT_SERVICE_EXCEPTION:" + type(exc).__name__,
-                                      service_sent=True)
-                    readback_started = perf_counter()
-                    deadline = asyncio.get_running_loop().time() + readback_seconds
-                    while True:
-                        now = datetime.now(timezone.utc)
-                        current_problem, kw = self._requested_current(self.effective_charger(charger), current_a, now)
-                        latest_switch = self._switch(self.runtime.hass, entity)
-                        latest_cable = self._connection(charger, now)
-                        issue = ("STOP_REQUESTED_DURING_CURRENT_CHANGE"
-                                 if charger_id in self._stop_requested else
-                                 "CONTROL_STATE_UNVERIFIED" if not self._persistence_verified else
-                                 "NATIVE_SWITCH_STATE_CHANGED_DURING_START" if resident_adjust and (latest_switch is None or latest_switch.state != "on") else
-                                 "PHYSICAL_CONNECTION_UNVERIFIED" if resident_adjust and (latest_cable.quality != "ok" or latest_cable.value is not True) else
-                                 "CONFIGURATION_CHANGED_DURING_START" if resident_adjust and not plan_authority_unchanged(adjust_configuration, self.runtime.configuration) else
-                                 self._session_stop_reason(charger, now) or
-                                 (self._session_stop_reason(charger, now, candidate=adjusted_session) if resident_adjust else None) or current_problem
-                                 or self._physical_budget(self.effective_charger(charger), now, kw, current_a,
-                                                          plan_slot=effective_slot,
-                                                          reserve_minima=active_regulation))
-                        if issue:
-                            record_readback()
-                            protective = await self._protective_stop(charger, context)
-                            return result("execution_unknown", issue
-                                          + (";PROTECTIVE_STOP_SENT" if protective
-                                             else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
-                        if self._current_confirmed(charger, current_a, at):
-                            record_readback()
-                            confirmed_at = datetime.now(timezone.utc)
-                            if effective_slot is not None and (
-                                    confirmed_at >= effective_slot.end
-                                    or not self._slot_tariff_is_current(
-                                        effective_slot, confirmed_at,
-                                        self._grant_prices if not active_regulation and plan_slot is not None
-                                        else self._accepted.get(charger_id, {}).get("_prices", ()),
-                                    )):
-                                await self._protective_stop(charger, context)
-                                return result("execution_unknown", "GRANT_EXPIRED_OR_CHANGED_DURING_READBACK;PROTECTIVE_STOP_SENT",
-                                              service_sent=True)
-                            if resident_adjust:
-                                self._sessions[charger_id] = adjusted_session
-                            self._sessions[charger_id]["target_current_a"] = current_a
-                            if (not self._record_accepted_current(charger, current_a, confirmed_at)
-                                    or not await self.runtime.persist_control_state()):
-                                self._persistence_verified = False
-                                await self._protective_stop(charger, context)
-                                return result("execution_unknown",
-                                              "CURRENT_HISTORY_NOT_PERSISTED;PROTECTIVE_STOP_SENT",
-                                              service_sent=True)
-                            if resident_adjust:
-                                # The checkpoint write yielded after physical readback. A
-                                # concurrent STOP or changed physical evidence wins.
-                                checked_at = datetime.now(timezone.utc)
-                                latest_switch = self._switch(self.runtime.hass, entity)
-                                unsafe, limit, issue = self._active_safety(self.effective_charger(charger), checked_at)
-                                if not plan_authority_unchanged(adjust_configuration, self.runtime.configuration):
-                                    issue = "CONFIGURATION_CHANGED_DURING_START"
-                                if latest_switch is None or latest_switch.state != "on":
-                                    issue = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
-                                if unsafe or limit or issue or charger_id in self._stop_requested:
-                                    protective = await self._protective_stop(charger, context)
-                                    return result("execution_unknown", (issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE")
-                                                  + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
-                                                  service_sent=True)
-                            out = result("confirmed", ("INDEPENDENT_CURRENT_READBACK" if charger.get("current_readback_entity")
-                                else "NATIVE_SETPOINT_AND_POWER_READBACK"),
-                                observed_at=datetime.now(timezone.utc),
-                                measured_kw=number(self.runtime.hass,
-                                    charger.get("power_entity"), "power",
-                                    datetime.now(timezone.utc)).value, service_sent=True)
-                            return out
-                        if asyncio.get_running_loop().time() >= deadline:
-                            record_readback()
-                            await self._protective_stop(charger, context)
-                            return result("execution_unknown", "CURRENT_READBACK_TIMEOUT;PROTECTIVE_STOP_SENT",
-                                          service_sent=True)
-                        await asyncio.sleep(0.25)
-                except asyncio.CancelledError:
-                    record_readback()
-                    protective = await self._protective_stop(charger, context)
-                    result("execution_unknown", "CURRENT_COMMAND_CANCELLED"
-                           + (";PROTECTIVE_STOP_SENT" if protective
-                              else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
-                    raise
-                finally:
-                    self._current_pending.discard(charger_id)
-                    self._stop_requested.discard(charger_id)
+                return await self._execute_current_change(
+                    charger, state, current_a, requested_kw, at,
+                    context=context, request_id=request_id, plan_slot=plan_slot,
+                    active_regulation=active_regulation, resident_adjust=resident_adjust,
+                    adjusted_session=adjusted_session,
+                    adjust_configuration=adjust_configuration if resident_adjust else None,
+                    readback_seconds=readback_seconds, result=result,
+                )
             try:
                 if action == "start":
                     start_configuration = deepcopy(cfg)

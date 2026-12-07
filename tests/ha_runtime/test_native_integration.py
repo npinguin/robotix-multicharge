@@ -380,6 +380,11 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert runtime.charger_states()["plug"]["activation"] == "inactive"
     assert runtime.configuration["chargers"][0]["control_entity"] == "switch.suitable_plug"
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    for action in ("stop", "pause", "resume"):
+        entity = registry.async_get_entity_id("button", DOMAIN, f"{DOMAIN}:charger:plug:{action}")
+        assert hass.states.get(entity).state == "unavailable", action
     # An idle owner rebind deliberately updates the existing runtime in place.
     # Its retry identity must still deduplicate, without any fresh actuation.
     assert runtime.executor.request_epoch == epoch
@@ -826,8 +831,12 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
         )
         assert registry.async_get(entity_id).device_id == owning.id
         state = hass.states.get(entity_id)
-        assert state.state == "unknown"
-        assert state.attributes["shared_site_import_rate"] is True
+        if kind == "controller":
+            assert state.state == "unknown"
+            assert state.attributes["shared_site_import_rate"] is True
+        else:
+            assert registry.async_get(entity_id).disabled_by == er.RegistryEntryDisabler.INTEGRATION
+            assert state is None
         planned_id = registry.async_get_entity_id(
             "sensor", DOMAIN, f"{DOMAIN}:{kind}:{uid}:planned_charging_cost",
         )
@@ -849,10 +858,33 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
                 assert entity_id is not None
                 assert registry.async_get(entity_id).device_id == owning.id
                 assert hass.states.get(entity_id).state == "unknown"
+    duplicate_mode = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:controller:site:mode")
+    assert registry.async_get(duplicate_mode).disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(duplicate_mode) is None
+    assert hass.states.get(registry.async_get_entity_id(
+        "select", DOMAIN, f"{DOMAIN}:controller:site:mode"
+    )) is not None
     named = [registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:charger:{field}") for field in ("power", "readiness", "command_status", "selected_vehicle")]
     names = [registry.async_get(entity_id).original_name for entity_id in named]
     assert all(names) and len(set(names)) == len(names), names
+    # A retained old registry ID is evidence to investigate, not permission
+    # to delete it or a fabricated current entity.
+    registry.async_get_or_create(
+        "sensor", DOMAIN, f"{DOMAIN}:asset:retired_private_asset:power",
+        config_entry=entry, suggested_object_id="retired_private_power",
+    )
     diagnostic = await async_get_config_entry_diagnostics(hass, entry)
+    inventory = diagnostic["native_entities"]
+    assert inventory["registered"] == len(inventory["entities"])
+    assert sum(inventory["counts"].values()) == inventory["registered"]
+    assert inventory["counts"]["disabled"] >= 3
+    assert any(row["metric"] == "power" and row["owner_status"] == "removed_or_unknown"
+               and row["state_status"] in ("missing", "registry_only", "unavailable")
+               for row in inventory["entities"])
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc") is None
+    assert not any(row["metric"] == "soc" and row["owner_status"] == "configured"
+                   for row in inventory["entities"])
+    assert "retired_private" not in str(diagnostic)
     assert diagnostic["schema_major"] == 1
     assert len(diagnostic["chargers"]) == 1
     assert diagnostic["integration"]["active"] is True
@@ -874,6 +906,30 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     # A provider session observation is never permission to command equipment.
     assert "Local name" not in str(diagnostic)
     assert "sensor.native_power" not in str(diagnostic)
+    # A finite-duration Asset must gain the read-only battery projection
+    # when a real SoC source is selected, retaining its original identity.
+    current_asset = runtime.configuration["assets"][0]
+    current_asset["soc_entity"] = "sensor.first_private_battery"
+    runtime.refresh()
+    await hass.async_block_till_done()
+    soc_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc")
+    assert soc_id is not None
+    assert hass.states.get(soc_id).state == "unknown"
+    assert hass.states.get(soc_id).attributes["source_entity_id"] == "sensor.first_private_battery"
+    current_asset["soc_entity"] = "sensor.second_private_battery"
+    runtime.refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(soc_id).attributes["source_entity_id"] == "sensor.second_private_battery"
+    current_asset.pop("soc_entity")
+    runtime.refresh()
+    await hass.async_block_till_done()
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc") == soc_id
+    assert hass.states.get(soc_id).attributes["source_entity_id"] is None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:asset:soc") == soc_id
+    assert hass.states.get(soc_id).state == "unknown"
+    assert hass.states.get(soc_id).attributes["source_entity_id"] is None
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
     assert entry.entry_id not in hass.data.get(DOMAIN, {})
@@ -3776,6 +3832,35 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     changed["chargers"][0]["connected_entity"] = "sensor.native_connection"
     text = json.dumps(changed, indent=2)
 
+    # Real authenticated resident sees the same read-only plan, but no
+    # native WebSocket write command is authorized. No decorator-count test.
+    from homeassistant.auth.const import GROUP_ID_USER
+    resident = await hass.auth.async_create_user("MultiCharge resident", group_ids=[GROUP_ID_USER])
+    token = await hass.auth.async_create_refresh_token(resident, "http://localhost")
+    resident_client = await hass_ws_client(
+        hass, access_token=hass.auth.async_create_access_token(token),
+    )
+    try:
+        cases = [
+            ({"type": f"{DOMAIN}/get_plan", "day": "today", "include_history": False}, True),
+            ({"type": f"{DOMAIN}/update_settings", "scope": "controller", "target_id": "home",
+              "changes": {"name": "Unauthorized edit"}, "expected_revision": initial}, False),
+            ({"type": f"{DOMAIN}/yaml_configuration", "yaml_text": text,
+              "expected_revision": initial}, False),
+            ({"type": f"{DOMAIN}/command", "charger_id": "plug", "action": "start"}, False),
+        ]
+        for message_id, (payload, allowed) in enumerate(cases, 1):
+            await resident_client.send_json({"id": message_id, **payload})
+            response = await resident_client.receive_json()
+            assert response["id"] == message_id
+            assert response["success"] is allowed, response
+            if not allowed:
+                assert response["error"]["code"] == "unauthorized", response
+        assert entry.options.get("configuration") is None
+        assert entry.data["configuration"] == cfg
+    finally:
+        await resident_client.close()
+
     bad = await yaml_ws('controller: {}\\ncontroller: {}', initial)
     assert bad["success"] is False
     assert entry.options.get("configuration") is None
@@ -3882,6 +3967,10 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     old_id = dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, "charger/plug"), entry.entry_id).id
     old_revision = configuration_revision(before.configuration)
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    for field in ("session_energy", "last_session_energy"):
+        assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:plug:{field}") is None
     meter_corrected = json.loads(json.dumps(before.configuration))
     meter_corrected["chargers"][0]["energy_entity"] = "sensor.cumulative_import"
     assert hass.states.get("sensor.unverified_plug_power") is None
@@ -3896,6 +3985,27 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     assert dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, "charger/plug"), entry.entry_id).id == old_id
     assert after.energy_bindings["plug"][-1]["entity"] == "sensor.cumulative_import"
+    energy_ids = {
+        field: registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:plug:{field}")
+        for field in ("session_energy", "last_session_energy")
+    }
+    for field, entity in energy_ids.items():
+        assert entity is not None and hass.states.get(entity).state == "unknown", field
+        assert registry.async_get(entity).device_id == old_id
+    assert hass.states.get(energy_ids["session_energy"]).attributes["meter_source"] == "sensor.cumulative_import"
+    # Clearing a binding must not orphan old entity IDs or history.
+    cleared = json.loads(json.dumps(after.configuration))
+    cleared["chargers"][0].pop("energy_entity")
+    reply = await yaml_ws(json.dumps(cleared), configuration_revision(after.configuration))
+    assert reply["success"], reply
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN][entry.entry_id] is after
+    assert hass.states.get(energy_ids["session_energy"]).attributes["meter_source"] is None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    for field, entity in energy_ids.items():
+        assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:plug:{field}") == entity
+        assert hass.states.get(entity).state == "unknown"
     await client.close()
     assert await hass.config_entries.async_unload(entry.entry_id)
 

@@ -16,25 +16,23 @@ assert.ok(groupSource.startsWith("const MC_OWNER_GROUPS = {"));
 const scopeList=["controller","asset","charger"];
 for(let index=0;index<scopeList.length;index++){
   const scope=scopeList[index];
-  // Bound the regex to the actual owning schema. Asset and Charger
-  // both use _allowed(source, ...); spanning both falsely reports Asset
-  // fields as missing from the Charger when validating against its UX.
-  const assetStart=configurationSource.indexOf("    assets = []");
-  const chargerStart=configurationSource.indexOf("    chargers = []");
-  assert.ok(assetStart>=0&&chargerStart>assetStart,
-    "Owning schema sections must be separately identifiable");
-  const schemaSection=scope==="controller"?
-    configurationSource.slice(0,assetStart):
-    scope==="asset"?
-      configurationSource.slice(assetStart,chargerStart):
-      configurationSource.slice(chargerStart);
-  const sourceMatch=schemaSection.match(
-    new RegExp("_allowed\\("+(scope==="controller"?"ctl":"source")+
-      ", \\(([\\s\\S]*?)\\), \""+scope+"\"\\)")
-  );
+  // Static schema completeness only; functional visibility/edit/save is
+  // exercised by the owner journeys below and the installed/browser suite.
+  // Match a single declaration by its owner, independent of helper names.
+  const sourceMatches=[...configurationSource.matchAll(
+    /_allowed\(\s*(?:ctl|source)\s*,\s*\(([^()]*)\)\s*,\s*"(controller|asset|charger)"\s*\)/g
+  )].filter(match=>match[2]===scope);
+  assert.equal(sourceMatches.length,1,"One declared schema for "+scope);
+  const sourceMatch=sourceMatches[0];
   assert.ok(sourceMatch,"Schema for "+scope+" must be readable");
   const permitted=[...sourceMatch[1].matchAll(/"([a-z][a-z0-9_]*)"/g)]
     .map(match=>match[1]);
+  if(scope==="asset"){
+    assert.ok(sourceMatch[1].includes("*_ASSET_RUNTIME_PREFERENCES"));
+    const preferences=configurationSource.match(/^_ASSET_RUNTIME_PREFERENCES = \(([\s\S]*?)^\)/m);
+    assert.ok(preferences,"Shared Asset runtime preference fields must be readable");
+    permitted.push(...[...preferences[1].matchAll(/"([a-z][a-z0-9_]*)"/g)].map(match=>match[1]));
+  }
   const start=groupSource.indexOf("  "+scope+": [");
   const after=index+1<scopeList.length?
     groupSource.indexOf("  "+scopeList[index+1]+": [",start):
