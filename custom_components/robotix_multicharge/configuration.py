@@ -274,37 +274,8 @@ def _normalize_controller(ctl):
     return controller
 
 
-def _normalize_asset(source, ids):
-    """Validate one Asset, reserving its declared ID for aggregate errors."""
-    _allowed(source, (*_ASSET_RUNTIME_PREFERENCES, "id", "soc_entity",
-                      "soc_stale_entity", "vehicle_control_entity",
-                      "vehicle_current_entity"), "asset")
-    uid = _text(source.get("id"), "asset.id")
-    if uid in ids:
-        raise ValueError("asset.id: duplicate")
-    ids.add(uid)
-    asset = {"id": uid, "name": _text(source.get("name"), "asset.name"),
-             "kind": _text(source.get("kind", "car"), "asset.kind")}
-    if source.get("plan_color") is not None:
-        if source["plan_color"] not in PLAN_COLORS:
-            raise ValueError("asset.plan_color: invalid palette color")
-        asset["plan_color"] = source["plan_color"]
-    if source.get("soc_entity"):
-        asset["soc_entity"] = _entity(source["soc_entity"], "asset.soc_entity")
-    if source.get("soc_stale_entity"):
-        entity_id = _entity(source["soc_stale_entity"], "asset.soc_stale_entity")
-        if not entity_id.startswith("binary_sensor."):
-            raise ValueError("asset.soc_stale_entity: native binary_sensor required")
-        if not source.get("soc_entity"):
-            raise ValueError("asset.soc_stale_entity: select a SoC sensor first")
-        asset["soc_stale_entity"] = entity_id
-    for key, domain in (("vehicle_control_entity", "switch"),
-                        ("vehicle_current_entity", "number")):
-        if source.get(key):
-            selected_entity = _entity(source[key], "asset." + key)
-            if selected_entity.split(".", 1)[0] != domain:
-                raise ValueError(f"asset.{key}: expected {domain} entity")
-            asset[key] = selected_entity
+def _normalize_asset_goals(source, asset):
+    """Normalize mutually exclusive finite goals and battery capacity."""
     for key in ("capacity_kwh", "max_charge_kw"):
         if source.get(key) is not None:
             asset[key] = _number(source[key], "asset." + key)
@@ -337,6 +308,10 @@ def _normalize_asset(source, ids):
     ))
     if finite_goals > 1:
         raise ValueError("asset: choose kWh, duration OR money")
+
+
+def _normalize_asset_lifecycle(source, asset):
+    """Normalize temporary Asset expiry and expected connection time."""
     if source.get("temporary") is not None:
         if type(source["temporary"]) is not bool:
             raise ValueError("asset.temporary: expected boolean")
@@ -364,16 +339,10 @@ def _normalize_asset(source, ids):
         if moment.tzinfo is None or moment.utcoffset() is None:
             raise ValueError("asset.expected_connection_at: timezone required")
         asset["expected_connection_at"] = moment.isoformat()
-    if source.get("priority") is not None:
-        priority = source["priority"]
-        if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 100:
-            raise ValueError("asset.priority: expected integer 0..100")
-        asset["priority"] = priority
-    if source.get("charge_efficiency") is not None:
-        efficiency = _number(source["charge_efficiency"], "asset.charge_efficiency")
-        if efficiency > 1:
-            raise ValueError("asset.charge_efficiency: expected >0 and <=1")
-        asset["charge_efficiency"] = efficiency
+
+
+def _normalize_asset_calendar(source, asset):
+    """Normalize explicit Ready By recurrence and charging windows."""
     if source.get("ready_by") is not None:
         ready = _text(source["ready_by"], "asset.ready_by")
         try:
@@ -397,6 +366,11 @@ def _normalize_asset(source, ids):
     if source.get("charging_windows") is not None:
         asset["charging_windows"] = _charging_windows(
             source["charging_windows"])
+    return repeat
+
+
+def _normalize_asset_policy(source, asset):
+    """Normalize SoC, price, continuity and opportunistic policy preferences."""
     for field in ("continuous_charging", "maintain_soc_until_ready_by"):
         if source.get(field) is not None:
             if type(source[field]) is not bool:
@@ -436,6 +410,53 @@ def _normalize_asset(source, ids):
             and asset.get("target_soc") is not None
             and asset["minimum_soc_pct"] > asset["target_soc"]):
         raise ValueError("asset.minimum_soc_pct: must not exceed target")
+
+
+def _normalize_asset(source, ids):
+    """Validate one Asset, reserving its declared ID for aggregate errors."""
+    _allowed(source, (*_ASSET_RUNTIME_PREFERENCES, "id", "soc_entity",
+                      "soc_stale_entity", "vehicle_control_entity",
+                      "vehicle_current_entity"), "asset")
+    uid = _text(source.get("id"), "asset.id")
+    if uid in ids:
+        raise ValueError("asset.id: duplicate")
+    ids.add(uid)
+    asset = {"id": uid, "name": _text(source.get("name"), "asset.name"),
+             "kind": _text(source.get("kind", "car"), "asset.kind")}
+    if source.get("plan_color") is not None:
+        if source["plan_color"] not in PLAN_COLORS:
+            raise ValueError("asset.plan_color: invalid palette color")
+        asset["plan_color"] = source["plan_color"]
+    if source.get("soc_entity"):
+        asset["soc_entity"] = _entity(source["soc_entity"], "asset.soc_entity")
+    if source.get("soc_stale_entity"):
+        entity_id = _entity(source["soc_stale_entity"], "asset.soc_stale_entity")
+        if not entity_id.startswith("binary_sensor."):
+            raise ValueError("asset.soc_stale_entity: native binary_sensor required")
+        if not source.get("soc_entity"):
+            raise ValueError("asset.soc_stale_entity: select a SoC sensor first")
+        asset["soc_stale_entity"] = entity_id
+    for key, domain in (("vehicle_control_entity", "switch"),
+                        ("vehicle_current_entity", "number")):
+        if source.get(key):
+            selected_entity = _entity(source[key], "asset." + key)
+            if selected_entity.split(".", 1)[0] != domain:
+                raise ValueError(f"asset.{key}: expected {domain} entity")
+            asset[key] = selected_entity
+    _normalize_asset_goals(source, asset)
+    _normalize_asset_lifecycle(source, asset)
+    if source.get("priority") is not None:
+        priority = source["priority"]
+        if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 100:
+            raise ValueError("asset.priority: expected integer 0..100")
+        asset["priority"] = priority
+    if source.get("charge_efficiency") is not None:
+        efficiency = _number(source["charge_efficiency"], "asset.charge_efficiency")
+        if efficiency > 1:
+            raise ValueError("asset.charge_efficiency: expected >0 and <=1")
+        asset["charge_efficiency"] = efficiency
+    repeat = _normalize_asset_calendar(source, asset)
+    _normalize_asset_policy(source, asset)
     if source.get("earliest_start_at") is not None:
         raw_start = _text(source["earliest_start_at"], "asset.earliest_start_at")
         try:
@@ -454,47 +475,8 @@ def _normalize_asset(source, ids):
     return asset
 
 
-def _normalize_charger(source, charger_ids, ids, assets, ctl, cid):
-    """Validate one Charger and its declared physical envelope and assignment."""
-    _allowed(source, ("id", "name", "kind", "rated_power_kw", "asset",
-                      "control_entity", "connected_entity", "power_entity",
-                      "connected_states", "disconnected_states",
-                      "energy_entity", "session_entity", "min_current_a", "max_current_a",
-                      "phase_count", "control_owner", "physical_commissioned",
-                      "phase_ids", "voltage_v", "current_step_a", "fixed_current_a",
-                      "circuit_id", "circuit_limit_a", "current_control_entity",
-                      "current_readback_entity", "min_charging_power_kw",
-                      "max_charging_power_kw", "plan_color", "dedicated_asset_id"), "charger")
-    uid = _text(source.get("id"), "charger.id")
-    if uid in charger_ids:
-        raise ValueError("charger.id: duplicate")
-    charger_ids.add(uid)
-    charger = {
-        "id": uid,
-        "name": _text(source.get("name"), "charger.name"),
-        "kind": _text(source.get("kind"), "charger.kind"),
-        "rated_power_kw": _number(source.get("rated_power_kw"), "charger.rated_power_kw"),
-    }
-    if source.get("plan_color") is not None:
-        if source["plan_color"] not in PLAN_COLORS:
-            raise ValueError("charger.plan_color: invalid palette color")
-        charger["plan_color"] = source["plan_color"]
-    owner = source.get("control_owner", "external")
-    if owner not in ("external", "multicharge"):
-        raise ValueError("charger.control_owner: expected external/multicharge")
-    if "physical_commissioned" in source and type(source["physical_commissioned"]) is not bool:
-        raise ValueError("charger.physical_commissioned: expected boolean")
-    legacy = source.get("physical_commissioned")
-    if legacy is True and owner != "multicharge":
-        raise ValueError("charger: physical commissioning requires MultiCharge owner")
-    # A legacy uncommissioned writer never becomes active on upgrade.
-    if owner == "multicharge" and legacy is False:
-        owner = "external"
-    if owner == "multicharge" and not str(source.get("control_entity", "")).startswith("switch."):
-        raise ValueError("charger: managed control requires a native switch")
-    charger["control_owner"] = owner
-    # Compatibility projection, not an independent user setting.
-    charger["physical_commissioned"] = owner == "multicharge"
+def _normalize_charger_connection(source, charger):
+    """Normalize raw provider status labels without inventing connectivity."""
     if ("connected_states" in source or "disconnected_states" in source):
         entity = source.get("connected_entity")
         if not isinstance(entity, str) or not entity.startswith("sensor."):
@@ -512,6 +494,10 @@ def _normalize_charger(source, charger_ids, ids, assets, ctl, cid):
             charger[field] = normalized
         if set(charger["connected_states"]) & set(charger["disconnected_states"]):
             raise ValueError("charger: ambiguous overlapping status mapping")
+
+
+def _normalize_charger_electrical(source, charger, ctl, owner):
+    """Normalize declared electrical bounds and applicable owner safety constraints."""
     if source.get("phase_count") is not None:
         p = source["phase_count"]
         if isinstance(p, bool) or not isinstance(p, int) or p not in (1, 2, 3):
@@ -590,6 +576,51 @@ def _normalize_charger(source, charger_ids, ids, assets, ctl, cid):
                 * len(charger["phase_ids"]) + 1e-9
                 < charger["rated_power_kw"] * 1000):
             raise ValueError("charger: phase current understates nominal electrical load")
+
+
+def _normalize_charger(source, charger_ids, ids, assets, ctl, cid):
+    """Validate one Charger and its declared physical envelope and assignment."""
+    _allowed(source, ("id", "name", "kind", "rated_power_kw", "asset",
+                      "control_entity", "connected_entity", "power_entity",
+                      "connected_states", "disconnected_states",
+                      "energy_entity", "session_entity", "min_current_a", "max_current_a",
+                      "phase_count", "control_owner", "physical_commissioned",
+                      "phase_ids", "voltage_v", "current_step_a", "fixed_current_a",
+                      "circuit_id", "circuit_limit_a", "current_control_entity",
+                      "current_readback_entity", "min_charging_power_kw",
+                      "max_charging_power_kw", "plan_color", "dedicated_asset_id"), "charger")
+    uid = _text(source.get("id"), "charger.id")
+    if uid in charger_ids:
+        raise ValueError("charger.id: duplicate")
+    charger_ids.add(uid)
+    charger = {
+        "id": uid,
+        "name": _text(source.get("name"), "charger.name"),
+        "kind": _text(source.get("kind"), "charger.kind"),
+        "rated_power_kw": _number(source.get("rated_power_kw"), "charger.rated_power_kw"),
+    }
+    if source.get("plan_color") is not None:
+        if source["plan_color"] not in PLAN_COLORS:
+            raise ValueError("charger.plan_color: invalid palette color")
+        charger["plan_color"] = source["plan_color"]
+    owner = source.get("control_owner", "external")
+    if owner not in ("external", "multicharge"):
+        raise ValueError("charger.control_owner: expected external/multicharge")
+    if "physical_commissioned" in source and type(source["physical_commissioned"]) is not bool:
+        raise ValueError("charger.physical_commissioned: expected boolean")
+    legacy = source.get("physical_commissioned")
+    if legacy is True and owner != "multicharge":
+        raise ValueError("charger: physical commissioning requires MultiCharge owner")
+    # A legacy uncommissioned writer never becomes active on upgrade.
+    if owner == "multicharge" and legacy is False:
+        owner = "external"
+    if owner == "multicharge" and not str(source.get("control_entity", "")).startswith("switch."):
+        raise ValueError("charger: managed control requires a native switch")
+    charger["control_owner"] = owner
+    # Compatibility projection, not an independent user setting.
+    charger["physical_commissioned"] = owner == "multicharge"
+    _normalize_charger_connection(source, charger)
+    _normalize_charger_electrical(source, charger, ctl, owner)
     for key in ("control_entity", "connected_entity", "power_entity", "energy_entity",
                 "session_entity", "current_control_entity", "current_readback_entity"):
         if source.get(key):

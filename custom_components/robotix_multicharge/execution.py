@@ -1830,17 +1830,14 @@ class NativeSwitchExecutor:
                 return candidate
         return None
 
-    def _physical_budget(self, charger, at, kw, current, *, plan_slot=None,
-                         reserve_minima=False, resident=False):
-        """Conservative site, phase and circuit budget across all configured sources."""
-        cfg = self.runtime.configuration
-        ctl = cfg["controller"]
+    def _site_binding_cap(self, ctl, at):
+        """Intersect the configured site cap with a fully covered guard window."""
         cap = ctl.get("max_power_kw")
         selected = ctl.get("binding_entity") or ctl.get("site_power_entity")
         if selected:
             envelope, quality = binding(self.runtime.hass, selected, at)
             if envelope is None or quality != "OK":
-                return "BINDING_CAPACITY_UNAVAILABLE"
+                return None, "BINDING_CAPACITY_UNAVAILABLE"
             until = at + timedelta(seconds=30)
             # The validated envelope is ordered and non-overlapping. Cover
             # the whole guard window, including adjacent quarter boundaries.
@@ -1855,7 +1852,67 @@ class NativeSwitchExecutor:
                 if cursor >= until:
                     break
             if cursor < until or envelope.valid_until < until:
-                return "BINDING_CAPACITY_SLOT_MISSING"
+                return None, "BINDING_CAPACITY_SLOT_MISSING"
+        return cap, None
+
+    def _active_peer_reservation(self, other, at, power, needs_amps, reserve_minima):
+        """Conservative active-peer reservation, not an actual power measurement."""
+        amps = other.get("fixed_current_a")
+        reserved_kw = max(power.value, other["rated_power_kw"])
+        if other["kind"] == "variable_current":
+            session = self._sessions.get(other["id"])
+            target = session.get("target_current_a") if session else None
+            if needs_amps or target is not None:
+                sensed = number(self.runtime.hass,
+                                other.get("current_readback_entity"), "current", at)
+                if sensed.quality != "ok":
+                    if target is not None and not other.get("current_readback_entity"):
+                        setting = number(self.runtime.hass, other.get("current_control_entity"),
+                                         "current", at)
+                        if setting.quality == "ok" and abs(setting.value-target) <= max(
+                                0.25, (other.get("current_step_a") or 1) / 2):
+                            amps = target
+                            if other.get("voltage_v") and other.get("phase_count"):
+                                reserved_kw = max(power.value, target * other["voltage_v"]
+                                                  * other["phase_count"] / 1000)
+                        elif needs_amps:
+                            return None, "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                    elif needs_amps:
+                        return None, "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                elif target is not None:
+                    amps = max(sensed.value, target)
+                    if other.get("voltage_v") and other.get("phase_count"):
+                        reserved_kw = max(power.value, amps * other["voltage_v"]
+                                          * other["phase_count"] / 1000)
+                else:
+                    # External adjustable load can increase within
+                    # its declared envelope; reserve that envelope
+                    # where a configured ampere constraint depends on it.
+                    limit = other.get("max_current_a")
+                    if limit is None:
+                        return None, "OTHER_CHARGER_CURRENT_RANGE_UNAVAILABLE"
+                    amps = max(sensed.value, limit)
+        if reserve_minima:
+            # A temporarily reduced active charger keeps its admitted
+            # conservative allocation. Only genuinely unreserved
+            # headroom can be spent by the normal regulation cycle.
+            grant = self._accepted.get(other["id"], {}).get("_slot")
+            session = self._sessions.get(other["id"])
+            if (grant is not None and session is not None
+                    and grant.asset_uid == session.get("asset_id")
+                    and grant.start <= at < grant.end):
+                reserved_kw = max(reserved_kw, grant.expected_power_kw)
+                if needs_amps and other["kind"] == "variable_current":
+                    voltage = other.get("voltage_v")
+                    count = other.get("phase_count")
+                    if amps is None or not voltage or not count:
+                        return None, "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                    amps = max(amps, grant.expected_power_kw * 1000 / (voltage * count))
+        return (amps, reserved_kw), None
+
+    def _peer_capacity_reservations(self, charger, at, kw, ctl, reserve_minima):
+        """Read all other physical owners once for this admission attempt."""
+        cfg = self.runtime.configuration
         occupied, reserved = 0, kw
         phase_totals = {}
         circuits = {}
@@ -1875,7 +1932,7 @@ class NativeSwitchExecutor:
             if (unresolved and state is not None and state.state == "off"
                     and power.quality != "ok" and not (
                         other["kind"] == "on_off" and not other.get("power_entity"))):
-                return "OTHER_CHARGER_STOP_UNCONFIRMED"
+                return "OTHER_CHARGER_STOP_UNCONFIRMED", None
             # An unreadable managed peer is never inferred idle. When its
             # independent draw is qualified and no operation is unresolved,
             # the full configured rating and a parallel slot conservatively
@@ -1900,7 +1957,7 @@ class NativeSwitchExecutor:
             if other.get("control_owner") != "multicharge" and power.quality == "ok" and power.value <= stop_power_limit(other) and (state is None or state.state == "off"):
                 continue
             if state is None and not (unknown_external_state or unknown_managed_state):
-                return "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN"
+                return "OTHER_CHARGER_OWNER_OR_STATE_UNKNOWN", None
             # Another independently controlled charger may start at any time
             # without exposing its switch. Reserve its full rated capacity
             # even when measured power is currently zero. Known measured
@@ -1915,74 +1972,45 @@ class NativeSwitchExecutor:
             )
             if is_active:
                 occupied += 1
-                amps = other.get("fixed_current_a")
                 shared_circuit = (charger.get("circuit_id")
                                   and other.get("circuit_id") == charger.get("circuit_id"))
                 phase_limits = bool(ctl.get("phase_limits_a"))
                 needs_amps = phase_limits or shared_circuit
-                reserved_kw = max(power.value, other["rated_power_kw"])
-                if other["kind"] == "variable_current":
-                    session = self._sessions.get(other["id"])
-                    target = session.get("target_current_a") if session else None
-                    if needs_amps or target is not None:
-                        sensed = number(self.runtime.hass,
-                                        other.get("current_readback_entity"), "current", at)
-                        if sensed.quality != "ok":
-                            if target is not None and not other.get("current_readback_entity"):
-                                setting = number(self.runtime.hass, other.get("current_control_entity"),
-                                                 "current", at)
-                                if setting.quality == "ok" and abs(setting.value-target) <= max(
-                                        0.25, (other.get("current_step_a") or 1) / 2):
-                                    amps = target
-                                    if other.get("voltage_v") and other.get("phase_count"):
-                                        reserved_kw = max(power.value, target * other["voltage_v"]
-                                                          * other["phase_count"] / 1000)
-                                elif needs_amps:
-                                    return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
-                            elif needs_amps:
-                                return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
-                        elif target is not None:
-                            amps = max(sensed.value, target)
-                            if other.get("voltage_v") and other.get("phase_count"):
-                                reserved_kw = max(power.value, amps * other["voltage_v"]
-                                                  * other["phase_count"] / 1000)
-                        else:
-                            # External adjustable load can increase within
-                            # its declared envelope; reserve that envelope
-                            # where a configured ampere constraint depends on it.
-                            limit = other.get("max_current_a")
-                            if limit is None:
-                                return "OTHER_CHARGER_CURRENT_RANGE_UNAVAILABLE"
-                            amps = max(sensed.value, limit)
-                if reserve_minima:
-                    # A temporarily reduced active charger keeps its admitted
-                    # conservative allocation. Only genuinely unreserved
-                    # headroom can be spent by the normal regulation cycle.
-                    grant = self._accepted.get(other["id"], {}).get("_slot")
-                    session = self._sessions.get(other["id"])
-                    if (grant is not None and session is not None
-                            and grant.asset_uid == session.get("asset_id")
-                            and grant.start <= at < grant.end):
-                        reserved_kw = max(reserved_kw, grant.expected_power_kw)
-                        if needs_amps and other["kind"] == "variable_current":
-                            voltage = other.get("voltage_v")
-                            count = other.get("phase_count")
-                            if amps is None or not voltage or not count:
-                                return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
-                            amps = max(amps, grant.expected_power_kw * 1000 / (voltage * count))
+                reservation, issue = self._active_peer_reservation(
+                    other, at, power, needs_amps, reserve_minima,
+                )
+                if issue:
+                    return issue, None
+                amps, reserved_kw = reservation
                 reserved += reserved_kw
                 if needs_amps and amps is None:
-                    return "OTHER_CHARGER_CURRENT_UNAVAILABLE"
+                    return "OTHER_CHARGER_CURRENT_UNAVAILABLE", None
                 if phase_limits:
                     if not other.get("phase_ids"):
-                        return "OTHER_CHARGER_PHASES_UNVERIFIED"
+                        return "OTHER_CHARGER_PHASES_UNVERIFIED", None
                     for phase in other["phase_ids"]:
                         phase_totals[phase] = phase_totals.get(phase, 0) + amps
                 if shared_circuit:
                     key = other["circuit_id"]
                     circuits[key] = circuits.get(key, 0) + amps
             elif power.value > stop_power_limit(other):
-                return "OTHER_CHARGER_POWER_WITH_SWITCH_OFF"
+                return "OTHER_CHARGER_POWER_WITH_SWITCH_OFF", None
+        return None, (occupied, reserved, phase_totals, circuits)
+
+    def _physical_budget(self, charger, at, kw, current, *, plan_slot=None,
+                         reserve_minima=False, resident=False):
+        """Conservative site, phase and circuit budget across all configured sources."""
+        cfg = self.runtime.configuration
+        ctl = cfg["controller"]
+        cap, issue = self._site_binding_cap(ctl, at)
+        if issue:
+            return issue
+        issue, reservations = self._peer_capacity_reservations(
+            charger, at, kw, ctl, reserve_minima,
+        )
+        if issue:
+            return issue
+        occupied, reserved, phase_totals, circuits = reservations
         if occupied >= ctl["max_parallel"]:
             return "MAX_PARALLEL_REACHED"
         if cap is not None and reserved > cap + 1e-9:

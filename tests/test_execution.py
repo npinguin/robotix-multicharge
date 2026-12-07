@@ -949,6 +949,36 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 12)
         self.assertEqual([x[1] for x in services.calls], ["set_value", "turn_on", "set_value"])
 
+    async def test_failed_protective_stop_after_current_timeout_is_not_reported_sent(self):
+        rt, sources, services = rig(group_kw=4)
+        charger = rt.configuration["chargers"][0]
+        charger.update(kind="variable_current", rated_power_kw=3.68, voltage_v=230,
+                       min_current_a=6, max_current_a=16, current_step_a=1,
+                       current_control_entity="number.charge_limit",
+                       current_readback_entity="sensor.actual_current")
+        native = state(6, "A")
+        native.attributes.update(min=6, max=16, step=1)
+        sources["number.charge_limit"] = native
+        sources["sensor.actual_current"] = state(0, "A")
+        rt.configuration = validate_configuration(rt.configuration)
+        rt.refresh()
+        started = await rt.executor.execute("evse", "start", current_a=6)
+        self.assertEqual(started["status"], "confirmed", started)
+
+        async def unconfirmed_current_and_failed_stop(domain, service, data, **kwargs):
+            services.calls.append((domain, service, dict(data), True, None))
+            if service == "turn_off":
+                raise RuntimeError("native STOP delivery failed")
+
+        services.async_call = unconfirmed_current_and_failed_stop
+        outcome = await rt.executor.execute("evse", "set_current", current_a=10,
+                                             readback_seconds=0)
+        self.assertEqual(outcome["status"], "execution_unknown", outcome)
+        self.assertEqual(outcome["reason"], "CURRENT_READBACK_TIMEOUT;PROTECTIVE_STOP_UNCONFIRMED")
+        self.assertEqual(sources["switch.evse_control"].state, "on")
+        self.assertEqual([call[1] for call in services.calls][-2:], ["set_value", "turn_off"])
+        self.assertFalse(rt.executor._current_pending)
+
     async def test_stop_preempts_resident_adjust_checkpoint(self):
         rt, states, services = rig(mode="Automatic")
         started = await rt.executor.execute("evse", "manual_start",

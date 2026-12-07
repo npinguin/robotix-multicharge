@@ -1005,6 +1005,242 @@ class MultiChargeRuntime:
             }
         return deadlines
 
+    def _project_asset_power(self, cfg):
+        """Project one qualified Charger observation onto its confirmed Asset."""
+        # Asset power reuses the Charger observation. A selected Vehicle alone
+        # never proves the identity of an actively charging battery.
+        sessions = self.executor.session_snapshot()
+        for asset in cfg["assets"]:
+            uid = asset["id"]
+            assigned = next(
+                (c for c in cfg["chargers"] if c.get("asset") == uid), None
+            )
+            readings = self.observations["assets"][uid]
+            readings["power_charger_id"] = assigned["id"] if assigned else None
+            power = Evidence(None, "unknown", None, "CHARGER_NOT_ASSIGNED")
+            if assigned is not None:
+                observed = self.observations["chargers"].get(assigned["id"], {})
+                cable, source_power = observed.get("connected"), observed.get("power_kw")
+                session = sessions.get(assigned["id"])
+                if cable is None or cable.quality != "ok" or cable.value is not True:
+                    power = Evidence(None, "unknown",
+                                     cable.observed_at if cable else None,
+                                     "CONNECTION_UNCONFIRMED")
+                elif not session or session.get("asset_id") != uid:
+                    power = Evidence(None, "unknown", None,
+                                     "CHARGING_SESSION_UNCONFIRMED")
+                elif source_power is None or source_power.quality != "ok":
+                    power = Evidence(None, source_power.quality if source_power else "unknown",
+                                     source_power.observed_at if source_power else None,
+                                     source_power.reason if source_power else
+                                     "POWER_SOURCE_UNAVAILABLE")
+                else:
+                    power = source_power
+            readings["effective_power_kw"] = power
+
+    def _observe_controller_sources(self, setting, at):
+        """Observe the selected tariff, solar and site sources for this refresh."""
+        tariff_source = forecast_tariff_source(setting)
+        tariff, tariff_quality, tariff_coverage = self.qualified_tariff(at)
+        solar_kind = setting.get(
+            "solar_source_kind", "intervals" if setting.get("solar_entity") else "none",
+        )
+        solar, solar_quality = (), "SOLAR_NOT_SELECTED"
+        if solar_kind == "intervals":
+            solar, solar_quality = intervals(
+                self.hass, setting.get("solar_entity"), "solar", at
+            )
+        elif solar_kind in ("grid_export", "direct_surplus"):
+            instant, solar_quality = self.native_surplus_power(at)
+            if instant is not None:
+                # A live W/kW reading cannot be tomorrow's solar forecast.
+                # Only permit the immediately starting quarter; a new
+                # quarter requires another fresh independent measurement.
+                begin = datetime.fromtimestamp(
+                    ((int(at.timestamp()) + 899) // 900) * 900,
+                    timezone.utc,
+                )
+                if begin - at <= timedelta(minutes=2):
+                    solar = (PowerLimitSlot(
+                        begin, begin + timedelta(minutes=15), instant,
+                    ),)
+                else:
+                    solar_quality = "LIVE_MEASUREMENT_NO_FUTURE_FORECAST"
+        self.price_slots = tuple(tariff)
+        current = [row for row in tariff if row.start <= at < row.end]
+        current_price = (
+            {"quality": "ok", "value": current[0].effective_price_per_kwh,
+             "currency": current[0].currency, "basis": current[0].basis}
+            if tariff_quality == "OK" and len(current) == 1 else
+            {"quality": "unknown", "value": None, "currency": None}
+        )
+        external_binding = None
+        binding_quality = "NOT_CONFIGURED"
+        # Never ignore the pre-existing site_power_entity configuration:
+        # it must meet the same versioned binding envelope semantics.
+        capacity_source = setting.get("binding_entity") or setting.get(
+            "site_power_entity"
+        )
+        if capacity_source:
+            external_binding, binding_quality = binding(
+                self.hass, capacity_source, at
+            )
+            if external_binding is None:
+                # A selected but missing/invalid capacity supervisor is
+                # restrictive, NEVER equivalent to no optional supervisor.
+                external_binding = PowerEnvelope(
+                    "unavailable", "no-grant", at, at + timedelta(hours=48),
+                    "binding", (),
+                )
+                self.excluded["controller"] = "BINDING_CAPACITY_UNAVAILABLE"
+        native_price, native_currency = live_price(
+            self.hass, setting.get("current_price_entity"), at,
+        )
+        native_export_price, export_currency = live_price(
+            self.hass, setting.get("export_price_entity"), at,
+        )
+        export_tariffs, export_tariff_quality = (), "NOT_SELECTED"
+        if setting.get("export_price_entity") and setting["mode"] in ("Automatic", "Solar"):
+            export_tariffs, export_tariff_quality = intervals(
+                self.hass, setting["export_price_entity"], "price", at,
+            )
+            if export_tariff_quality != "OK":
+                export_tariffs = ()
+        # A separately selected import-price entity owns the current reading.
+        # Forecast data must not impersonate it, including when it is unavailable.
+        live_source = setting.get("current_price_entity")
+        separate_live_source = live_source and live_source != tariff_source
+        if separate_live_source or (
+                current_price["quality"] != "ok" and native_price.quality == "ok"):
+            current_price = {
+                "quality": native_price.quality, "value": native_price.value,
+                "currency": native_currency, "basis": "current_only",
+            }
+            if native_price.quality != "ok":
+                current_price["reason"] = native_price.reason
+        self.observations["sources"] = {
+            "tariff_quality": tariff_quality, "solar_quality": solar_quality,
+            "tariff_source": tariff_source,
+            "tariff_basis": tariff[0].basis if tariff else None,
+            "tariff_coverage_until": tariff[-1].end.isoformat() if tariff else None,
+            "tariff_slot_count": len(tariff),
+            "tariff_tomorrow_quality": tariff_coverage.get("tomorrow_quality"),
+            "export_tariff_quality": export_tariff_quality,
+            "export_tariff_slot_count": len(export_tariffs),
+            "binding_quality": binding_quality,
+            "current_price": current_price,
+            **self._display_power_observations(at),
+            "available_solar_kw": (
+                {"quality": solar_quality, "value": instant
+                 if solar_kind in ("grid_export", "direct_surplus") else None}
+                if solar_kind in ("grid_export", "direct_surplus")
+                else {"quality": solar_quality, "value": None}
+            ),
+            "current_export_price": {
+                **_evidence(native_export_price), "currency": export_currency,
+                "basis": "current_only",
+            },
+        }
+        return tariff, solar, export_tariffs, external_binding
+
+    def _project_goal_assessments(self, cfg, assets, chargers, demands, indicative_demands, at, setting):
+        """Publish goal outcomes from the same real/indicative planner results."""
+        # Project the SAME planner result, before any chart-range filtering.
+        # The forecast visibility preference is presentation, not goal truth.
+        self.goal_assessments = {}
+        requests = {d.charger_uid: d for d in (*demands, *indicative_demands)}
+        for row in cfg["chargers"]:
+            uid = row["id"]
+            asset = assets.get(row.get("asset"))
+            if asset is None:
+                continue
+            request = requests.get(uid)
+            conditional = uid in self.forecast_assumptions
+            assessment = self.forecast_assessment if conditional else self.assessment
+            reason = (
+                assessment.reasons.get(uid) if assessment else None
+            ) or self.forecast_excluded.get(uid) or self.excluded.get(uid) or "INVALID_PLANNING_INPUT"
+            due = request.ready_by if request else None
+            proposed = assessment.proposed_kwh.get(uid) if assessment else None
+            shortfall = assessment.shortfall_kwh.get(uid) if assessment else None
+            coverage = assessment.coverage.get(uid) if assessment else None
+            status = "cannot_assess"
+            recovery = bool(assessment and
+                "deadline_recovery" in assessment.strategy.get(uid, "").split(","))
+            soc = self.observations["assets"][asset["id"]]["soc"]
+            measured_target_met = (
+                all(asset.get(k) is None for k in (
+                    "requested_kwh", "requested_duration_minutes", "requested_budget_amount"
+                )) and asset.get("target_soc") is not None
+                and soc.quality == "ok" and soc.value >= asset["target_soc"]
+            )
+            if measured_target_met:
+                status, reason = "target_met", "TARGET_MET"
+                proposed, shortfall = 0.0, 0.0
+            elif reason == "TARGET_MET":
+                status = "target_met"
+            elif conditional and not self.forecast_assumptions[uid]["power_capability_verified"]:
+                # A conservative minimum-power preview is useful for orientation,
+                # but assumed electrical conversion cannot qualify the deadline.
+                status, reason = "cannot_assess", self.excluded.get(uid, "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED")
+                if reason not in ("ELECTRICAL_WIRING_UNVERIFIED", "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED",
+                                  "CURRENT_CONTROL_UNAVAILABLE", "NATIVE_CURRENT_UNIT_UNSUPPORTED",
+                                  "NATIVE_CURRENT_CAPABILITY_UNVERIFIED", "CURRENT_RANGE_UNVERIFIED"):
+                    reason = "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED"
+                shortfall = None
+            elif reason == "PROPOSED" and coverage == "COMPLETE":
+                status = "achievable" if due is not None and setting["mode"] != "Force Charge" and not recovery else "planned"
+            elif (due is not None and due <= at + timedelta(hours=48)
+                    and setting["mode"] != "Force Charge"
+                    and reason in ("DEADLINE_PASSED", "INSUFFICIENT_CAPACITY_OR_TIME",
+                                   "PRICE_LIMIT_BLOCKED", "CHARGING_WINDOW_LIMITED")):
+                status = "shortfall"
+            future = [
+                slot for slot in assessment.plan.slots
+                if slot.charger_uid == uid and slot.end > at
+            ] if assessment and not measured_target_met else []
+            # Adjacent quarters form one display window; retain all gaps.
+            # The same planner slots remain authoritative for actual power.
+            windows = []
+            for slot in sorted(future, key=lambda item: item.start):
+                if windows and windows[-1]["end"] == slot.start.isoformat():
+                    windows[-1]["end"] = slot.end.isoformat()
+                else:
+                    windows.append({"start": slot.start.isoformat(), "end": slot.end.isoformat()})
+            self.goal_assessments[uid] = {
+                "timeline_start": at.isoformat(),
+                "timeline_end": (at + timedelta(hours=48)).isoformat(),
+                "timeline_windows": windows,
+                "next_charge_at": min(slot.start for slot in future).isoformat() if future else None,
+                "planned_finish_at": max(slot.end for slot in future).isoformat() if future else None,
+                "asset_id": asset["id"], "status": status, "reason": reason,
+                "conditional": conditional, "deadline": (
+                    due.isoformat() if due else self.observations["assets"][asset["id"]]["next_ready_by"]
+                ),
+                "required_grid_kwh": (0.0 if measured_target_met else
+                    request.remaining_grid_kwh if request else
+                    _soc_grid_requirement(asset, soc)),
+                "planned_grid_kwh": proposed, "shortfall_grid_kwh": shortfall,
+                "coverage": coverage,
+                "planning_mode": setting["mode"],
+                "planning_strategy": assessment.strategy.get(uid) if assessment else None,
+                "configured_price_cap": asset.get("maximum_price_per_kwh"),
+                "effective_price_cap": assessment.effective_price_caps.get(uid) if assessment else None,
+                "price_currency": request.price_currency if request else asset.get("price_currency"),
+                "assumption": self.forecast_assumptions.get(uid, {}).get("assumption"),
+                "power_capability_verified": self.forecast_assumptions.get(uid, {}).get(
+                    "power_capability_verified", not missing_current_conversion(chargers[uid])),
+                "minimum_planning_power_kw": minimum_planning_power(chargers[uid]),
+                "minimum_planning_power_assumed": missing_current_conversion(chargers[uid]),
+                "deadline_recovery": recovery,
+                "maximum_reserved_power_kw": max((slot.power_kw for slot in future), default=None),
+                "headroom_boost": any(
+                    slot.planning_power_kw is not None
+                    and slot.power_kw > minimum_planning_power(chargers[uid])+1e-6
+                    and slot.strategy != "deadline_recovery" for slot in future),
+                "session_draw_estimate": self.observations["chargers"][uid].get("session_draw_estimate"),
+            }
+
     def refresh(self, at=None):
         started = perf_counter()
         at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -1233,137 +1469,8 @@ class MultiChargeRuntime:
                 }
             else:
                 demands.append(request)
-        # Asset power reuses the Charger observation. A selected Vehicle alone
-        # never proves the identity of an actively charging battery.
-        sessions = self.executor.session_snapshot()
-        for asset in cfg["assets"]:
-            uid = asset["id"]
-            assigned = next(
-                (c for c in cfg["chargers"] if c.get("asset") == uid), None
-            )
-            readings = self.observations["assets"][uid]
-            readings["power_charger_id"] = assigned["id"] if assigned else None
-            power = Evidence(None, "unknown", None, "CHARGER_NOT_ASSIGNED")
-            if assigned is not None:
-                observed = self.observations["chargers"].get(assigned["id"], {})
-                cable, source_power = observed.get("connected"), observed.get("power_kw")
-                session = sessions.get(assigned["id"])
-                if cable is None or cable.quality != "ok" or cable.value is not True:
-                    power = Evidence(None, "unknown",
-                                     cable.observed_at if cable else None,
-                                     "CONNECTION_UNCONFIRMED")
-                elif not session or session.get("asset_id") != uid:
-                    power = Evidence(None, "unknown", None,
-                                     "CHARGING_SESSION_UNCONFIRMED")
-                elif source_power is None or source_power.quality != "ok":
-                    power = Evidence(None, source_power.quality if source_power else "unknown",
-                                     source_power.observed_at if source_power else None,
-                                     source_power.reason if source_power else
-                                     "POWER_SOURCE_UNAVAILABLE")
-                else:
-                    power = source_power
-            readings["effective_power_kw"] = power
-        tariff_source = forecast_tariff_source(setting)
-        tariff, tariff_quality, tariff_coverage = self.qualified_tariff(at)
-        solar_kind = setting.get(
-            "solar_source_kind", "intervals" if setting.get("solar_entity") else "none",
-        )
-        solar, solar_quality = (), "SOLAR_NOT_SELECTED"
-        if solar_kind == "intervals":
-            solar, solar_quality = intervals(
-                self.hass, setting.get("solar_entity"), "solar", at
-            )
-        elif solar_kind in ("grid_export", "direct_surplus"):
-            instant, solar_quality = self.native_surplus_power(at)
-            if instant is not None:
-                # A live W/kW reading cannot be tomorrow's solar forecast.
-                # Only permit the immediately starting quarter; a new
-                # quarter requires another fresh independent measurement.
-                begin = datetime.fromtimestamp(
-                    ((int(at.timestamp()) + 899) // 900) * 900,
-                    timezone.utc,
-                )
-                if begin - at <= timedelta(minutes=2):
-                    solar = (PowerLimitSlot(
-                        begin, begin + timedelta(minutes=15), instant,
-                    ),)
-                else:
-                    solar_quality = "LIVE_MEASUREMENT_NO_FUTURE_FORECAST"
-        self.price_slots = tuple(tariff)
-        current = [row for row in tariff if row.start <= at < row.end]
-        current_price = (
-            {"quality": "ok", "value": current[0].effective_price_per_kwh,
-             "currency": current[0].currency, "basis": current[0].basis}
-            if tariff_quality == "OK" and len(current) == 1 else
-            {"quality": "unknown", "value": None, "currency": None}
-        )
-        external_binding = None
-        binding_quality = "NOT_CONFIGURED"
-        # Never ignore the pre-existing site_power_entity configuration:
-        # it must meet the same versioned binding envelope semantics.
-        capacity_source = setting.get("binding_entity") or setting.get(
-            "site_power_entity"
-        )
-        if capacity_source:
-            external_binding, binding_quality = binding(
-                self.hass, capacity_source, at
-            )
-            if external_binding is None:
-                # A selected but missing/invalid capacity supervisor is
-                # restrictive, NEVER equivalent to no optional supervisor.
-                external_binding = PowerEnvelope(
-                    "unavailable", "no-grant", at, at + timedelta(hours=48),
-                    "binding", (),
-                )
-                self.excluded["controller"] = "BINDING_CAPACITY_UNAVAILABLE"
-        native_price, native_currency = live_price(
-            self.hass, setting.get("current_price_entity"), at,
-        )
-        native_export_price, export_currency = live_price(
-            self.hass, setting.get("export_price_entity"), at,
-        )
-        export_tariffs, export_tariff_quality = (), "NOT_SELECTED"
-        if setting.get("export_price_entity") and setting["mode"] in ("Automatic", "Solar"):
-            export_tariffs, export_tariff_quality = intervals(
-                self.hass, setting["export_price_entity"], "price", at,
-            )
-            if export_tariff_quality != "OK":
-                export_tariffs = ()
-        # A separately selected import-price entity owns the current reading.
-        # Forecast data must not impersonate it, including when it is unavailable.
-        live_source = setting.get("current_price_entity")
-        separate_live_source = live_source and live_source != tariff_source
-        if separate_live_source or (
-                current_price["quality"] != "ok" and native_price.quality == "ok"):
-            current_price = {
-                "quality": native_price.quality, "value": native_price.value,
-                "currency": native_currency, "basis": "current_only",
-            }
-            if native_price.quality != "ok":
-                current_price["reason"] = native_price.reason
-        self.observations["sources"] = {
-            "tariff_quality": tariff_quality, "solar_quality": solar_quality,
-            "tariff_source": tariff_source,
-            "tariff_basis": tariff[0].basis if tariff else None,
-            "tariff_coverage_until": tariff[-1].end.isoformat() if tariff else None,
-            "tariff_slot_count": len(tariff),
-            "tariff_tomorrow_quality": tariff_coverage.get("tomorrow_quality"),
-            "export_tariff_quality": export_tariff_quality,
-            "export_tariff_slot_count": len(export_tariffs),
-            "binding_quality": binding_quality,
-            "current_price": current_price,
-            **self._display_power_observations(at),
-            "available_solar_kw": (
-                {"quality": solar_quality, "value": instant
-                 if solar_kind in ("grid_export", "direct_surplus") else None}
-                if solar_kind in ("grid_export", "direct_surplus")
-                else {"quality": solar_quality, "value": None}
-            ),
-            "current_export_price": {
-                **_evidence(native_export_price), "currency": export_currency,
-                "basis": "current_only",
-            },
-        }
+        self._project_asset_power(cfg)
+        tariff, solar, export_tariffs, external_binding = self._observe_controller_sources(setting, at)
         # Asset-local calendar preferences restrict the ONE Controller planner.
         # No HA time automation or second executable charging calendar exists.
         active_windows = {
@@ -1409,101 +1516,7 @@ class MultiChargeRuntime:
             except (ValueError, TypeError, OverflowError) as exc:
                 _LOGGER.warning("MultiCharge indicative proposal unavailable: %s", exc)
                 self.forecast_excluded["controller"] = "INVALID_PLANNING_INPUT"
-        # Project the SAME planner result, before any chart-range filtering.
-        # The forecast visibility preference is presentation, not goal truth.
-        self.goal_assessments = {}
-        requests = {d.charger_uid: d for d in (*demands, *indicative_demands)}
-        for row in cfg["chargers"]:
-            uid = row["id"]
-            asset = assets.get(row.get("asset"))
-            if asset is None:
-                continue
-            request = requests.get(uid)
-            conditional = uid in self.forecast_assumptions
-            assessment = self.forecast_assessment if conditional else self.assessment
-            reason = (
-                assessment.reasons.get(uid) if assessment else None
-            ) or self.forecast_excluded.get(uid) or self.excluded.get(uid) or "INVALID_PLANNING_INPUT"
-            due = request.ready_by if request else None
-            proposed = assessment.proposed_kwh.get(uid) if assessment else None
-            shortfall = assessment.shortfall_kwh.get(uid) if assessment else None
-            coverage = assessment.coverage.get(uid) if assessment else None
-            status = "cannot_assess"
-            recovery = bool(assessment and
-                "deadline_recovery" in assessment.strategy.get(uid, "").split(","))
-            soc = self.observations["assets"][asset["id"]]["soc"]
-            measured_target_met = (
-                all(asset.get(k) is None for k in (
-                    "requested_kwh", "requested_duration_minutes", "requested_budget_amount"
-                )) and asset.get("target_soc") is not None
-                and soc.quality == "ok" and soc.value >= asset["target_soc"]
-            )
-            if measured_target_met:
-                status, reason = "target_met", "TARGET_MET"
-                proposed, shortfall = 0.0, 0.0
-            elif reason == "TARGET_MET":
-                status = "target_met"
-            elif conditional and not self.forecast_assumptions[uid]["power_capability_verified"]:
-                # A conservative minimum-power preview is useful for orientation,
-                # but assumed electrical conversion cannot qualify the deadline.
-                status, reason = "cannot_assess", self.excluded.get(uid, "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED")
-                if reason not in ("ELECTRICAL_WIRING_UNVERIFIED", "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED",
-                                  "CURRENT_CONTROL_UNAVAILABLE", "NATIVE_CURRENT_UNIT_UNSUPPORTED",
-                                  "NATIVE_CURRENT_CAPABILITY_UNVERIFIED", "CURRENT_RANGE_UNVERIFIED"):
-                    reason = "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED"
-                shortfall = None
-            elif reason == "PROPOSED" and coverage == "COMPLETE":
-                status = "achievable" if due is not None and setting["mode"] != "Force Charge" and not recovery else "planned"
-            elif (due is not None and due <= at + timedelta(hours=48)
-                    and setting["mode"] != "Force Charge"
-                    and reason in ("DEADLINE_PASSED", "INSUFFICIENT_CAPACITY_OR_TIME",
-                                   "PRICE_LIMIT_BLOCKED", "CHARGING_WINDOW_LIMITED")):
-                status = "shortfall"
-            future = [
-                slot for slot in assessment.plan.slots
-                if slot.charger_uid == uid and slot.end > at
-            ] if assessment and not measured_target_met else []
-            # Adjacent quarters form one display window; retain all gaps.
-            # The same planner slots remain authoritative for actual power.
-            windows = []
-            for slot in sorted(future, key=lambda item: item.start):
-                if windows and windows[-1]["end"] == slot.start.isoformat():
-                    windows[-1]["end"] = slot.end.isoformat()
-                else:
-                    windows.append({"start": slot.start.isoformat(), "end": slot.end.isoformat()})
-            self.goal_assessments[uid] = {
-                "timeline_start": at.isoformat(),
-                "timeline_end": (at + timedelta(hours=48)).isoformat(),
-                "timeline_windows": windows,
-                "next_charge_at": min(slot.start for slot in future).isoformat() if future else None,
-                "planned_finish_at": max(slot.end for slot in future).isoformat() if future else None,
-                "asset_id": asset["id"], "status": status, "reason": reason,
-                "conditional": conditional, "deadline": (
-                    due.isoformat() if due else self.observations["assets"][asset["id"]]["next_ready_by"]
-                ),
-                "required_grid_kwh": (0.0 if measured_target_met else
-                    request.remaining_grid_kwh if request else
-                    _soc_grid_requirement(asset, soc)),
-                "planned_grid_kwh": proposed, "shortfall_grid_kwh": shortfall,
-                "coverage": coverage,
-                "planning_mode": setting["mode"],
-                "planning_strategy": assessment.strategy.get(uid) if assessment else None,
-                "configured_price_cap": asset.get("maximum_price_per_kwh"),
-                "effective_price_cap": assessment.effective_price_caps.get(uid) if assessment else None,
-                "price_currency": request.price_currency if request else asset.get("price_currency"),
-                "assumption": self.forecast_assumptions.get(uid, {}).get("assumption"),
-                "power_capability_verified": self.forecast_assumptions.get(uid, {}).get(
-                    "power_capability_verified", not missing_current_conversion(chargers[uid])),
-                "minimum_planning_power_kw": minimum_planning_power(chargers[uid]),
-                "minimum_planning_power_assumed": missing_current_conversion(chargers[uid]),
-                "deadline_recovery": recovery,
-                "maximum_reserved_power_kw": max((slot.power_kw for slot in future), default=None),
-                "headroom_boost": any(
-                    slot.planning_power_kw is not None
-                    and slot.power_kw > minimum_planning_power(chargers[uid])+1e-6
-                    and slot.strategy != "deadline_recovery" for slot in future),
-                "session_draw_estimate": self.observations["chargers"][uid].get("session_draw_estimate"),
-            }
+        self._project_goal_assessments(cfg, assets, chargers, demands, indicative_demands, at, setting)
         # Revalue the current proposal once per planner refresh, not per entity notification.
         self.planned_costs = planned_costs(
             self.assessment.plan.slots if self.assessment else (),
