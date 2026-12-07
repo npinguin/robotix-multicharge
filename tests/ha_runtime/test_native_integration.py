@@ -3832,6 +3832,35 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     changed["chargers"][0]["connected_entity"] = "sensor.native_connection"
     text = json.dumps(changed, indent=2)
 
+    # Real authenticated resident sees the same read-only plan, but no
+    # native WebSocket write command is authorized. No decorator-count test.
+    from homeassistant.auth.const import GROUP_ID_USER
+    resident = await hass.auth.async_create_user("MultiCharge resident", group_ids=[GROUP_ID_USER])
+    token = await hass.auth.async_create_refresh_token(resident, "http://localhost")
+    resident_client = await hass_ws_client(
+        hass, access_token=hass.auth.async_create_access_token(token),
+    )
+    try:
+        cases = [
+            ({"type": f"{DOMAIN}/get_plan", "day": "today", "include_history": False}, True),
+            ({"type": f"{DOMAIN}/update_settings", "scope": "controller", "target_id": "home",
+              "changes": {"name": "Unauthorized edit"}, "expected_revision": initial}, False),
+            ({"type": f"{DOMAIN}/yaml_configuration", "yaml_text": text,
+              "expected_revision": initial}, False),
+            ({"type": f"{DOMAIN}/command", "charger_id": "plug", "action": "start"}, False),
+        ]
+        for message_id, (payload, allowed) in enumerate(cases, 1):
+            await resident_client.send_json({"id": message_id, **payload})
+            response = await resident_client.receive_json()
+            assert response["id"] == message_id
+            assert response["success"] is allowed, response
+            if not allowed:
+                assert response["error"]["code"] == "unauthorized", response
+        assert entry.options.get("configuration") is None
+        assert entry.data["configuration"] == cfg
+    finally:
+        await resident_client.close()
+
     bad = await yaml_ws('controller: {}\\ncontroller: {}', initial)
     assert bad["success"] is False
     assert entry.options.get("configuration") is None

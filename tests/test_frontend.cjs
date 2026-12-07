@@ -16,18 +16,14 @@ assert.ok(groupSource.startsWith("const MC_OWNER_GROUPS = {"));
 const scopeList=["controller","asset","charger"];
 for(let index=0;index<scopeList.length;index++){
   const scope=scopeList[index];
-  // Bound the regex to the actual owning schema. Asset and Charger
-  // both use _allowed(source, ...); spanning both falsely reports Asset
-  // fields as missing from the Charger when validating against its UX.
-  const ownerStart=configurationSource.indexOf("def _normalize_"+scope+"(");
-  const ownerEnd=configurationSource.indexOf("\ndef ",ownerStart+1);
-  assert.ok(ownerStart>=0&&ownerEnd>ownerStart,
-    "Owning schema sections must be separately identifiable");
-  const schemaSection=configurationSource.slice(ownerStart,ownerEnd);
-  const sourceMatch=schemaSection.match(
-    new RegExp("_allowed\\("+(scope==="controller"?"ctl":"source")+
-      ", \\(([\\s\\S]*?)\\), \""+scope+"\"\\)")
-  );
+  // Static schema completeness only; functional visibility/edit/save is
+  // exercised by the owner journeys below and the installed/browser suite.
+  // Match a single declaration by its owner, independent of helper names.
+  const sourceMatches=[...configurationSource.matchAll(
+    /_allowed\(\s*(?:ctl|source)\s*,\s*\(([^()]*)\)\s*,\s*"(controller|asset|charger)"\s*\)/g
+  )].filter(match=>match[2]===scope);
+  assert.equal(sourceMatches.length,1,"One declared schema for "+scope);
+  const sourceMatch=sourceMatches[0];
   assert.ok(sourceMatch,"Schema for "+scope+" must be readable");
   const permitted=[...sourceMatch[1].matchAll(/"([a-z][a-z0-9_]*)"/g)]
     .map(match=>match[1]);
