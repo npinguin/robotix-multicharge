@@ -42,8 +42,8 @@ jobs:
           python -m pip install --index-url https://pypi.org/simple pytest-homeassistant==2026.11.2
           # Initialize HA's httpx alias before third-party pytest plugin discovery.
           # Drafts exercise representative real native lifecycle and guarded
-          # settings paths; Ready/main still execute the entire native suite.
-          python -c 'import os, homeassistant, pytest; args=["-q", "-rP", "-o", "asyncio_mode=auto", "tests/ha_runtime/test_native_integration.py"]; args += ["-k", "native_setup_registry_diagnostics_and_unload or every_logical_device_auto_creates_own_native_inputs or direct_yaml_save_native_websocket_single_entry_roundtrip or native_discovery_activation_and_reload_through_websocket"] if os.environ["DRAFT_PR"] == "true" else []; raise SystemExit(pytest.main(args))'
+          # settings, physical readback and Recorder retention paths; Ready/main still execute the entire native suite.
+          python -c 'import os, homeassistant, pytest; args=["-q", "-rP", "-o", "asyncio_mode=auto", "tests/ha_runtime/test_native_integration.py"]; args += ["-k", "native_setup_registry_diagnostics_and_unload or every_logical_device_auto_creates_own_native_inputs or direct_yaml_save_native_websocket_single_entry_roundtrip or native_discovery_activation_and_reload_through_websocket or mixed_four_charger_site_native_integrated_soc_and_adjustable_readback or native_finance_archive_survives_raw_history_absence"] if os.environ["DRAFT_PR"] == "true" else []; raise SystemExit(pytest.main(args))'
       - name: Real Chromium responsive user-journey proof
         if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
         run: python scripts/qa_browser.py

@@ -4,6 +4,10 @@
 
 The existing native dashboard plan response adds `display_only_sources`: the same backend-owned unaliased display-meter set, excluding native connection-bridge origins. The frontend suppresses only those source-triggered refreshes outside Overview/Settings; control inputs and the minute fallback are unchanged. Finance totals continue to report the actual observed snapshot end. A qualified idle snapshot may be reused for at most five minutes; no observed interval is extended, no physical command eligibility changes and archive backfill remains independent. No write-interface, Store or schema-major change.
 
+## Finite intent and civil finance consistency — 7 December 2026
+
+The existing executor uses one remaining finite-goal balance for START and session adoption, preserving measured receipts, budget duration, and manual intent isolation. Exhausted/unqualified adoption follows the existing protective STOP path; pre-lock STOP dispatch is distinct from serialized confirmation and persistence. The existing native and dashboard finance projections share retained civil-day eligibility. A prior live snapshot is not promoted to a complete historic day, known conflicting archive pieces remain excluded from hourly results, and stale identity after archive persistence cannot republish current totals. No change to public schema, physical writer, native IDs, or persistent formats.
+
 ## Governing functional baseline
 
 The [approved functional baseline](FUNCTIONAL_SPECIFICATION.md#approved-functional-baseline--24-november-2026) is authoritative for the four Charger projections, activation, progressive context and ownership. It supersedes older commissioning/certification requirements below where inconsistent. Preserve existing native contracts and derive states in the existing runtime, not in a second model/store.

@@ -145,10 +145,19 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                           return_value={"budget_amount": 0.3, "duration_minutes": None}):
             self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
                              (None, "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"))
+            self.assertEqual(executor._admit_start(charger, at),
+                             "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
+            self.assertEqual(executor._start_session(charger, None, command_at=at,
+                                                     baseline=None, plug_epoch=None),
+                             "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
         with patch.object(executor, "measured_intent_usage",
                           return_value={"budget_amount": 0.3, "duration_minutes": 1440}):
             self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
                              (None, "TARGET_ALREADY_MET"))
+            self.assertEqual(executor._start_session(charger, None, command_at=at,
+                                                     baseline=None, plug_epoch=None),
+                             "TARGET_ALREADY_MET")
+        self.assertEqual(executor.session_snapshot(), {})
         self.assertEqual(services.calls, [])
 
     async def test_native_energy_dashboard_power_sources_monitor_and_bound_solar(self):

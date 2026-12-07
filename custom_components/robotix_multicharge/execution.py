@@ -3617,6 +3617,37 @@ class NativeSwitchExecutor:
                 self.request_epoch = uuid4().hex
                 registry.clear()
 
+    async def _prepare_stop_preemption(self, charger_id, request_id, stop_decision, context):
+        """Revoke grants and dispatch urgent STOP before the ordinary command lock.
+
+        Only the existing serialized command path confirms outcomes and
+        persists a resident hold. This phase never adopts a new session.
+        """
+        if stop_decision is not None:
+            try:
+                self._capture_stop_context(charger_id, datetime.now(timezone.utc), stop_decision)
+            except Exception:
+                # An observational diagnostic must never delay or block STOP.
+                _LOGGER.debug("Could not capture STOP context", exc_info=True)
+        charger = next((c for c in self.runtime.configuration["chargers"]
+                        if c["id"] == charger_id), None)
+        if (charger is not None and charger_is_active(charger)
+                and charger.get("kind") in ("on_off", "variable_current")):
+            self._grants.pop(charger_id, None)
+            pending = self._start_pending | self._current_pending | self._stop_pending
+            if charger_id in (self._start_pending | self._current_pending):
+                self._stop_requested.add(charger_id)
+            elif charger_id not in pending and pending and self._lock.locked() and request_id not in self._urgent_stop_requests:
+                switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+                power = number(self.runtime.hass, charger.get("power_entity"),
+                               "power", datetime.now(timezone.utc))
+                if switch is not None and (switch.state == "on" or (
+                        power.quality == "ok" and power.value > stop_power_limit(charger))):
+                    self._urgent_stop_requests.add(request_id)
+                    # Dispatch only; the ordinary serialized path still
+                    # owns independent confirmation and Pause persistence.
+                    await self._protective_stop(charger, context)
+
     async def _execute_once(self, charger_id, action, request_id, *, context,
                             readback_seconds, current_a, plan_slot, manual_request,
                             active_regulation, completion, stop_decision):
@@ -3643,33 +3674,8 @@ class NativeSwitchExecutor:
             manual_request = {**(manual_request or {}), "_resident": True}
         elif resident_stop:
             action = "stop"
-        # STOP and Pause share one preemption path. Revoke the quarter before
-        # waiting; a same-charger pending writer must finish/cancel first.
         if action in ("stop", "pause") and not self._stopped:
-            if stop_decision is not None:
-                try:
-                    self._capture_stop_context(charger_id, datetime.now(timezone.utc), stop_decision)
-                except Exception:
-                    # An observational diagnostic must never delay or block STOP.
-                    _LOGGER.debug("Could not capture STOP context", exc_info=True)
-            charger = next((c for c in self.runtime.configuration["chargers"]
-                            if c["id"] == charger_id), None)
-            if (charger is not None and charger_is_active(charger)
-                    and charger.get("kind") in ("on_off", "variable_current")):
-                self._grants.pop(charger_id, None)
-                pending = self._start_pending | self._current_pending | self._stop_pending
-                if charger_id in (self._start_pending | self._current_pending):
-                    self._stop_requested.add(charger_id)
-                elif charger_id not in pending and pending and self._lock.locked() and request_id not in self._urgent_stop_requests:
-                    switch = self._switch(self.runtime.hass, charger.get("control_entity"))
-                    power = number(self.runtime.hass, charger.get("power_entity"),
-                                   "power", datetime.now(timezone.utc))
-                    if switch is not None and (switch.state == "on" or (
-                            power.quality == "ok" and power.value > stop_power_limit(charger))):
-                        self._urgent_stop_requests.add(request_id)
-                        # Dispatch only; the ordinary serialized path still
-                        # owns independent confirmation and Pause persistence.
-                        await self._protective_stop(charger, context)
+            await self._prepare_stop_preemption(charger_id, request_id, stop_decision, context)
         lock_started = perf_counter()
         async with self._lock:
             self.runtime._record_performance("command_lock_wait", lock_started)
