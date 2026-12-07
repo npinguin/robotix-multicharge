@@ -1,10 +1,10 @@
 {
-  "status": "PREPARED_FOR_TEST",
+  "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
   "expected_tag": "v0.1.48",
   "precompile": false,
   "qualification_scope": "Complete PR #57 consolidation: native entity lifecycle, one measured finite-goal planner/executor balance, protected physical readback, declared electrical validation, civil-day and archive finance integrity, owner validation/runtime separation, obsolete internal protocol retirement and shared finance formatting. Existing six views, all owner functionality, settings, IDs, receipts and native authority retained. Observable behavior-based regression and exact package/HA/browser/rollback qualification.",
-  "limitations": "TEST candidate prepared, not authorization to publish or STABLE approval. Actual Wessels registry/consumer review, Save/reopen/reboot, HA 2026.12.0 and iPhone/iPad Safari, provider/EVSE, financial reconciliation, Recorder/Store performance and endurance remain field acceptance. Restore matching native pre-upgrade HA backup with exact v0.1.47; no code-only downgrade or mixed Stores.",
+  "limitations": "Owner GO 7 December 2026: v0.1.48 Community HACS TEST only, not STABLE approval. Actual Wessels registry/consumer review, Save/reopen/reboot, HA 2026.12.0 and iPhone/iPad Safari, provider/EVSE, financial reconciliation, Recorder/Store performance and endurance remain field acceptance. Restore matching native pre-upgrade HA backup with exact v0.1.47; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
     "tag": "v0.1.47",
     "source_sha": "763e599cbe6fce9b4d734ef4902b7981bc3b8573",
