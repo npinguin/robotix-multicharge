@@ -1358,6 +1358,77 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
             rt.notify()
         self.assertEqual(rt.period_costs, {})
 
+    async def test_previous_live_day_is_not_complete_after_midnight(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        at = datetime(2026, 11, 23, 0, 1, tzinfo=timezone.utc)
+        previous = "2026-11-22"
+        cutoff = at-timedelta(minutes=2)
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._daily_costs[previous] = row
+        rt._cost_time_zone = "UTC"
+        rt._session_cost_identity = rt._current_session_cost_identity()
+        rt._cost_snapshot_at = cutoff
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        selected = cutoff.date()
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={})):
+            response = await rt.read_finance_period(selected, selected)
+            self.assertEqual(response["period_costs"]["controller"]["site"]["selected"]["quality"],
+                             "history_pending")
+            self.assertIsNone(response["period_costs"]["controller"]["site"]["selected"]["cost"])
+            rt._closed_cost_days.add(previous)
+            response = await rt.read_finance_period(selected, selected)
+            self.assertEqual(response["period_costs"]["controller"]["site"]["selected"]["cost"], 0.25)
+
+    async def test_finance_conflict_not_reintroduced_by_hourly_query(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC", components={"recorder"}))
+        at = datetime(2026, 11, 23, 12, tzinfo=timezone.utc)
+        day = "2026-11-22"
+        first = datetime(2026, 11, 22, tzinfo=timezone.utc)
+        last = first + timedelta(days=1)
+        keys = list(module.hour_slices(first, last))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._cost_time_zone = "UTC"
+        rt._daily_costs[day] = row
+        rt._archive_partial[day] = {keys[1]: row}
+        rt._archive_pending[day] = {"start": first, "end": last, "projections": {keys[0]: row}}
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={keys[0]: row, keys[1]: row})):
+            result = await rt.read_finance_period(first.date(), first.date())
+        hourly = result["finance_hourly"]["period_costs"]["controller"]["site"]
+        self.assertIsNone(hourly[keys[0]]["cost"])
+        self.assertEqual(hourly[keys[0]]["quality"], "history_pending")
+        self.assertEqual(hourly[keys[1]]["cost"], 0.25)
+        self.assertIsNone(result["period_costs"]["controller"]["site"]["selected"]["cost"])
+        self.assertEqual(rt._archive_pending[day]["projections"], {keys[0]: row})
+
     async def test_current_finance_period_keeps_actual_evidence_cutoff_and_rejects_stale_identity(self):
         from multicharge_runtime_test import runtime as module
         from multicharge_runtime_test.history import _cost_bucket

@@ -119,6 +119,38 @@ def rig(*, owner="multicharge", commissioned=True, group_kw=4.0,
 
 
 class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_finite_goal_balance_is_shared_and_rejects_missing_budget_duration(self):
+        from unittest.mock import patch
+        rt, _, services = rig()
+        executor = rt.executor
+        asset = rt.configuration["assets"][0]
+        charger = rt.configuration["chargers"][0]
+        at = datetime.now(timezone.utc)
+        with patch.object(executor, "measured_intent_usage",
+                          return_value={"energy_kwh": 0.4, "duration_minutes": 30, "budget_amount": 0.3}):
+            remaining, issue = executor._remaining_finite_goal(asset, charger, None, at)
+            self.assertIsNone(issue)
+            self.assertAlmostEqual(remaining[0], 0.6)
+            asset.pop("requested_kwh")
+            asset["requested_duration_minutes"] = 20
+            self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
+                             (None, "TARGET_ALREADY_MET"))
+            asset.pop("requested_duration_minutes")
+            asset.update(requested_budget_amount=1, requested_budget_currency="EUR")
+            remaining, issue = executor._remaining_finite_goal(asset, charger, None, at)
+            self.assertIsNone(issue)
+            self.assertAlmostEqual(remaining[2], 0.7)
+            self.assertEqual(remaining[3], 1410)
+        with patch.object(executor, "measured_intent_usage",
+                          return_value={"budget_amount": 0.3, "duration_minutes": None}):
+            self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
+                             (None, "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"))
+        with patch.object(executor, "measured_intent_usage",
+                          return_value={"budget_amount": 0.3, "duration_minutes": 1440}):
+            self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
+                             (None, "TARGET_ALREADY_MET"))
+        self.assertEqual(services.calls, [])
+
     async def test_native_energy_dashboard_power_sources_monitor_and_bound_solar(self):
         """HA W/kW native PV, home, grid and prices need no Robotix templates."""
         rt, sources, calls = rig(mode="Solar")

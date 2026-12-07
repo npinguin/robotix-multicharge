@@ -264,6 +264,10 @@ class MultiChargeRuntime:
         return {day for day, pieces in self._archive_partial.items()
                 if day in days and len(pieces) < len(hour_slices(*days[day]))}
 
+    def _pending_day_matches(self, day, bounds):
+        pending = self._archive_pending.get(day)
+        return pending is not None and (pending["start"], pending["end"]) == bounds
+
     async def read_finance_period(self, first_day, last_day):
         """One bounded read projection using existing daily/native-statistic evidence.
 
@@ -278,9 +282,15 @@ class MultiChargeRuntime:
         cfg = deepcopy(self.configuration)
         bindings = deepcopy(self.power_bindings)
         receipts = self.executor.completed_sessions()
-        available = ({day: deepcopy(row) for day, row in self._daily_costs.items()
-                      if day in days} if self._cost_time_zone == zone else {})
         today = next(reversed(civil_cost_days(at, zone)))
+        same_zone = self._cost_time_zone == zone
+        # The previous live snapshot can still be in memory just after
+        # midnight. Only the closed/backfill lifecycle qualifies an old day.
+        available = ({day: deepcopy(row) for day, row in self._daily_costs.items()
+                      if day in days and (day == today or day in self._closed_cost_days
+                          or day in self._archive_partial
+                          or self._pending_day_matches(day, days[day]))}
+                     if same_zone else {})
         # The daily projection is a snapshot, not a live meter. Never stretch
         # its observation boundary to the later browser request time or reuse
         # an earlier session/configuration identity as a current total.
@@ -291,7 +301,7 @@ class MultiChargeRuntime:
                 available.pop(today)
             else:
                 days[today] = (days[today][0], cutoff)
-        incomplete_days = self._incomplete_finance_days(days)
+        incomplete_days = self._incomplete_finance_days(days) if same_zone else set()
         # Observed and pending/partial original projections take precedence.
         # A checked but wholly unobserved day is not permanent negative
         # evidence: an explicit query may discover restored native statistics.
@@ -299,7 +309,8 @@ class MultiChargeRuntime:
         missing = [
             day for day in days if day != today and (
                 day not in available or (
-                    day not in self._archive_pending and day not in self._archive_partial
+                    not self._pending_day_matches(day, days[day])
+                    and not (same_zone and day in self._archive_partial)
                     and available[day]["controller"]["site"]["observed_seconds"] <= 0
                 )
             )
@@ -327,6 +338,8 @@ class MultiChargeRuntime:
                     available[day] = merge_slices(pieces)
                     if len(pieces) != len(slices):
                         incomplete_days.add(day)
+                    else:
+                        incomplete_days.discard(day)
         if not self.active or identity != self._current_session_cost_identity():
             raise ValueError("financial snapshot changed; retry")
         keys = list(days)
@@ -364,10 +377,16 @@ class MultiChargeRuntime:
                     single_archive = await read_archive(
                         self.hass, self.statistics_namespace, {day: (first, last)},
                         cfg, bindings, receipts)
-                raw = {**(single_archive or {}), **self._archive_partial.get(day, {})}
-                pending = self._archive_pending.get(day)
-                if pending and pending.get("start") == first and pending.get("end") == last:
-                    raw.update(pending["projections"])
+                if same_zone and day in self._archive_partial:
+                    # Backfill/readback already reconciled these pieces.
+                    # In particular, a known conflicting slice is absent;
+                    # neither its native readback nor pending original may
+                    # be reintroduced by the hourly chart.
+                    raw = dict(self._archive_partial[day])
+                else:
+                    raw = dict(single_archive or {})
+                    if self._pending_day_matches(day, (first, last)):
+                        raw.update(self._archive_pending[day]["projections"])
             if not self.active or identity != self._current_session_cost_identity():
                 raise ValueError("financial snapshot changed; retry")
             raw = {key: value for key, value in raw.items() if key in hours}
@@ -558,6 +577,10 @@ class MultiChargeRuntime:
                             _LOGGER.exception("Native charging cost retention unavailable")
                 else:
                     self._closed_cost_days.add(missing)
+        # Archive write-ahead persistence can yield to a settings/session
+        # change. Never republish an older identity after that boundary.
+        if not self.active or identity != self._current_session_cost_identity():
+            return
         self.period_costs = civil_period_costs(days, self._daily_costs,
             incomplete_days=self._incomplete_finance_days(days),
             entry_created_at=self.config_entry_created_at)

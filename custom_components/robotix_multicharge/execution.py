@@ -1461,6 +1461,37 @@ class NativeSwitchExecutor:
             return "MANUAL_DURATION_LIMIT_INVALID"
         return None
 
+    def _remaining_finite_goal(self, asset, charger, due, at):
+        """One measured finite-intent balance for admission and session adoption.
+
+        The fourth value is the remaining cumulative budget safety duration.
+        Explicit temporary resident goals do not consume the saved Asset intent.
+        """
+        energy = asset.get("requested_kwh")
+        duration = asset.get("requested_duration_minutes")
+        budget = asset.get("requested_budget_amount")
+        budget_minutes = 24 * 60
+        progress = self.measured_intent_usage(asset, charger, due, at)
+        if budget is not None:
+            if progress.get("budget_amount") is None or progress.get("duration_minutes") is None:
+                return None, "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
+            budget = max(0.0, budget - progress["budget_amount"])
+            budget_minutes = max(0.0, budget_minutes - progress["duration_minutes"])
+            if (budget <= 0.000001 or budget_minutes <= 0
+                    or self.intent_completed(asset, charger, due)):
+                return None, "TARGET_ALREADY_MET"
+        if energy is not None:
+            if progress["energy_kwh"] is None:
+                return None, "ASSET_MEASURED_PROGRESS_UNAVAILABLE"
+            energy = max(0, energy - progress["energy_kwh"])
+        if duration is not None:
+            if progress["duration_minutes"] is None:
+                return None, "ASSET_DURATION_PROGRESS_UNAVAILABLE"
+            duration = max(0, duration - progress["duration_minutes"])
+            if duration <= 0:
+                return None, "TARGET_ALREADY_MET"
+        return (energy, duration, budget, budget_minutes), None
+
     def _admit_start(self, charger, at, *, planned=False, target_current=None,
                      manual_request=None, plan_slot=None, own_intent=False,
                      energized=False):
@@ -1548,28 +1579,10 @@ class NativeSwitchExecutor:
                 )
                 if due is None:
                     return error
-            progress = self.measured_intent_usage(asset, charger, due, at)
-            if money is not None:
-                if progress.get("budget_amount") is None:
-                    return "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
-                money = max(0.0, money - progress["budget_amount"])
-                # An indicative euro budget cannot grant unlimited charging
-                # at free/negative prices. Per-intent physical running time
-                # remains bounded across all earlier confirmed sessions.
-                if (money <= 0.000001
-                        or progress["duration_minutes"] >= 24 * 60
-                        or self.intent_completed(asset, charger, due)):
-                    return "TARGET_ALREADY_MET"
-            if amount is not None:
-                if progress["energy_kwh"] is None:
-                    return "ASSET_MEASURED_PROGRESS_UNAVAILABLE"
-                amount = max(0, amount - progress["energy_kwh"])
-            if duration is not None:
-                if progress["duration_minutes"] is None:
-                    return "ASSET_DURATION_PROGRESS_UNAVAILABLE"
-                duration = max(0, duration - progress["duration_minutes"])
-                if duration <= 0:
-                    return "TARGET_ALREADY_MET"
+            remaining, issue = self._remaining_finite_goal(asset, charger, due, at)
+            if issue:
+                return issue
+            amount, duration, money, _ = remaining
         if (charger["kind"] == "variable_current" or ctl.get("phase_limits_a")
                 or charger.get("circuit_id")) and charger.get("phase_count") not in (1, 2, 3):
             return "PHYSICAL_PHASES_UNVERIFIED"
@@ -2405,22 +2418,12 @@ class NativeSwitchExecutor:
             if resident and manual_request is not None:
                 intent_key = self._inflight[asset["id"]]
             if manual_request is None and (explicit_energy is not None or duration is not None or budget is not None):
-                progress = self.measured_intent_usage(asset, charger, due, now)
-                if budget is not None:
-                    if progress.get("budget_amount") is None or progress.get("duration_minutes") is None:
-                        return "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
-                    budget = max(0.0, budget - progress["budget_amount"])
-                    budget_minutes = max(0.0, budget_minutes - progress["duration_minutes"])
-                    if budget <= 0.000001 or budget_minutes <= 0:
-                        return "TARGET_ALREADY_MET"
-                if explicit_energy is not None:
-                    if progress["energy_kwh"] is None:
-                        return "ASSET_MEASURED_PROGRESS_UNAVAILABLE"
-                    explicit_energy = max(0, explicit_energy - progress["energy_kwh"])
-                if duration is not None:
-                    if progress["duration_minutes"] is None:
-                        return "ASSET_DURATION_PROGRESS_UNAVAILABLE"
-                    duration = max(0, duration - progress["duration_minutes"])
+                remaining, issue = self._remaining_finite_goal(asset, charger, due, now)
+                if issue:
+                    return issue
+                explicit_energy, duration, budget, budget_minutes = remaining
+                if explicit_energy is not None and explicit_energy <= 0:
+                    return "TARGET_ALREADY_MET"
         soc_target = (
             asset.get("target_soc")
             if (asset is not None and explicit_energy is None
