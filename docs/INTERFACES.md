@@ -8,6 +8,10 @@ The existing native dashboard plan response adds `display_only_sources`: the sam
 
 The existing executor uses one remaining finite-goal balance for START and session adoption, preserving measured receipts, budget duration, and manual intent isolation. Exhausted/unqualified adoption follows the existing protective STOP path; pre-lock STOP dispatch is distinct from serialized confirmation and persistence. The existing native and dashboard finance projections share retained civil-day eligibility. A prior live snapshot is not promoted to a complete historic day, known conflicting archive pieces remain excluded from hourly results, and stale identity after archive persistence cannot republish current totals. No change to public schema, physical writer, native IDs, or persistent formats.
 
+## Shared finite goals, electrical authority and modulation boundaries — 7 December 2026
+
+The existing runtime reuses the executor's measured finite-intent balance for planning and preserves zero-demand projections for exhausted goals. Static validation derives a declared phase count from explicit phase identifiers before checking the saved power envelope; unselected wiring remains unverified. The one physical executor separates native binding/peer capacity observations, modulation admission and the serialized modulation transaction from START/STOP orchestration. Failed protective STOP dispatch is distinguished from a delivered request, never physical confirmation. Native owners, existing locks, grants, receipts, settings, persistent formats and public API remain unchanged.
+
 ## Governing functional baseline
 
 The [approved functional baseline](FUNCTIONAL_SPECIFICATION.md#approved-functional-baseline--24-november-2026) is authoritative for the four Charger projections, activation, progressive context and ownership. It supersedes older commissioning/certification requirements below where inconsistent. Preserve existing native contracts and derive states in the existing runtime, not in a second model/store.

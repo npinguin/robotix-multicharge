@@ -3685,6 +3685,170 @@ class NativeSwitchExecutor:
                     # owns independent confirmation and Pause persistence.
                     await self._protective_stop(charger, context)
 
+    def _admit_current_change(self, charger, state, current_a, requested_kw, at,
+                              *, plan_slot, active_regulation, resident_adjust):
+        """Apply the existing owned-session and accepted-grant modulation gates."""
+        charger_id = charger["id"]
+        cfg = self.runtime.configuration
+        if state.state != "on" or charger_id not in self._sessions:
+            return None, "CURRENT_CHANGE_REQUIRES_OWNED_SESSION"
+        if charger_id in self._quarantine:
+            return None, "PREVIOUS_COMMAND_UNCONFIRMED"
+        if self._session_stop_reason(charger, at) is not None:
+            return None, "ACTIVE_SESSION_NOT_SAFE_FOR_MODULATION"
+        mode = cfg["controller"]["mode"]
+        previous_current = self._sessions[charger_id].get("target_current_a")
+        if not resident_adjust and self._sessions[charger_id].get("resident_override") and (previous_current is None or current_a > previous_current + 1e-6):
+            return None, "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT"
+        if resident_adjust:
+            asset = next((a for a in cfg["assets"] if a["id"] == charger.get("asset")), None)
+            if asset and asset.get("max_charge_kw") is not None and requested_kw > asset["max_charge_kw"] + 1e-9:
+                return None, "ASSET_POWER_CAP_REQUIRES_MODULATION"
+        if mode != "Force Charge" and not resident_adjust:
+            if mode not in ("Automatic", "Solar", "Economy", "Ready By"):
+                return None, "MODE_REQUIRES_PHYSICAL_STOP"
+            granted = plan_slot if active_regulation else self._grants.get(charger_id)
+            authorized = (self._active_grant_is_current(granted, at)
+                          if active_regulation else self._grant_is_current(granted, at))
+            if (previous_current is None
+                    or (current_a > previous_current + 1e-6
+                        and (not authorized or granted.current_a is None
+                             or (not active_regulation
+                                 and current_a > granted.current_a + 1e-6)))):
+                return None, "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT"
+        cable = self._connection(charger, at)
+        if cable.quality != "ok" or cable.value is not True:
+            return None, "PHYSICAL_CONNECTION_UNVERIFIED"
+        effective_slot = plan_slot or self._accepted.get(charger_id, {}).get("_slot")
+        reason = self._physical_budget(charger, at, requested_kw, current_a,
+                                       plan_slot=effective_slot,
+                                       reserve_minima=active_regulation)
+        if reason:
+            return None, reason
+        return effective_slot, None
+
+    async def _execute_current_change(self, charger, state, current_a, requested_kw, at,
+                                      *, context, request_id, plan_slot, active_regulation,
+                                      resident_adjust, adjusted_session, adjust_configuration,
+                                      readback_seconds, result):
+        """Run one serialized modulation transaction with independent readback.
+
+        Called only under the existing executor lock. The originating command
+        still owns outcome publication; this phase owns current pending/cleanup.
+        """
+        charger_id = charger["id"]
+        entity = charger["control_entity"]
+        action = "set_current"
+        effective_slot, issue = self._admit_current_change(
+            charger, state, current_a, requested_kw, at, plan_slot=plan_slot,
+            active_regulation=active_regulation, resident_adjust=resident_adjust,
+        )
+        if issue:
+            return result("rejected", issue)
+        readback_started = None
+
+        def record_readback():
+            nonlocal readback_started
+            if readback_started is not None:
+                self.runtime._record_performance("command_set_current_readback_wait", readback_started)
+                readback_started = None
+
+        self._current_pending.add(charger_id)
+        try:
+            self._publish(charger_id, request_id, action, "requested", "REQUESTED", at)
+            try:
+                await self._set_native_current(charger, current_a, context)
+            except Exception as exc:
+                await self._protective_stop(charger, context)
+                return result("execution_unknown",
+                              "NATIVE_CURRENT_SERVICE_EXCEPTION:" + type(exc).__name__,
+                              service_sent=True)
+            readback_started = perf_counter()
+            deadline = asyncio.get_running_loop().time() + readback_seconds
+            while True:
+                now = datetime.now(timezone.utc)
+                current_problem, kw = self._requested_current(self.effective_charger(charger), current_a, now)
+                latest_switch = self._switch(self.runtime.hass, entity)
+                latest_cable = self._connection(charger, now)
+                issue = ("STOP_REQUESTED_DURING_CURRENT_CHANGE"
+                         if charger_id in self._stop_requested else
+                         "CONTROL_STATE_UNVERIFIED" if not self._persistence_verified else
+                         "NATIVE_SWITCH_STATE_CHANGED_DURING_START" if resident_adjust and (latest_switch is None or latest_switch.state != "on") else
+                         "PHYSICAL_CONNECTION_UNVERIFIED" if resident_adjust and (latest_cable.quality != "ok" or latest_cable.value is not True) else
+                         "CONFIGURATION_CHANGED_DURING_START" if resident_adjust and not plan_authority_unchanged(adjust_configuration, self.runtime.configuration) else
+                         self._session_stop_reason(charger, now) or
+                         (self._session_stop_reason(charger, now, candidate=adjusted_session) if resident_adjust else None) or current_problem
+                         or self._physical_budget(self.effective_charger(charger), now, kw, current_a,
+                                                  plan_slot=effective_slot,
+                                                  reserve_minima=active_regulation))
+                if issue:
+                    record_readback()
+                    protective = await self._protective_stop(charger, context)
+                    return result("execution_unknown", issue
+                                  + (";PROTECTIVE_STOP_SENT" if protective
+                                     else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
+                if self._current_confirmed(charger, current_a, at):
+                    record_readback()
+                    confirmed_at = datetime.now(timezone.utc)
+                    if effective_slot is not None and (
+                            confirmed_at >= effective_slot.end
+                            or not self._slot_tariff_is_current(
+                                effective_slot, confirmed_at,
+                                self._grant_prices if not active_regulation and plan_slot is not None
+                                else self._accepted.get(charger_id, {}).get("_prices", ()),
+                            )):
+                        protective = await self._protective_stop(charger, context)
+                        return result("execution_unknown", "GRANT_EXPIRED_OR_CHANGED_DURING_READBACK" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                      service_sent=True)
+                    if resident_adjust:
+                        self._sessions[charger_id] = adjusted_session
+                    self._sessions[charger_id]["target_current_a"] = current_a
+                    if (not self._record_accepted_current(charger, current_a, confirmed_at)
+                            or not await self.runtime.persist_control_state()):
+                        self._persistence_verified = False
+                        protective = await self._protective_stop(charger, context)
+                        return result("execution_unknown",
+                                      "CURRENT_HISTORY_NOT_PERSISTED" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                      service_sent=True)
+                    if resident_adjust:
+                        # The checkpoint write yielded after physical readback. A
+                        # concurrent STOP or changed physical evidence wins.
+                        checked_at = datetime.now(timezone.utc)
+                        latest_switch = self._switch(self.runtime.hass, entity)
+                        unsafe, limit, issue = self._active_safety(self.effective_charger(charger), checked_at)
+                        if not plan_authority_unchanged(adjust_configuration, self.runtime.configuration):
+                            issue = "CONFIGURATION_CHANGED_DURING_START"
+                        if latest_switch is None or latest_switch.state != "on":
+                            issue = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
+                        if unsafe or limit or issue or charger_id in self._stop_requested:
+                            protective = await self._protective_stop(charger, context)
+                            return result("execution_unknown", (issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE")
+                                          + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                          service_sent=True)
+                    out = result("confirmed", ("INDEPENDENT_CURRENT_READBACK" if charger.get("current_readback_entity")
+                        else "NATIVE_SETPOINT_AND_POWER_READBACK"),
+                        observed_at=datetime.now(timezone.utc),
+                        measured_kw=number(self.runtime.hass,
+                            charger.get("power_entity"), "power",
+                            datetime.now(timezone.utc)).value, service_sent=True)
+                    return out
+                if asyncio.get_running_loop().time() >= deadline:
+                    record_readback()
+                    protective = await self._protective_stop(charger, context)
+                    return result("execution_unknown", "CURRENT_READBACK_TIMEOUT" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                  service_sent=True)
+                await asyncio.sleep(0.25)
+        except asyncio.CancelledError:
+            record_readback()
+            protective = await self._protective_stop(charger, context)
+            result("execution_unknown", "CURRENT_COMMAND_CANCELLED"
+                   + (";PROTECTIVE_STOP_SENT" if protective
+                      else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
+            raise
+        finally:
+            self._current_pending.discard(charger_id)
+            self._stop_requested.discard(charger_id)
+
     async def _execute_once(self, charger_id, action, request_id, *, context,
                             readback_seconds, current_a, plan_slot, manual_request,
                             active_regulation, completion, stop_decision):
@@ -3922,136 +4086,14 @@ class NativeSwitchExecutor:
                 elif action == "set_current" or (resident_start and current_a is not None):
                     return result("rejected", "ON_OFF_CANNOT_MODULATE")
             if action == "set_current":
-                if state.state != "on" or charger_id not in self._sessions:
-                    return result("rejected", "CURRENT_CHANGE_REQUIRES_OWNED_SESSION")
-                if charger_id in self._quarantine:
-                    return result("rejected", "PREVIOUS_COMMAND_UNCONFIRMED")
-                if self._session_stop_reason(charger, at) is not None:
-                    return result("rejected", "ACTIVE_SESSION_NOT_SAFE_FOR_MODULATION")
-                mode = cfg["controller"]["mode"]
-                previous_current = self._sessions[charger_id].get("target_current_a")
-                if not resident_adjust and self._sessions[charger_id].get("resident_override") and (previous_current is None or current_a > previous_current + 1e-6):
-                    return result("rejected", "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT")
-                if resident_adjust:
-                    asset = next((a for a in cfg["assets"] if a["id"] == charger.get("asset")), None)
-                    if asset and asset.get("max_charge_kw") is not None and requested_kw > asset["max_charge_kw"] + 1e-9:
-                        return result("rejected", "ASSET_POWER_CAP_REQUIRES_MODULATION")
-                if mode != "Force Charge" and not resident_adjust:
-                    if mode not in ("Automatic", "Solar", "Economy", "Ready By"):
-                        return result("rejected", "MODE_REQUIRES_PHYSICAL_STOP")
-                    granted = plan_slot if active_regulation else self._grants.get(charger_id)
-                    authorized = (self._active_grant_is_current(granted, at)
-                                  if active_regulation else self._grant_is_current(granted, at))
-                    if (previous_current is None
-                            or (current_a > previous_current + 1e-6
-                                and (not authorized or granted.current_a is None
-                                     or (not active_regulation
-                                         and current_a > granted.current_a + 1e-6)))):
-                        return result("rejected", "CURRENT_INCREASE_REQUIRES_ACCEPTED_SLOT")
-                cable = self._connection(charger, at)
-                if cable.quality != "ok" or cable.value is not True:
-                    return result("rejected", "PHYSICAL_CONNECTION_UNVERIFIED")
-                effective_slot = plan_slot or self._accepted.get(charger_id, {}).get("_slot")
-                reason = self._physical_budget(charger, at, requested_kw, current_a,
-                                               plan_slot=effective_slot,
-                                               reserve_minima=active_regulation)
-                if reason:
-                    return result("rejected", reason)
-                self._current_pending.add(charger_id)
-                try:
-                    self._publish(charger_id, request_id, action, "requested", "REQUESTED", at)
-                    try:
-                        await self._set_native_current(charger, current_a, context)
-                    except Exception as exc:
-                        await self._protective_stop(charger, context)
-                        return result("execution_unknown",
-                                      "NATIVE_CURRENT_SERVICE_EXCEPTION:" + type(exc).__name__,
-                                      service_sent=True)
-                    readback_started = perf_counter()
-                    deadline = asyncio.get_running_loop().time() + readback_seconds
-                    while True:
-                        now = datetime.now(timezone.utc)
-                        current_problem, kw = self._requested_current(self.effective_charger(charger), current_a, now)
-                        latest_switch = self._switch(self.runtime.hass, entity)
-                        latest_cable = self._connection(charger, now)
-                        issue = ("STOP_REQUESTED_DURING_CURRENT_CHANGE"
-                                 if charger_id in self._stop_requested else
-                                 "CONTROL_STATE_UNVERIFIED" if not self._persistence_verified else
-                                 "NATIVE_SWITCH_STATE_CHANGED_DURING_START" if resident_adjust and (latest_switch is None or latest_switch.state != "on") else
-                                 "PHYSICAL_CONNECTION_UNVERIFIED" if resident_adjust and (latest_cable.quality != "ok" or latest_cable.value is not True) else
-                                 "CONFIGURATION_CHANGED_DURING_START" if resident_adjust and not plan_authority_unchanged(adjust_configuration, self.runtime.configuration) else
-                                 self._session_stop_reason(charger, now) or
-                                 (self._session_stop_reason(charger, now, candidate=adjusted_session) if resident_adjust else None) or current_problem
-                                 or self._physical_budget(self.effective_charger(charger), now, kw, current_a,
-                                                          plan_slot=effective_slot,
-                                                          reserve_minima=active_regulation))
-                        if issue:
-                            record_readback()
-                            protective = await self._protective_stop(charger, context)
-                            return result("execution_unknown", issue
-                                          + (";PROTECTIVE_STOP_SENT" if protective
-                                             else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
-                        if self._current_confirmed(charger, current_a, at):
-                            record_readback()
-                            confirmed_at = datetime.now(timezone.utc)
-                            if effective_slot is not None and (
-                                    confirmed_at >= effective_slot.end
-                                    or not self._slot_tariff_is_current(
-                                        effective_slot, confirmed_at,
-                                        self._grant_prices if not active_regulation and plan_slot is not None
-                                        else self._accepted.get(charger_id, {}).get("_prices", ()),
-                                    )):
-                                protective = await self._protective_stop(charger, context)
-                                return result("execution_unknown", "GRANT_EXPIRED_OR_CHANGED_DURING_READBACK" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
-                                              service_sent=True)
-                            if resident_adjust:
-                                self._sessions[charger_id] = adjusted_session
-                            self._sessions[charger_id]["target_current_a"] = current_a
-                            if (not self._record_accepted_current(charger, current_a, confirmed_at)
-                                    or not await self.runtime.persist_control_state()):
-                                self._persistence_verified = False
-                                protective = await self._protective_stop(charger, context)
-                                return result("execution_unknown",
-                                              "CURRENT_HISTORY_NOT_PERSISTED" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
-                                              service_sent=True)
-                            if resident_adjust:
-                                # The checkpoint write yielded after physical readback. A
-                                # concurrent STOP or changed physical evidence wins.
-                                checked_at = datetime.now(timezone.utc)
-                                latest_switch = self._switch(self.runtime.hass, entity)
-                                unsafe, limit, issue = self._active_safety(self.effective_charger(charger), checked_at)
-                                if not plan_authority_unchanged(adjust_configuration, self.runtime.configuration):
-                                    issue = "CONFIGURATION_CHANGED_DURING_START"
-                                if latest_switch is None or latest_switch.state != "on":
-                                    issue = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
-                                if unsafe or limit or issue or charger_id in self._stop_requested:
-                                    protective = await self._protective_stop(charger, context)
-                                    return result("execution_unknown", (issue or limit or "STOP_REQUESTED_DURING_CURRENT_CHANGE")
-                                                  + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
-                                                  service_sent=True)
-                            out = result("confirmed", ("INDEPENDENT_CURRENT_READBACK" if charger.get("current_readback_entity")
-                                else "NATIVE_SETPOINT_AND_POWER_READBACK"),
-                                observed_at=datetime.now(timezone.utc),
-                                measured_kw=number(self.runtime.hass,
-                                    charger.get("power_entity"), "power",
-                                    datetime.now(timezone.utc)).value, service_sent=True)
-                            return out
-                        if asyncio.get_running_loop().time() >= deadline:
-                            record_readback()
-                            protective = await self._protective_stop(charger, context)
-                            return result("execution_unknown", "CURRENT_READBACK_TIMEOUT" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
-                                          service_sent=True)
-                        await asyncio.sleep(0.25)
-                except asyncio.CancelledError:
-                    record_readback()
-                    protective = await self._protective_stop(charger, context)
-                    result("execution_unknown", "CURRENT_COMMAND_CANCELLED"
-                           + (";PROTECTIVE_STOP_SENT" if protective
-                              else ";PROTECTIVE_STOP_UNCONFIRMED"), service_sent=True)
-                    raise
-                finally:
-                    self._current_pending.discard(charger_id)
-                    self._stop_requested.discard(charger_id)
+                return await self._execute_current_change(
+                    charger, state, current_a, requested_kw, at,
+                    context=context, request_id=request_id, plan_slot=plan_slot,
+                    active_regulation=active_regulation, resident_adjust=resident_adjust,
+                    adjusted_session=adjusted_session,
+                    adjust_configuration=adjust_configuration if resident_adjust else None,
+                    readback_seconds=readback_seconds, result=result,
+                )
             try:
                 if action == "start":
                     start_configuration = deepcopy(cfg)
