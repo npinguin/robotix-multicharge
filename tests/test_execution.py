@@ -160,6 +160,39 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executor.session_snapshot(), {})
         self.assertEqual(services.calls, [])
 
+    async def test_planner_and_executor_share_finite_budget_and_duration_evidence(self):
+        from unittest.mock import patch
+        rt, _, services = rig(mode="Automatic")
+        asset = rt.configuration["assets"][0]
+        charger = rt.configuration["chargers"][0]
+        at = datetime.now(timezone.utc)
+        asset.pop("requested_kwh")
+        asset.update(requested_budget_amount=1, requested_budget_currency="EUR")
+        with patch.object(rt.executor, "measured_intent_usage",
+                          return_value={"budget_amount": 0.3, "duration_minutes": None}):
+            rt.refresh(at)
+            self.assertEqual(rt.excluded["evse"], "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
+            self.assertEqual(rt.executor._admit_start(charger, at, planned=True),
+                             "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
+        with patch.object(rt.executor, "measured_intent_usage",
+                          return_value={"budget_amount": 0.3, "duration_minutes": 1440}):
+            balance, issue = rt.executor._remaining_finite_goal(
+                asset, charger, None, at, for_plan=True)
+            self.assertIsNone(issue)
+            self.assertEqual(balance[2:], (0.0, 0.0))
+            rt.refresh(at)
+            self.assertFalse(rt.assessment.plan.slots)
+        asset.pop("requested_budget_amount")
+        asset.pop("requested_budget_currency")
+        asset["requested_duration_minutes"] = 20
+        with patch.object(rt.executor, "measured_intent_usage",
+                          return_value={"duration_minutes": 20}):
+            rt.refresh(at)
+            self.assertFalse(rt.assessment.plan.slots)
+            self.assertEqual(rt.executor._remaining_finite_goal(
+                asset, charger, None, at, for_plan=True)[0][:2], (0.0, None))
+        self.assertEqual(services.calls, [])
+
     async def test_native_energy_dashboard_power_sources_monitor_and_bound_solar(self):
         """HA W/kW native PV, home, grid and prices need no Robotix templates."""
         rt, sources, calls = rig(mode="Solar")

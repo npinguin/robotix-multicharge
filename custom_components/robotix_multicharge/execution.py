@@ -1461,11 +1461,13 @@ class NativeSwitchExecutor:
             return "MANUAL_DURATION_LIMIT_INVALID"
         return None
 
-    def _remaining_finite_goal(self, asset, charger, due, at):
-        """One measured finite-intent balance for admission and session adoption.
+    def _remaining_finite_goal(self, asset, charger, due, at, *, for_plan=False):
+        """One measured finite-intent balance for planning and execution.
 
         The fourth value is the remaining cumulative budget safety duration.
-        Explicit temporary resident goals do not consume the saved Asset intent.
+        A plan projects completed finite goals as zero demand; physical START
+        and adoption reject completed goals. Explicit resident overrides do
+        not consume the saved Asset intent.
         """
         energy = asset.get("requested_kwh")
         duration = asset.get("requested_duration_minutes")
@@ -1477,7 +1479,10 @@ class NativeSwitchExecutor:
                 return None, "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
             budget = max(0.0, budget - progress["budget_amount"])
             budget_minutes = max(0.0, budget_minutes - progress["duration_minutes"])
-            if (budget <= 0.000001 or budget_minutes <= 0
+            if for_plan:
+                if budget_minutes <= 0:
+                    budget = 0.0
+            elif (budget <= 0.000001 or budget_minutes <= 0
                     or self.intent_completed(asset, charger, due)):
                 return None, "TARGET_ALREADY_MET"
         if energy is not None:
@@ -1489,7 +1494,11 @@ class NativeSwitchExecutor:
                 return None, "ASSET_DURATION_PROGRESS_UNAVAILABLE"
             duration = max(0, duration - progress["duration_minutes"])
             if duration <= 0:
-                return None, "TARGET_ALREADY_MET"
+                if for_plan:
+                    # ChargeDemand only permits a positive duration.
+                    energy, duration = 0.0, None
+                else:
+                    return None, "TARGET_ALREADY_MET"
         return (energy, duration, budget, budget_minutes), None
 
     def _admit_start(self, charger, at, *, planned=False, target_current=None,
@@ -3964,8 +3973,8 @@ class NativeSwitchExecutor:
                                         self._grant_prices if not active_regulation and plan_slot is not None
                                         else self._accepted.get(charger_id, {}).get("_prices", ()),
                                     )):
-                                await self._protective_stop(charger, context)
-                                return result("execution_unknown", "GRANT_EXPIRED_OR_CHANGED_DURING_READBACK;PROTECTIVE_STOP_SENT",
+                                protective = await self._protective_stop(charger, context)
+                                return result("execution_unknown", "GRANT_EXPIRED_OR_CHANGED_DURING_READBACK" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
                                               service_sent=True)
                             if resident_adjust:
                                 self._sessions[charger_id] = adjusted_session
@@ -3973,9 +3982,9 @@ class NativeSwitchExecutor:
                             if (not self._record_accepted_current(charger, current_a, confirmed_at)
                                     or not await self.runtime.persist_control_state()):
                                 self._persistence_verified = False
-                                await self._protective_stop(charger, context)
+                                protective = await self._protective_stop(charger, context)
                                 return result("execution_unknown",
-                                              "CURRENT_HISTORY_NOT_PERSISTED;PROTECTIVE_STOP_SENT",
+                                              "CURRENT_HISTORY_NOT_PERSISTED" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
                                               service_sent=True)
                             if resident_adjust:
                                 # The checkpoint write yielded after physical readback. A
@@ -4001,8 +4010,8 @@ class NativeSwitchExecutor:
                             return out
                         if asyncio.get_running_loop().time() >= deadline:
                             record_readback()
-                            await self._protective_stop(charger, context)
-                            return result("execution_unknown", "CURRENT_READBACK_TIMEOUT;PROTECTIVE_STOP_SENT",
+                            protective = await self._protective_stop(charger, context)
+                            return result("execution_unknown", "CURRENT_READBACK_TIMEOUT" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
                                           service_sent=True)
                         await asyncio.sleep(0.25)
                 except asyncio.CancelledError:

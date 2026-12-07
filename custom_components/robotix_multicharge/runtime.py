@@ -1053,7 +1053,6 @@ class MultiChargeRuntime:
                 self.forecast_excluded[uid] = "CONNECTION_UNCONFIRMED"
                 continue
             disconnected = cable.quality == "ok" and cable.value is False
-            asset = assets.get(raw.get("asset"))
             if asset is None:
                 self.excluded[uid] = (
                     "DISCONNECTED" if disconnected else "NO_CHARGEABLE_ASSET"
@@ -1120,34 +1119,14 @@ class MultiChargeRuntime:
                 self.excluded[uid] = self.forecast_excluded[uid] = reason
                 continue
             if not soc_based:
-                progress = self.executor.measured_intent_usage(asset, raw, deadline, at)
-                if amount is not None:
-                    if progress["energy_kwh"] is None:
-                        self.excluded[uid] = "ASSET_MEASURED_PROGRESS_UNAVAILABLE"
-                        continue
-                    amount = max(0, amount - progress["energy_kwh"])
-                if budget is not None:
-                    if progress.get("budget_amount") is None:
-                        self.excluded[uid] = "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"
-                        continue
-                    budget = max(0, budget - progress["budget_amount"])
-                    budget_minutes = max(
-                        0.0, 24 * 60 - progress["duration_minutes"],
-                    )
-                    if progress["duration_minutes"] >= 24 * 60:
-                        # A zero-cost or negative-price period cannot become
-                        # an unbounded recurring budget intent.
-                        budget = 0.0
-                if minutes is not None:
-                    if progress["duration_minutes"] is None:
-                        self.excluded[uid] = "ASSET_DURATION_PROGRESS_UNAVAILABLE"
-                        continue
-                    minutes = max(0, minutes - progress["duration_minutes"])
-                    if minutes <= 0:
-                        # ChargeDemand requires strictly positive minutes.
-                        # A completed finite duration is a zero-demand plan,
-                        # never an exception that kills an HA refresh.
-                        amount, minutes = 0.0, None
+                remaining, issue = self.executor._remaining_finite_goal(
+                    asset, raw, deadline, at, for_plan=True,
+                )
+                if issue:
+                    self.excluded[uid] = issue
+                    continue
+                amount, minutes, budget, remaining_minutes = remaining
+                budget_minutes = remaining_minutes if budget is not None else None
             if self.executor.intent_completed(asset, raw, deadline):
                 if soc_based and amount > 0:
                     # An explicitly closed scheduled occurrence must not
