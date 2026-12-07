@@ -18,8 +18,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - name: Install pinned source linter
-        run: python -m pip install ruff==0.14.7
+      - name: Install pinned developer quality tools
+        run: python -m pip install ruff==0.14.7 coverage==7.16.2
       - name: Canonical developer checks
         run: python scripts/dev.py check
       - name: Deterministic source package
