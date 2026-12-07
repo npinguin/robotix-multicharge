@@ -268,6 +268,11 @@ class MultiChargeRuntime:
         pending = self._archive_pending.get(day)
         return pending is not None and (pending["start"], pending["end"]) == bounds
 
+    def _retained_finance_day(self, day, bounds, today):
+        """One lifecycle rule for background and on-demand civil-day evidence."""
+        return (day == today or day in self._closed_cost_days
+                or day in self._archive_partial or self._pending_day_matches(day, bounds))
+
     async def read_finance_period(self, first_day, last_day):
         """One bounded read projection using existing daily/native-statistic evidence.
 
@@ -287,9 +292,7 @@ class MultiChargeRuntime:
         # The previous live snapshot can still be in memory just after
         # midnight. Only the closed/backfill lifecycle qualifies an old day.
         available = ({day: deepcopy(row) for day, row in self._daily_costs.items()
-                      if day in days and (day == today or day in self._closed_cost_days
-                          or day in self._archive_partial
-                          or self._pending_day_matches(day, days[day]))}
+                      if day in days and self._retained_finance_day(day, days[day], today)}
                      if same_zone else {})
         # The daily projection is a snapshot, not a live meter. Never stretch
         # its observation boundary to the later browser request time or reuse
@@ -474,8 +477,7 @@ class MultiChargeRuntime:
         days = civil_cost_days(at, zone)
         today = next(reversed(days))
         self._daily_costs = {day: row for day, row in self._daily_costs.items()
-                             if day in days and (day == today or day in self._closed_cost_days
-                                                 or day in self._archive_pending or day in self._archive_partial)}
+                             if day in days and self._retained_finance_day(day, days[day], today)}
         self._archive_checked_days.intersection_update(days)
         self._closed_cost_days.intersection_update(days)
         self._archive_partial = {day: row for day, row in self._archive_partial.items() if day in days}
@@ -510,6 +512,24 @@ class MultiChargeRuntime:
             self._session_cost_identity = identity
             self.notify()
 
+        await self._recover_cost_archive(days, today, cfg, receipts, identity)
+        if not self.active or identity != self._current_session_cost_identity():
+            return
+        await self._retry_cost_archive(days, cfg, receipts, identity)
+        if not self.active or identity != self._current_session_cost_identity():
+            return
+        await self._backfill_cost_day(days, today, cfg, common, identity)
+        # Archive write-ahead persistence can yield to a settings/session
+        # change. Never republish an older identity after that boundary.
+        if not self.active or identity != self._current_session_cost_identity():
+            return
+        self.period_costs = civil_period_costs(days, self._daily_costs,
+            incomplete_days=self._incomplete_finance_days(days),
+            entry_created_at=self.config_entry_created_at)
+        self.notify()
+
+    async def _recover_cost_archive(self, days, today, cfg, receipts, identity):
+        """Recover one bounded window of existing native statistics."""
         # Recover native statistics in bounded month-sized windows; reconstruct
         # one absent raw civil day per cycle, never query a year of raw states.
         unchecked = [day for day in reversed(days)
@@ -536,10 +556,8 @@ class MultiChargeRuntime:
                         # while waiting for the bounded raw backfill.
                         self._daily_costs[day] = merge_slices(pieces)
 
-        await self._retry_cost_archive(days, cfg, receipts, identity)
-        if not self.active or identity != self._current_session_cost_identity():
-            return
-
+    async def _backfill_cost_day(self, days, today, cfg, common, identity):
+        """Reconstruct at most one older day from exact missing Recorder slices."""
         missing = next((day for day in reversed(days) if day != today
                         and day not in self._closed_cost_days
                         and day not in self._archive_pending
@@ -577,14 +595,6 @@ class MultiChargeRuntime:
                             _LOGGER.exception("Native charging cost retention unavailable")
                 else:
                     self._closed_cost_days.add(missing)
-        # Archive write-ahead persistence can yield to a settings/session
-        # change. Never republish an older identity after that boundary.
-        if not self.active or identity != self._current_session_cost_identity():
-            return
-        self.period_costs = civil_period_costs(days, self._daily_costs,
-            incomplete_days=self._incomplete_finance_days(days),
-            entry_created_at=self.config_entry_created_at)
-        self.notify()
 
     async def _retry_cost_archive(self, days, cfg, receipts, identity):
         """One bounded readback/retry using the original, not revalued, evidence."""

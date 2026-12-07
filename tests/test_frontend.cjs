@@ -19,15 +19,11 @@ for(let index=0;index<scopeList.length;index++){
   // Bound the regex to the actual owning schema. Asset and Charger
   // both use _allowed(source, ...); spanning both falsely reports Asset
   // fields as missing from the Charger when validating against its UX.
-  const assetStart=configurationSource.indexOf("    assets = []");
-  const chargerStart=configurationSource.indexOf("    chargers = []");
-  assert.ok(assetStart>=0&&chargerStart>assetStart,
+  const ownerStart=configurationSource.indexOf("def _normalize_"+scope+"(");
+  const ownerEnd=configurationSource.indexOf("\ndef ",ownerStart+1);
+  assert.ok(ownerStart>=0&&ownerEnd>ownerStart,
     "Owning schema sections must be separately identifiable");
-  const schemaSection=scope==="controller"?
-    configurationSource.slice(0,assetStart):
-    scope==="asset"?
-      configurationSource.slice(assetStart,chargerStart):
-      configurationSource.slice(chargerStart);
+  const schemaSection=configurationSource.slice(ownerStart,ownerEnd);
   const sourceMatch=schemaSection.match(
     new RegExp("_allowed\\("+(scope==="controller"?"ctl":"source")+
       ", \\(([\\s\\S]*?)\\), \""+scope+"\"\\)")
@@ -35,6 +31,12 @@ for(let index=0;index<scopeList.length;index++){
   assert.ok(sourceMatch,"Schema for "+scope+" must be readable");
   const permitted=[...sourceMatch[1].matchAll(/"([a-z][a-z0-9_]*)"/g)]
     .map(match=>match[1]);
+  if(scope==="asset"){
+    assert.ok(sourceMatch[1].includes("*_ASSET_RUNTIME_PREFERENCES"));
+    const preferences=configurationSource.match(/^_ASSET_RUNTIME_PREFERENCES = \(([\s\S]*?)^\)/m);
+    assert.ok(preferences,"Shared Asset runtime preference fields must be readable");
+    permitted.push(...[...preferences[1].matchAll(/"([a-z][a-z0-9_]*)"/g)].map(match=>match[1]));
+  }
   const start=groupSource.indexOf("  "+scope+": [");
   const after=index+1<scopeList.length?
     groupSource.indexOf("  "+scopeList[index+1]+": [",start):

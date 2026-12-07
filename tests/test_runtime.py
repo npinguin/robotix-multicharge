@@ -1358,6 +1358,87 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
             rt.notify()
         self.assertEqual(rt.period_costs, {})
 
+    async def test_finance_archive_write_cannot_republish_stale_current_snapshot(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        at = NOW
+        days = module.civil_cost_days(at, "UTC")
+        today = next(reversed(days))
+        previous = list(days)[-2]
+        hour = next(iter(module.hour_slices(*days[previous])))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        async def change_identity_during_write():
+            rt.executor.session_history_revision += 1
+            rt.notify()
+            return True
+
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={})), patch.object(
+                rt, "read_history", new=AsyncMock(side_effect=[
+                    ([], "MEASURED", {}, [], {}, {today: row}),
+                    ([], "FINANCIAL_DAY", {hour: row}),
+                ])), patch.object(rt, "persist_control_state",
+                                   new=AsyncMock(side_effect=change_identity_during_write)) as persist, patch.object(
+                module, "write_archive") as write:
+            await rt.refresh_session_costs()
+            persist.assert_awaited_once()
+            write.assert_called_once()
+        self.assertIsNone(rt._cost_snapshot_at)
+        self.assertIsNone(rt._session_cost_identity)
+        self.assertEqual(rt.period_costs, {})
+        self.assertEqual(rt._archive_pending[previous]["projections"], {hour: row})
+
+    async def test_finance_query_does_not_reuse_previous_timezone_partial_slices(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels", components={"recorder"}))
+        at = NOW
+        selected = at.date()-timedelta(days=1)
+        day = selected.isoformat()
+        old_days = module.civil_cost_days(at, "UTC", selected, selected)
+        first, last = old_days[day]
+        hour = next(iter(module.hour_slices(first, last)))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        row = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        rt._cost_time_zone = "UTC"
+        rt._daily_costs[day] = row
+        rt._archive_partial[day] = {hour: row}
+        rt._archive_pending[day] = {"start": first, "end": last, "projections": {hour: row}}
+
+        class FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+
+        with patch.object(module, "datetime", FixedDateTime), patch.object(
+                module, "read_archive", new=AsyncMock(return_value={})):
+            result = await rt.read_finance_period(selected, selected)
+        period = result["period_costs"]["controller"]["site"]["selected"]
+        self.assertEqual(period["quality"], "history_pending")
+        self.assertEqual(period["days_partial"], 0)
+        self.assertIsNone(period["cost"])
+        self.assertTrue(all(row["cost"] is None for row in
+                            result["finance_hourly"]["period_costs"]["controller"]["site"].values()))
+        self.assertEqual(rt._archive_pending[day]["projections"], {hour: row})
+
     async def test_previous_live_day_is_not_complete_after_midnight(self):
         from unittest.mock import AsyncMock
         from multicharge_runtime_test import runtime as module
