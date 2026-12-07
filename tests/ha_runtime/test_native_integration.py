@@ -867,7 +867,24 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     named = [registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:charger:{field}") for field in ("power", "readiness", "command_status", "selected_vehicle")]
     names = [registry.async_get(entity_id).original_name for entity_id in named]
     assert all(names) and len(set(names)) == len(names), names
+    # A retained old registry ID is evidence to investigate, not permission
+    # to delete it or a fabricated current entity.
+    registry.async_get_or_create(
+        "sensor", DOMAIN, f"{DOMAIN}:asset:retired_private_asset:power",
+        config_entry=entry, suggested_object_id="retired_private_power",
+    )
     diagnostic = await async_get_config_entry_diagnostics(hass, entry)
+    inventory = diagnostic["native_entities"]
+    assert inventory["registered"] == len(inventory["entities"])
+    assert sum(inventory["counts"].values()) == inventory["registered"]
+    assert inventory["counts"]["disabled"] >= 3
+    assert any(row["metric"] == "power" and row["owner_status"] == "removed_or_unknown"
+               and row["state_status"] in ("missing", "registry_only", "unavailable")
+               for row in inventory["entities"])
+    assert any(row["metric"] == "soc" and row["state_status"] == "unknown"
+               and row["owner_status"] == "configured"
+               for row in inventory["entities"])
+    assert "retired_private" not in str(diagnostic)
     assert diagnostic["schema_major"] == 1
     assert len(diagnostic["chargers"]) == 1
     assert diagnostic["integration"]["active"] is True

@@ -70,8 +70,11 @@ class RuntimeTests(unittest.TestCase):
         rt.refresh(NOW)
         original = rt.assessment
         self.assertEqual(display_only_power_sources(cfg), {"sensor.house", "sensor.pv"})
+        notifications = []
+        rt.subscribe(lambda: notifications.append(True))
         states["sensor.pv"].state = "900"
         rt.refresh_display_power(NOW)
+        self.assertEqual(notifications, [])
         self.assertIs(rt.assessment, original)
         self.assertEqual(rt.observations["sources"]["solar_power"]["value"], 0.9)
         measured = rt.performance_snapshot()
@@ -82,6 +85,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(display_only_power_sources(cfg), {"sensor.house"})
         cfg["chargers"][0]["power_entity"] = "sensor.house"
         self.assertFalse(display_only_power_sources(cfg))
+        rt.refresh(NOW)
+        self.assertEqual(notifications, [True])
 
     def test_unselected_solar_meters_update_without_replanning(self):
         from multicharge_runtime_test.runtime import display_only_power_sources
@@ -1261,6 +1266,47 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         power.state = "unavailable"
         self.assertFalse(rt._reuse_idle_finance_snapshot(
             rt._cost_snapshot_at, day, days[day][0], identity, {}))
+
+    async def test_native_finance_invalidation_keeps_closed_day_subtotals(self):
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="Europe/Brussels"))
+        now = datetime.now(timezone.utc)
+        days = module.civil_cost_days(now, "Europe/Brussels")
+        today = next(reversed(days))
+        previous = list(days)[-2]
+        closed = _cost_bucket()
+        closed.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=1)
+        closed["valuations"][("EUR", "effective")] = [0.25, 1]
+        current = _cost_bucket()
+        current.update(expected_seconds=60, observed_seconds=60, observed_energy_kwh=2)
+        current["valuations"][("EUR", "effective")] = [0.50, 2]
+        rt._daily_costs = {
+            previous: {"controller": {"site": closed}, "charger": {}, "asset": {}},
+            today: {"controller": {"site": current}, "charger": {}, "asset": {}},
+        }
+        rt._closed_cost_days.add(previous)
+        rt._cost_time_zone = "Europe/Brussels"
+        rt._session_cost_identity = rt._current_session_cost_identity()
+        rt._cost_snapshot_at = now
+        rt.session_costs = {"old": "session"}
+        rt.executor.session_history_revision += 1
+        rt.notify()
+        self.assertEqual(rt.session_costs, {})
+        self.assertIsNone(rt._cost_snapshot_at)
+        self.assertIsNone(rt._session_cost_identity)
+        totals = rt.period_costs["controller"]["site"]
+        self.assertIsNone(totals["today"]["cost"])
+        self.assertEqual(totals["today"]["quality"], "history_pending")
+        self.assertIsNone(totals["year"]["cost"])
+        self.assertEqual(totals["year"]["covered_cost"], 0.25)
+        self.assertEqual(totals["year"]["quality"], "partial_coverage")
+        # A later civil-zone change must not reuse even the retained subtotal.
+        rt.hass.config.time_zone = "Asia/Kolkata"
+        rt.notify()
+        self.assertEqual(rt.period_costs, {})
 
     async def test_current_finance_period_keeps_actual_evidence_cutoff_and_rejects_stale_identity(self):
         from multicharge_runtime_test import runtime as module

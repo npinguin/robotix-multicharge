@@ -843,13 +843,33 @@ class MultiChargeRuntime:
         self._listeners.add(callback)
         return lambda: self._listeners.discard(callback)
 
+    def _invalidate_current_finance(self):
+        """Discard current-session/day valuations, not proven closed-day evidence."""
+        self.session_costs = {}
+        self.period_costs = {}
+        self._session_cost_identity = None
+        self._cost_snapshot_at = None
+        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
+        if self._cost_time_zone != zone:
+            return
+        days = civil_cost_days(datetime.now(timezone.utc), zone)
+        today = next(reversed(days))
+        closed = {day: row for day, row in self._daily_costs.items()
+                  if day != today and day in days and day in self._closed_cost_days}
+        if closed:
+            # Missing today keeps month/year incomplete. Retain the priced
+            # subtotal and actual historical coverage without repricing it.
+            self.period_costs = civil_period_costs(
+                days, closed, incomplete_days=self._incomplete_finance_days(days),
+                entry_created_at=self.config_entry_created_at,
+            )
+
     def notify(self):
-        if (self._session_cost_identity is not None
-                and self._session_cost_identity != self._current_session_cost_identity()):
-            self.session_costs = {}
-            self.period_costs = {}
-            self._session_cost_identity = None
-            self._cost_snapshot_at = None
+        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
+        if ((self._session_cost_identity is not None
+                and self._session_cost_identity != self._current_session_cost_identity())
+                or (self.period_costs and self._cost_time_zone != zone)):
+            self._invalidate_current_finance()
         # Native entity listeners share one projection during this synchronous dispatch.
         self._notification_capabilities = self.executor.capabilities() if self._listeners else None
         self._notification_live = self.live_state() if self._listeners else None
@@ -917,7 +937,9 @@ class MultiChargeRuntime:
         at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
         started = perf_counter()
         self.observations["sources"].update(self._display_power_observations(at))
-        self.notify()
+        # The independent display meters are read by get_plan and watched
+        # directly by the frontend. No native owned entity projects them.
+        # Full reconciliation still handles every aliased/control source.
         self._record_performance("display_refresh", started)
 
     def _observe_assets(self, assets, at, zone):

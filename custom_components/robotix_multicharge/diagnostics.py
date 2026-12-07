@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
+from re import fullmatch
 
 from .configuration import (charger_is_active, charger_operating_grid,
                             configuration_revision, saved_configuration)
@@ -368,17 +369,95 @@ def build_diagnostics(runtime, entry, captured_at=None):
     }
 
 
+def _native_entity_inventory(hass, configuration, entries):
+    """Classify real registry rows, without copying private state or identifiers."""
+    owners = {
+        ("controller", configuration["controller"]["id"]): configuration["controller"],
+        **{("asset", row["id"]): row for row in configuration["assets"]},
+        **{("charger", row["id"]): row for row in configuration["chargers"]},
+    }
+
+    def code(value, pattern):
+        return value if isinstance(value, str) and fullmatch(pattern, value) else None
+
+    result = []
+    counts = {}
+    for entry in entries:
+        if entry.platform != DOMAIN:
+            continue
+        parts = entry.unique_id.split(":", 2)
+        owner = None
+        kind = None
+        metric = None
+        uid = None
+        if len(parts) == 3 and parts[0] == DOMAIN and parts[1] in ("controller", "charger", "asset"):
+            uid, separator, suffix = parts[2].rpartition(":")
+            if separator:
+                kind = parts[1]
+                metric = code(suffix, r"[a-z][a-z0-9_]{0,80}")
+                owner = owners.get((kind, uid))
+        state = hass.states.get(entry.entity_id)
+        attrs = state.attributes if state is not None else {}
+        raw = state.state if state is not None else None
+        disabled = entry.disabled_by
+        if disabled is not None:
+            status = "disabled"
+        elif state is None:
+            status = "missing"
+        elif attrs.get("restored") is True:
+            status = "registry_only"
+        elif raw in (None, "unknown"):
+            status = "unknown"
+        elif raw == "unavailable":
+            status = "unavailable"
+        elif raw == "":
+            status = "empty"
+        else:
+            status = "reported"
+        counts[status] = counts.get(status, 0) + 1
+        domain = entry.entity_id.partition(".")[0]
+        result.append({
+            "entity": _alias(entry.entity_id),
+            "unique_id": _alias(entry.unique_id),
+            "owner_kind": kind,
+            "owner": _alias(uid),
+            "owner_status": ("configured" if owner is not None else
+                             "removed_or_unknown" if kind is not None else "unrecognized"),
+            "metric": metric,
+            "platform": domain,
+            "category": str(entry.entity_category) if entry.entity_category else None,
+            "disabled_by": str(disabled) if disabled is not None else None,
+            "state_status": status,
+            "quality": code(attrs.get("quality"), r"[A-Za-z][A-Za-z0-9_]{0,80}"),
+            "reason": code(attrs.get("reason"), r"[A-Z][A-Z0-9_]{0,100}"),
+            "configuration_field_set": (
+                metric in owner if owner is not None and metric is not None
+                and domain in ("number", "text", "datetime", "select") else None
+            ),
+        })
+    # The source of truth is HA's actual registry, not a second static list.
+    # Deterministic ordering makes successive privacy-safe exports comparable.
+    result.sort(key=lambda row: row["entity"])
+    return {"registered": len(result), "counts": counts, "entities": result}
+
+
 async def async_get_config_entry_diagnostics(hass, entry):
     """Standard HA diagnostics download; no extra service or public endpoint."""
     from homeassistant.components.diagnostics import async_redact_data
+    from homeassistant.helpers import entity_registry as er
 
     runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     if runtime is None:
         return {"schema_major": 1, "domain": DOMAIN, "runtime": "not_loaded"}
     # Defensive final redaction also catches future secret fields added to
     # narrow diagnostic records. IDs and entity names are already aliased.
+    data = build_diagnostics(runtime, entry)
+    data["native_entities"] = _native_entity_inventory(
+        hass, runtime.configuration,
+        er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id),
+    )
     return async_redact_data(
-        build_diagnostics(runtime, entry),
+        data,
         {"token", "password", "secret", "api_key", "access_token",
          "refresh_token", "client_secret", "authorization"},
     )
