@@ -20,17 +20,17 @@ The [approved functional baseline](FUNCTIONAL_SPECIFICATION.md#approved-function
 
 > **Functional authority:** [FUNCTIONAL_SPECIFICATION.md](FUNCTIONAL_SPECIFICATION.md) defines the UC01–UC29, FLEX/FORECAST/UI-OWNER required user journeys and positive/negative acceptance. This document owns only implementation-facing interface constraints and native HA API contracts, never an independent functional backlog. Current gaps/CI/field status belong in [Issue #1](https://github.com/npinguin/robotix-multicharge/issues/1) and the existing PR/release workflow.
 
-The internal Python types in `domain.py`, `contracts.py` and `interfaces.py` are implementation details, not a separately supported external API. Consumers use the implemented native HA entities, response-only `robotix_multicharge.get_plan`, bounded WebSocket reads and authorized commands described below. Independently installed consumer compatibility and field qualification remain separate.
+The internal Python types in `domain.py` and `contracts.py` are implementation details, not a separately supported external API. The unused provider/actuator Protocol declarations have been retired; the implemented native source readers, executor and plan queries remain the authorities. Consumers use the implemented native HA entities, response-only `robotix_multicharge.get_plan`, bounded WebSocket reads and authorized commands described below. Independently installed consumer compatibility and field qualification remain separate.
 
 | Public-facing concern | Internal type | Contract invariant |
 | --- | --- | --- |
 | Charging assets | `ChargeableAsset` / `ChargeDemand` | Stable identity; explicit need, target, deadline and unknown source state |
-| Charger capability | `Charger` / `ChargerProvider` | Observed and configured capabilities separated from requested commands |
-| Prices | `PriceProvider` / `PriceSlot` | Zoned intervals, explicit currency, validated coverage and possible negative prices; no fixed country or all-in price inference |
-| Available charging power | `PowerProvider` / `PowerEnvelope` | Optional, bounded time-based limit; no assumption that missing means unlimited |
+| Charger capability | `Charger` / `ChargerObservation` | Observed and configured capabilities separated from requested commands |
+| Prices | `source_evidence.intervals` / `PriceSlot` | Zoned intervals, explicit currency, validated coverage and possible negative prices; no fixed country or all-in price inference |
+| Available charging power | `source_evidence.binding` / `PowerEnvelope` | Optional, bounded time-based limit; no assumption that missing means unlimited |
 | Charge plan | `ChargeController` / `ChargePlan` | Revisioned interval proposals/acceptance; planned does not mean actual |
-| Hardware execution | `ChargeActuator` | Authorized MultiCharge commands; applicable limits and capability-appropriate readback |
-| Read-only visualization | `PlanConsumer` | Plan status/intervals for the native charging dashboard |
+| Hardware execution | `NativeSwitchExecutor.execute` | Authorized MultiCharge commands; applicable limits and capability-appropriate readback |
+| Read-only visualization | `websocket_get_plan` / `async_get_technical_plan` | Plan status/intervals for the native charging dashboard |
 
 ## Historical and session evidence
 
@@ -69,7 +69,7 @@ The action shares the existing canonical plan/receipt projection and bounded Rec
 
 ## Ownership and native interface invariants
 
-The existing `domain.py`, `contracts.py` and `interfaces.py` are internal types. Extend the existing implementation **in place**, with exactly the three existing logical concepts. Do not invent a second state bus, store, planner, brand-specific adapter core or compatibility facade. Standalone operation uses ordinary HA integrations. External consumers use the same public HA interfaces without product-specific adapters or prerequisites.
+The existing `domain.py` and `contracts.py` are internal types. Extend the existing implementation **in place**, with exactly the three existing logical concepts. Do not invent a second state bus, store, planner, brand-specific adapter core or compatibility facade. Standalone operation uses ordinary HA integrations. External consumers use the same public HA interfaces without product-specific adapters or prerequisites.
 
 ### Canonical ownership and publish/read boundary
 
@@ -89,11 +89,11 @@ The existing `domain.py`, `contracts.py` and `interfaces.py` are internal types.
 | `ChargeableAsset` / `AssetObservation` | Stable identity, explicitly selected source identity, fresh/stale/unknown, provenance (OEM/manual/qualified estimate), actual SoC separate from target and estimated; connection and assignment separate |
 | `ChargeDemand` | **kWh XOR duration** with zero demand distinct from unavailable; user strategy, source/revision, one-off and recurring Ready By, timezone/resolved occurrence, priority, feasibility and shortage |
 | `Charger` / `ChargerObservation` | Exact source, actual connection/charging/power/energy with coverage and source quality; on/off or verified current range and phase/circuit capability, owner/effective command admission |
-| `PriceSlot` / `PriceProvider` | Explicit ISO-4217 currency, period, provenance and verified source/quality/coverage; effective price basis vs spot price; allow negative prices and distinct qualified tariffs per Charger; reject mixed currencies in one Charger plan |
+| `PriceSlot` / `source_evidence.intervals` | Explicit ISO-4217 currency, period, provenance and verified source/quality/coverage; effective price basis vs spot price; allow negative prices and distinct qualified tariffs per Charger; reject mixed currencies in one Charger plan |
 | `PowerEnvelope` | Revision/issued/validity, binding/advisory, **complete applicable time and phase slots**, explicit zero hold, site/circuit/charger cap, stale/missing/fail-safe behavior. Current `current()` validity check must never imply unrestricted grant without a matching qualified slot |
 | `ChargePlan` / `PlannedChargeSlot` | Deterministic UTC quarter boundaries and HA-local display offset, per-asset/Charger revision/slot, proposed vs accepted vs unavailable, forecast-only value and coverage, feasibility/deadline/shortfall; actual data never taken from plan |
-| `ChargeActuator` / `CommandOutcome` | START/STOP/Off and valid setpoint only for confirmed capability; owner/actor/resource/request ID, permission, idempotency and conflicting pending/unknown blocking. Current `confirmed` timestamp is insufficient: require correlated, independent physical source observation reaching requested outcome |
-| `PlanConsumer` | Pure read-only, authenticated, version/capability negotiation and bounded filtering, no command method masquerading as plan subscription |
+| `NativeSwitchExecutor.execute` / `CommandOutcome` | START/STOP/Off and valid setpoint only for confirmed capability; owner/actor/resource/request ID, permission, idempotency and conflicting pending/unknown blocking. Current `confirmed` timestamp is insufficient: require correlated, independent physical source observation reaching requested outcome |
+| Native plan query / read-only HA service | Pure read-only, authenticated, version/capability negotiation and bounded filtering, no command method masquerading as plan subscription |
 
 **Command retry identity:** The existing admin WebSocket command reserves an explicit retry ID before physical side effects. Identical pending requests coalesce and retained outcomes replay; conflicting payloads are rejected, and a duplicate waiter cannot cancel the writer. Scoped epochs, legacy retention, stale-ID rejection and native no-ID STOP follow the command retry contract below. Durable intent recovery remains authoritative after reload.
 
