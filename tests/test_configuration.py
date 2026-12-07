@@ -402,6 +402,30 @@ class ConfigurationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_configuration(fixed)
 
+    def test_declared_phase_ids_qualify_the_same_power_preferences_as_phase_count(self):
+        cfg = default_configuration()
+        cfg["chargers"] = [{
+            "id": "drive", "name": "Driveway", "kind": "variable_current",
+            "rated_power_kw": 3.68, "phase_ids": ["L1"], "voltage_v": 230,
+            "min_current_a": 6, "max_current_a": 16, "current_step_a": 1,
+            "min_charging_power_kw": 2.0, "max_charging_power_kw": 3.0,
+        }]
+        inferred = validate_configuration(cfg)
+        cfg["chargers"][0]["phase_count"] = 1
+        self.assertEqual(inferred, validate_configuration(cfg))
+        cfg["chargers"][0].pop("phase_count")
+        cfg["chargers"][0]["min_charging_power_kw"] = 0.5
+        with self.assertRaisesRegex(ValueError, "exceed hardware envelope"):
+            validate_configuration(cfg)
+        cfg["chargers"][0].update(min_charging_power_kw=2.001,
+                                  max_charging_power_kw=2.009)
+        with self.assertRaisesRegex(ValueError, "no supported current step"):
+            validate_configuration(cfg)
+        for malformed in (["L1", {}], [["L1"]], ["L1", "L1"], ["L4"]):
+            cfg["chargers"][0]["phase_ids"] = malformed
+            with self.subTest(malformed=malformed), self.assertRaisesRegex(ValueError, "charger.phase_ids"):
+                validate_configuration(cfg)
+
     def test_adjustable_power_preferences_can_be_prepared_without_wiring_conversion(self):
         cfg = default_configuration()
         cfg["chargers"] = [{"id":"evse", "name":"EVSE", "kind":"variable_current",

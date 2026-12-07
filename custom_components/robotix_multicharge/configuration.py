@@ -508,6 +508,16 @@ def _normalize_charger_electrical(source, charger, ctl, owner):
                 "min_charging_power_kw", "max_charging_power_kw"):
         if source.get(key) is not None:
             charger[key] = _number(source[key], "charger." + key)
+    if source.get("phase_ids") is not None:
+        phases = source["phase_ids"]
+        if not isinstance(phases, list) or not phases or (
+            any(not isinstance(p, str) or p not in ("L1", "L2", "L3") for p in phases)
+            or len(phases) != len(set(phases))
+        ):
+            raise ValueError("charger.phase_ids: expected unique L1/L2/L3")
+        charger["phase_ids"] = list(phases)
+        if charger.get("phase_count") is None:
+            charger["phase_count"] = len(phases)
     if ("min_charging_power_kw" in charger
             or "max_charging_power_kw" in charger):
         if charger["kind"] != "variable_current":
@@ -541,16 +551,6 @@ def _normalize_charger_electrical(source, charger, ctl, owner):
                 )
                 if first > last:
                     raise ValueError("charger power envelope has no supported current step")
-    if source.get("phase_ids") is not None:
-        phases = source["phase_ids"]
-        if not isinstance(phases, list) or not phases or (
-            len(phases) != len(set(phases))
-            or any(p not in ("L1", "L2", "L3") for p in phases)
-        ):
-            raise ValueError("charger.phase_ids: expected unique L1/L2/L3")
-        charger["phase_ids"] = list(phases)
-        if charger.get("phase_count") is None:
-            charger["phase_count"] = len(phases)
     if source.get("circuit_id"):
         charger["circuit_id"] = _text(source["circuit_id"], "charger.circuit_id")
     if owner == "multicharge" and source["kind"] == "variable_current":
