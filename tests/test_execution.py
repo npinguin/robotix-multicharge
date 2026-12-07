@@ -119,80 +119,6 @@ def rig(*, owner="multicharge", commissioned=True, group_kw=4.0,
 
 
 class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
-    async def test_finite_goal_balance_is_shared_and_rejects_missing_budget_duration(self):
-        from unittest.mock import patch
-        rt, _, services = rig()
-        executor = rt.executor
-        asset = rt.configuration["assets"][0]
-        charger = rt.configuration["chargers"][0]
-        at = datetime.now(timezone.utc)
-        with patch.object(executor, "measured_intent_usage",
-                          return_value={"energy_kwh": 0.4, "duration_minutes": 30, "budget_amount": 0.3}):
-            remaining, issue = executor._remaining_finite_goal(asset, charger, None, at)
-            self.assertIsNone(issue)
-            self.assertAlmostEqual(remaining[0], 0.6)
-            asset.pop("requested_kwh")
-            asset["requested_duration_minutes"] = 20
-            self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
-                             (None, "TARGET_ALREADY_MET"))
-            asset.pop("requested_duration_minutes")
-            asset.update(requested_budget_amount=1, requested_budget_currency="EUR")
-            remaining, issue = executor._remaining_finite_goal(asset, charger, None, at)
-            self.assertIsNone(issue)
-            self.assertAlmostEqual(remaining[2], 0.7)
-            self.assertEqual(remaining[3], 1410)
-        with patch.object(executor, "measured_intent_usage",
-                          return_value={"budget_amount": 0.3, "duration_minutes": None}):
-            self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
-                             (None, "BUDGET_MEASURED_PROGRESS_UNAVAILABLE"))
-            self.assertEqual(executor._admit_start(charger, at),
-                             "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
-            self.assertEqual(executor._start_session(charger, None, command_at=at,
-                                                     baseline=None, plug_epoch=None),
-                             "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
-        with patch.object(executor, "measured_intent_usage",
-                          return_value={"budget_amount": 0.3, "duration_minutes": 1440}):
-            self.assertEqual(executor._remaining_finite_goal(asset, charger, None, at),
-                             (None, "TARGET_ALREADY_MET"))
-            self.assertEqual(executor._start_session(charger, None, command_at=at,
-                                                     baseline=None, plug_epoch=None),
-                             "TARGET_ALREADY_MET")
-        self.assertEqual(executor.session_snapshot(), {})
-        self.assertEqual(services.calls, [])
-
-    async def test_planner_and_executor_share_finite_budget_and_duration_evidence(self):
-        from unittest.mock import patch
-        rt, _, services = rig(mode="Automatic")
-        asset = rt.configuration["assets"][0]
-        charger = rt.configuration["chargers"][0]
-        at = datetime.now(timezone.utc)
-        asset.pop("requested_kwh")
-        asset.update(requested_budget_amount=1, requested_budget_currency="EUR")
-        with patch.object(rt.executor, "measured_intent_usage",
-                          return_value={"budget_amount": 0.3, "duration_minutes": None}):
-            rt.refresh(at)
-            self.assertEqual(rt.excluded["evse"], "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
-            self.assertEqual(rt.executor._admit_start(charger, at, planned=True),
-                             "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
-        with patch.object(rt.executor, "measured_intent_usage",
-                          return_value={"budget_amount": 0.3, "duration_minutes": 1440}):
-            balance, issue = rt.executor._remaining_finite_goal(
-                asset, charger, None, at, for_plan=True)
-            self.assertIsNone(issue)
-            self.assertEqual(balance[2:], (0.0, 0.0))
-            rt.refresh(at)
-            self.assertFalse(rt.assessment.plan.slots)
-        asset.pop("requested_budget_amount")
-        asset.pop("requested_budget_currency")
-        asset["requested_duration_minutes"] = 20
-        with patch.object(rt.executor, "measured_intent_usage",
-                          return_value={"duration_minutes": 20}):
-            rt.refresh(at)
-            self.assertFalse(rt.assessment.plan.slots)
-            self.assertEqual(rt.executor._remaining_finite_goal(
-                asset, charger, None, at, for_plan=True)[0][:2], (0.0, None))
-        self.assertEqual(services.calls, [])
-
     async def test_native_energy_dashboard_power_sources_monitor_and_bound_solar(self):
         """HA W/kW native PV, home, grid and prices need no Robotix templates."""
         rt, sources, calls = rig(mode="Solar")
@@ -3998,8 +3924,19 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
             "physical_stop_confirmed": True,
         })
         rt.refresh()
+        self.assertFalse(rt.assessment.plan.slots)
         blocked = await rt.executor.execute("evse", "start")
         self.assertEqual(blocked["reason"], "TARGET_ALREADY_MET")
+        self.assertEqual(service.calls, [])
+        # An incomplete retained receipt must not grant a replacement intent.
+        # Exercise the actual plan and command, not the balance helper.
+        rt.executor._session_history[-1]["duration_minutes"] = None
+        rt.refresh()
+        self.assertFalse(rt.assessment.plan.slots)
+        self.assertEqual(rt.excluded["evse"], "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
+        blocked = await rt.executor.execute("evse", "start")
+        self.assertEqual(blocked["status"], "rejected")
+        self.assertEqual(blocked["reason"], "BUDGET_MEASURED_PROGRESS_UNAVAILABLE")
         self.assertEqual(service.calls, [])
 
     async def test_money_stop_remains_safe_if_meter_entity_removed(self):

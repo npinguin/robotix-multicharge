@@ -1,7 +1,7 @@
 /* Robotix MultiCharge native Home Assistant card: one backend, six honest views. */
 // Isolate classic-script and module registrations across loaded releases.
 (function(){
-const MC_FRONTEND_VERSION="0.1.47";
+const MC_FRONTEND_VERSION="0.1.48";
 const MC_ELEMENT_SUFFIX="-v"+MC_FRONTEND_VERSION.replace(/\./g,"-");
 const MC_CARD_TAG="robotix-multicharge-card"+MC_ELEMENT_SUFFIX;
 const MC_PANEL_TAG="robotix-multicharge-panel"+MC_ELEMENT_SUFFIX;
@@ -1391,9 +1391,13 @@ function mcPriceBasis(basis){
   return mcTr(MC_PRICE_BASIS_LABELS[basis]||basis||"Unknown");
 }
 // Format only qualified monetary evidence; never infer a cap from a slot.
-function mcPlanRate(value,currency){
+function mcCurrency(value,currency,options={}){
   return Number.isFinite(value)&&/^[A-Z]{3}$/.test(currency||"")?
-    new Intl.NumberFormat(undefined,{style:"currency",currency,minimumFractionDigits:2,maximumFractionDigits:4}).format(value)+"/kWh":null;
+    new Intl.NumberFormat(undefined,{style:"currency",currency,...options}).format(value):null;
+}
+function mcPlanRate(value,currency){
+  const formatted=mcCurrency(value,currency,{minimumFractionDigits:2,maximumFractionDigits:4});
+  return formatted===null?null:formatted+"/kWh";
 }
 for(const [locale,labels] of Object.entries({
   nl:["Laadplan dekt doel niet bij max.","Effectieve maximumprijs","Geplande laadenergie"],
@@ -2788,9 +2792,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     this.title(container,"Charging overview");
     const sources=(d.observations||{}).sources||{};
     const priced=sources.current_price||{};
-    const priceLabel=priced.quality==="ok"&&typeof priced.value==="number"&&priced.currency
-      ?new Intl.NumberFormat(undefined,{style:"currency",currency:priced.currency,maximumFractionDigits:4}).format(priced.value)+"/kWh"
-      :"Unavailable";
+    const currentPrice=priced.quality==="ok"?mcCurrency(priced.value,priced.currency,{maximumFractionDigits:4}):null;
+    const priceLabel=currentPrice!==null?currentPrice+"/kWh":"Unavailable";
     const priceKind=priced.basis==="variable_reference"?
       "Variable reference price":priced.basis==="spot"?
         "Spot price":"Current price";
@@ -4423,9 +4426,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   planEconomicLine(container,row){
     const item=mcEl("div","finance-period-note small");
-    const money=value=>Number.isFinite(value)&&/^[A-Z]{3}$/.test(row.currency||"")?
-      new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(value):
-      mcTr("Cost valuation unavailable");
+    const money=value=>mcCurrency(value,row.currency)??mcTr("Cost valuation unavailable");
     const label=mcTr("Modeled plan · energy cost");
     item.append(mcEl("strong","",label+" · "+money(row.estimated_cost)));
     const pieces=[mcTr("Not a bill or measured saving")];
@@ -4442,9 +4443,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   formatCost(row){
     const partial=row?.cost==null&&row?.covered_cost!=null;
     const value=partial?row.covered_cost:row?.cost;
-    let formatted=mcTr("Unknown");
-    if(Number.isFinite(value)&&/^[A-Z]{3}$/.test(row?.currency||""))
-      formatted=new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(value);
+    const formatted=mcCurrency(value,row?.currency)??mcTr("Unknown");
     const basis=MC_PRICE_BASIS_LABELS[row?.basis];
     return formatted+(partial?" · "+mcTr("Partial coverage"):"")+(basis?" · "+mcTr(basis):"")+
       (row?.basis&&row.basis!=="effective"?" · "+mcTr("reference price, not an invoice"):"");
@@ -4455,8 +4454,9 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   financeAmount(row){
     const value=row?.cost??row?.covered_cost;
-    return Number.isFinite(value)&&/^[A-Z]{3}$/.test(row?.currency||"")?
-      (row.basis!=="effective"?"≈ ":"")+new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(value)+(row.cost==null?" · "+mcTr("Partial coverage"):""):"—";
+    const formatted=mcCurrency(value,row?.currency);
+    return formatted!==null?
+      (row.basis!=="effective"?"≈ ":"")+formatted+(row.cost==null?" · "+mcTr("Partial coverage"):""):"—";
   }
   financeDate(value){
     const parsed=new Date(value);
@@ -4900,10 +4900,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     const energyPartial=observed&&(row.observed_seconds+0.001<row.expected_seconds||
       (kind==="asset"&&row.unattributed_energy_kwh>0.000001));
     const monetary=row?.cost??row?.covered_cost;
-    const moneyKnown=Number.isFinite(monetary)&&/^[A-Z]{3}$/.test(row?.currency||"");
+    const formatted=mcCurrency(monetary,row?.currency);
+    const moneyKnown=formatted!==null;
     const moneyPartial=moneyKnown&&row.cost==null;
     const estimate=moneyKnown&&(row.basis!=="effective"||row.quality==="qualified_reference_estimate");
-    const amount=moneyKnown?(estimate?"≈ ":"")+new Intl.NumberFormat(undefined,{style:"currency",currency:row.currency}).format(monetary):"—";
+    const amount=moneyKnown?(estimate?"≈ ":"")+formatted:"—";
     const headline=mcEl("div","financial-headline");
     for(const [label,value,qualification] of [
       ["Energy today",observed?row.observed_energy_kwh.toFixed(2)+" kWh":"—",energyPartial?"Partial coverage":observed?"":"Unknown"],
