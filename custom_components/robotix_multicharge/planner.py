@@ -307,7 +307,7 @@ def _compare_alternative(current, alternative, *, ordinary_economics, requests,
         return current
     if proposed_cost[0] < original[0]-1e-9:
         return alternative
-    if abs(proposed_cost[0]-original[0]) > 1e-9:
+    if not abs(proposed_cost[0]-original[0]) <= 1e-9:
         return current
 
     current_continuity = _retained_continuity(current, requests, begin, continuing, preferred)
