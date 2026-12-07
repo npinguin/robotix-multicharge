@@ -18,8 +18,10 @@ from .const import (DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
                     DEFAULT_OPPORTUNISTIC_KIND, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V)
 from .contracts import ChargeDemand, PowerEnvelope, PowerLimitSlot
-from .configuration import configuration_revision, PLAN_COLORS, forecast_tariff_source, charger_is_active
-from .domain import ChargeController, Charger
+from .configuration import (
+    configuration_revision, PLAN_COLORS, forecast_tariff_source, charger_is_active,
+    controller_from_configuration, charger_from_configuration,
+)
 from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_recurring_ready_by
 from .source_evidence import (
     Evidence, binding, connection, intervals, number, session_status,
@@ -918,31 +920,12 @@ class MultiChargeRuntime:
         self.notify()
         self._record_performance("display_refresh", started)
 
-    def refresh(self, at=None):
-        started = perf_counter()
-        at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        cfg = self.configuration
-        setting = cfg["controller"]
-        controller = ChargeController(
-            uid=setting["id"], name=setting["name"],
-            max_parallel=setting["max_parallel"],
-            max_group_power_kw=setting.get("max_power_kw"),
-            phase_limits_a=setting.get("phase_limits_a"),
-        )
-        assets = {a["id"]: a for a in cfg["assets"]}
-        chargers = {}
-        demands = []
-        indicative_demands = []
-        self.forecast_assessment = None
-        self.forecast_assumptions = {}
-        self.forecast_excluded = {}
-        self.observations = {"chargers": {}, "assets": {}, "sources": {}}
-        self.excluded = {}
+    def _observe_assets(self, assets, at, zone):
+        """Read one qualified SoC and deadline occurrence per logical Asset."""
         # Observe every logical asset, including unassigned assets and explicit
         # kWh/duration intents. Do not reconstruct a second OEM/vehicle truth.
         deadlines = {}
-        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
-        for asset in cfg["assets"]:
+        for asset in assets:
             recurrence = asset.get("ready_by_repeat", "none")
             saved_due = asset.get("ready_by")
             due = datetime.fromisoformat(saved_due) if saved_due else None
@@ -965,24 +948,29 @@ class MultiChargeRuntime:
                 "next_ready_by": due.isoformat() if due is not None else None,
                 "deadline_quality": reason,
             }
+        return deadlines
+
+    def refresh(self, at=None):
+        started = perf_counter()
+        at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        cfg = self.configuration
+        setting = cfg["controller"]
+        controller = controller_from_configuration(setting)
+        assets = {a["id"]: a for a in cfg["assets"]}
+        chargers = {}
+        demands = []
+        indicative_demands = []
+        self.forecast_assessment = None
+        self.forecast_assumptions = {}
+        self.forecast_excluded = {}
+        self.observations = {"chargers": {}, "assets": {}, "sources": {}}
+        self.excluded = {}
+        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
+        deadlines = self._observe_assets(cfg["assets"], at, zone)
         for configured in cfg["chargers"]:
             raw = self.executor.effective_charger(configured)
             uid = raw["id"]
-            chargers[uid] = Charger(
-                uid=uid, name=raw["name"], controller_uid=controller.uid,
-                control_kind=raw["kind"], rated_power_kw=raw["rated_power_kw"],
-                phase_count=raw.get("phase_count"),
-                min_current_a=raw.get("min_current_a"),
-                max_current_a=raw.get("max_current_a"),
-                phase_ids=tuple(raw.get("phase_ids", ())),
-                voltage_v=raw.get("voltage_v"),
-                current_step_a=raw.get("current_step_a"),
-                min_charging_power_kw=raw.get("min_charging_power_kw"),
-                max_charging_power_kw=raw.get("max_charging_power_kw"),
-                fixed_current_a=raw.get("fixed_current_a"),
-                circuit_id=raw.get("circuit_id"),
-                circuit_limit_a=raw.get("circuit_limit_a"),
-            )
+            chargers[uid] = charger_from_configuration(raw, controller.uid)
             cable = connection(
                 self.hass, raw.get("connected_entity"), at,
                 connected_states=raw.get("connected_states"),

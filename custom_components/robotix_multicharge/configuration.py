@@ -169,6 +169,30 @@ def default_configuration(name="Home charging"):
             "assets": [], "chargers": []}
 
 
+def controller_from_configuration(row):
+    """Project the same validated Controller for configuration and planning."""
+    return ChargeController(
+        uid=row["id"], name=row["name"], max_parallel=row["max_parallel"],
+        max_group_power_kw=row.get("max_power_kw"),
+        phase_limits_a=row.get("phase_limits_a"),
+    )
+
+
+def charger_from_configuration(row, controller_uid):
+    """Project one Charger, including the existing effective electrical limits."""
+    return Charger(
+        uid=row["id"], name=row["name"], controller_uid=controller_uid,
+        control_kind=row["kind"], rated_power_kw=row["rated_power_kw"],
+        phase_count=row.get("phase_count"), min_current_a=row.get("min_current_a"),
+        max_current_a=row.get("max_current_a"), phase_ids=tuple(row.get("phase_ids", ())),
+        voltage_v=row.get("voltage_v"), current_step_a=row.get("current_step_a"),
+        min_charging_power_kw=row.get("min_charging_power_kw"),
+        max_charging_power_kw=row.get("max_charging_power_kw"),
+        fixed_current_a=row.get("fixed_current_a"), circuit_id=row.get("circuit_id"),
+        circuit_limit_a=row.get("circuit_limit_a"),
+    )
+
+
 def validate_configuration(value):
     """Return normalized, safe-to-persist settings or fail with a useful reason."""
     _allowed(value, ("controller", "assets", "chargers"), "configuration")
@@ -248,9 +272,7 @@ def validate_configuration(value):
             if not entity_id.startswith("sensor."):
                 raise ValueError(f"controller.{key}: native sensor required")
             controller[key] = entity_id
-    ChargeController(uid=cid, name=controller["name"],
-                     max_parallel=parallel, max_group_power_kw=controller.get("max_power_kw"),
-                     phase_limits_a=controller.get("phase_limits_a"))
+    controller_from_configuration(controller)
 
     errors = []
     assets = []
@@ -596,19 +618,7 @@ def validate_configuration(value):
                         or selected.get("temporary") or not charger.get("connected_entity")):
                     raise ValueError("dedicated assignment requires the selected permanent asset and connection source")
                 charger["dedicated_asset_id"] = dedicated
-            Charger(uid=uid, name=charger["name"], controller_uid=cid,
-                    control_kind=charger["kind"], rated_power_kw=charger["rated_power_kw"],
-                    min_current_a=charger.get("min_current_a"),
-                    max_current_a=charger.get("max_current_a"),
-                    phase_count=charger.get("phase_count"),
-                    phase_ids=tuple(charger.get("phase_ids", ())),
-                    voltage_v=charger.get("voltage_v"),
-                    current_step_a=charger.get("current_step_a"),
-                    min_charging_power_kw=charger.get("min_charging_power_kw"),
-                    max_charging_power_kw=charger.get("max_charging_power_kw"),
-                    fixed_current_a=charger.get("fixed_current_a"),
-                    circuit_id=charger.get("circuit_id"),
-                    circuit_limit_a=charger.get("circuit_limit_a"))
+            charger_from_configuration(charger, cid)
             chargers.append(charger)
         except ValueError as exc:
             identifier = source.get("id") if isinstance(source, dict) else None
