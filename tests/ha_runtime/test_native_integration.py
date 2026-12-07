@@ -380,6 +380,11 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     runtime = hass.data[DOMAIN][entry.entry_id]
     assert runtime.charger_states()["plug"]["activation"] == "inactive"
     assert runtime.configuration["chargers"][0]["control_entity"] == "switch.suitable_plug"
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    for action in ("stop", "pause", "resume"):
+        entity = registry.async_get_entity_id("button", DOMAIN, f"{DOMAIN}:charger:plug:{action}")
+        assert hass.states.get(entity).state == "unavailable", action
     # An idle owner rebind deliberately updates the existing runtime in place.
     # Its retry identity must still deduplicate, without any fresh actuation.
     assert runtime.executor.request_epoch == epoch
@@ -826,8 +831,12 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
         )
         assert registry.async_get(entity_id).device_id == owning.id
         state = hass.states.get(entity_id)
-        assert state.state == "unknown"
-        assert state.attributes["shared_site_import_rate"] is True
+        if kind == "controller":
+            assert state.state == "unknown"
+            assert state.attributes["shared_site_import_rate"] is True
+        else:
+            assert registry.async_get(entity_id).disabled_by == er.RegistryEntryDisabler.INTEGRATION
+            assert state is None
         planned_id = registry.async_get_entity_id(
             "sensor", DOMAIN, f"{DOMAIN}:{kind}:{uid}:planned_charging_cost",
         )
@@ -849,6 +858,12 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
                 assert entity_id is not None
                 assert registry.async_get(entity_id).device_id == owning.id
                 assert hass.states.get(entity_id).state == "unknown"
+    duplicate_mode = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:controller:site:mode")
+    assert registry.async_get(duplicate_mode).disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert hass.states.get(duplicate_mode) is None
+    assert hass.states.get(registry.async_get_entity_id(
+        "select", DOMAIN, f"{DOMAIN}:controller:site:mode"
+    )) is not None
     named = [registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:charger:{field}") for field in ("power", "readiness", "command_status", "selected_vehicle")]
     names = [registry.async_get(entity_id).original_name for entity_id in named]
     assert all(names) and len(set(names)) == len(names), names
@@ -3882,6 +3897,10 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     old_id = dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, "charger/plug"), entry.entry_id).id
     old_revision = configuration_revision(before.configuration)
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    for field in ("session_energy", "last_session_energy"):
+        assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:plug:{field}") is None
     meter_corrected = json.loads(json.dumps(before.configuration))
     meter_corrected["chargers"][0]["energy_entity"] = "sensor.cumulative_import"
     assert hass.states.get("sensor.unverified_plug_power") is None
@@ -3896,6 +3915,27 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     assert dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, "charger/plug"), entry.entry_id).id == old_id
     assert after.energy_bindings["plug"][-1]["entity"] == "sensor.cumulative_import"
+    energy_ids = {
+        field: registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:plug:{field}")
+        for field in ("session_energy", "last_session_energy")
+    }
+    for field, entity in energy_ids.items():
+        assert entity is not None and hass.states.get(entity).state == "unknown", field
+        assert registry.async_get(entity).device_id == old_id
+    assert hass.states.get(energy_ids["session_energy"]).attributes["meter_source"] == "sensor.cumulative_import"
+    # Clearing a binding must not orphan old entity IDs or history.
+    cleared = json.loads(json.dumps(after.configuration))
+    cleared["chargers"][0].pop("energy_entity")
+    reply = await yaml_ws(json.dumps(cleared), configuration_revision(after.configuration))
+    assert reply["success"], reply
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN][entry.entry_id] is after
+    assert hass.states.get(energy_ids["session_energy"]).attributes["meter_source"] is None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    for field, entity in energy_ids.items():
+        assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:plug:{field}") == entity
+        assert hass.states.get(entity).state == "unknown"
     await client.close()
     assert await hass.config_entries.async_unload(entry.entry_id)
 
