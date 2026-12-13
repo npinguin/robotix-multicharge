@@ -17,7 +17,8 @@ from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-from dev import ROOT, archive_bytes, frontend_bytes, identity, test_request
+from dev import (ROOT, archive_bytes, frontend_bytes, identity, test_request,
+                 verify_qualification_ha, verify_rollback_source)
 
 PREFIX = "custom_components/robotix_multicharge/"
 
@@ -471,6 +472,13 @@ def verify_rollback_checkpoint(candidate, manifest, work):
     tag, filename = rollback["tag"], rollback["artifact"]
     if tag != "v"+filename.removeprefix("robotix_multicharge-").removesuffix(".zip"):
         raise ValueError("rollback artifact identity mismatch")
+    ref = "refs/tags/" + tag
+    refs = subprocess.check_output(
+        ["git", "ls-remote", "--exit-code", "https://github.com/npinguin/robotix-multicharge.git",
+         ref, ref + "^{}"], cwd=ROOT, text=True, timeout=30,
+    )
+    verify_rollback_source(rollback, refs)
+    print("Exact rollback tag source commit PASS:", rollback["source_sha"])
     # Verify the actual immutable tag/asset bytes; never substitute current
     # checkout files or a simulated predecessor implementation.
     url = "https://github.com/npinguin/robotix-multicharge/releases/download/"
@@ -589,6 +597,7 @@ def verify_rollback_checkpoint(candidate, manifest, work):
 
 
 def main() -> None:
+    verify_qualification_ha()
     manifest = identity()
     artifact = ROOT / "dist" / f"robotix_multicharge-{manifest['version']}.zip"
     content = artifact.read_bytes()

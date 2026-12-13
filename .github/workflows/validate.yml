@@ -26,9 +26,12 @@ jobs:
         run: python scripts/dev.py package
       - name: Home Assistant metadata validation
         uses: home-assistant/actions/hassfest@a7c616ce81ccda50150bf1595786c71b1883fabb
-      - name: Native Home Assistant 2026.11.2 API import (developer smoke)
+      - name: Native Home Assistant pinned API import (developer smoke)
         run: |
-          python -m pip install --index-url https://pypi.org/simple homeassistant==2026.11.2
+          HA_VERSION="$(python -c 'from scripts.dev import test_request; print(test_request()["qualification_ha_version"])')"
+          echo "HA_VERSION=$HA_VERSION" >> "$GITHUB_ENV"
+          python -m pip install --index-url https://pypi.org/simple "homeassistant==$HA_VERSION"
+          python -c 'from scripts.dev import verify_qualification_ha; verify_qualification_ha()'
           # Native backup requirements come from the pinned installed HA package.
           python -m pip install --index-url https://pypi.org/simple $(python -c 'import homeassistant,json,pathlib; print(" ".join(json.loads((pathlib.Path(homeassistant.__file__).parent/"components/backup/manifest.json").read_text())["requirements"]))')
           python -c "from custom_components.robotix_multicharge import config_flow, plan_query, command_query, sensor, frontend, button, select, number, datetime, text, binary_sensor; print('Native Home Assistant integration imports PASS')"
@@ -39,7 +42,8 @@ jobs:
         env:
           DRAFT_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
         run: |
-          python -m pip install --index-url https://pypi.org/simple pytest-homeassistant==2026.11.2
+          python -m pip install --index-url https://pypi.org/simple "pytest-homeassistant==$HA_VERSION"
+          python -c 'from scripts.dev import verify_qualification_ha; verify_qualification_ha()'
           # Initialize HA's httpx alias before third-party pytest plugin discovery.
           # Drafts exercise representative real native lifecycle and guarded
           # settings, physical readback and Recorder retention paths; Ready/main still execute the entire native suite.

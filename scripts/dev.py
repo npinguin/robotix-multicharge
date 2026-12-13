@@ -46,6 +46,9 @@ def validate_test_request(manifest, request):
         raise ValueError("Invalid standalone FULLY_QUALIFIED_TEST authorization")
     if request.get("expected_tag") != "v" + manifest["version"]:
         raise ValueError("TEST candidate tag disagrees with manifest")
+    target = request.get("qualification_ha_version")
+    if not isinstance(target, str) or not re.fullmatch(r"20\d{2}\.\d{1,2}\.\d+", target):
+        raise ValueError("Invalid pinned Home Assistant qualification version")
     rollback = request.get("rollback_evidence")
     if not isinstance(rollback, dict):
         raise ValueError("Missing rollback identity")
@@ -66,6 +69,31 @@ def validate_test_request(manifest, request):
 def test_request():
     request = json.loads((ROOT / "release" / "TEST_REQUEST.json").read_text(encoding="utf-8"))
     return validate_test_request(identity(), request)
+
+
+def verify_qualification_ha():
+    """Reject an environment which differs from the declared qualification target."""
+    from importlib.metadata import version
+    target = test_request()["qualification_ha_version"]
+    actual = version("homeassistant")
+    if actual != target:
+        raise ValueError(f"Expected Home Assistant {target}, installed {actual}")
+    print(f"Native Home Assistant qualification target {actual} verified")
+
+
+def verify_rollback_source(rollback, refs):
+    """Match the exact predecessor commit, including a peeled annotated tag."""
+    ref = "refs/tags/" + rollback["tag"]
+    found = {}
+    for line in refs.splitlines():
+        sha, name = line.split()
+        if name not in (ref, ref + "^{}") or name in found:
+            raise ValueError("Unexpected rollback Git reference")
+        if not re.fullmatch(r"[a-f0-9]{40}", sha):
+            raise ValueError("Invalid rollback Git reference SHA")
+        found[name] = sha
+    if ref not in found or found.get(ref + "^{}", found[ref]) != rollback["source_sha"]:
+        raise ValueError("Rollback tag source SHA mismatch")
 
 
 def frontend_bytes(component=COMPONENT, *, predecessor=False):
