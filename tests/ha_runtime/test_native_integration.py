@@ -1005,7 +1005,7 @@ async def test_variable_charger_native_power_controls_share_owning_device(hass: 
 
 
 @pytest.mark.asyncio
-async def test_native_nordpool_action_resolves_selected_registry_area(hass: HomeAssistant):
+async def test_native_nordpool_action_resolves_selected_registry_area(hass: HomeAssistant, freezer):
     """Real HA registry and response-service contract; fixture market values."""
     from datetime import datetime, timedelta, timezone
     from homeassistant.core import SupportsResponse
@@ -1019,6 +1019,7 @@ async def test_native_nordpool_action_resolves_selected_registry_area(hass: Home
         "sensor", "nordpool", "BE-current_price", config_entry=provider,
         suggested_object_id="renamed_price_sensor")
     at = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+    freezer.move_to(at)
     calls = []
 
     async def price_service(call):
@@ -1040,17 +1041,43 @@ async def test_native_nordpool_action_resolves_selected_registry_area(hass: Home
                and c["currency"] == "EUR" for c in calls)
     assert await async_native_nordpool_prices(hass, "sensor.unrelated", at) is None
 
-    # A provider may return the wrong market day. Do not silently substitute
-    # yesterday or invent a covered tomorrow from today's response.
+    from custom_components.robotix_multicharge.runtime import MultiChargeRuntime
+    from custom_components.robotix_multicharge.source_evidence import native_nordpool_selection
+    cfg = validate_configuration({
+        "controller": {"id": "market_site", "name": "Market site", "mode": "Off",
+                       "price_entity": selected.entity_id},
+        "chargers": [], "assets": [],
+    })
+    hass.states.async_set(selected.entity_id, "-0.025", {"unit_of_measurement": "EUR/kWh"})
+    runtime = MultiChargeRuntime(hass, cfg)
+    identity, quality = native_nordpool_selection(hass, selected.entity_id)
+    assert quality == "OK"
+    runtime.nordpool_prices = (selected.entity_id, identity, slots, status, at)
+    assert runtime.qualified_tariff(at)[:2] == (slots, "OK")
+
+    # A future interval returned for the wrong requested market day is
+    # otherwise syntactically valid and not expired. It must not qualify.
     async def wrong_day(call):
-        return {"BE": [{"start": (at-timedelta(days=1)).isoformat(),
-                        "end": (at-timedelta(days=1)+timedelta(minutes=15)).isoformat(),
+        if call.data["date"] != "2026-11-24":
+            return {"BE": []}
+        return {"BE": [{"start": (at+timedelta(days=1)).isoformat(),
+                        "end": (at+timedelta(days=1, minutes=15)).isoformat(),
                         "price": -100}]}
 
     hass.services.async_register("nordpool", "get_prices_for_date",
                                  wrong_day, supports_response=SupportsResponse.ONLY)
     assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (
         (), "NORDPOOL_FORECAST_UNAVAILABLE")
+
+    # A bad tomorrow cannot remove independently valid today.
+    async def invalid_tomorrow(call):
+        return {"BE": [{"start": at.isoformat(),
+                        "end": (at+timedelta(minutes=15)).isoformat(),
+                        "price": -25 if call.data["date"] == "2026-11-24" else False}]}
+
+    hass.services.async_register("nordpool", "get_prices_for_date",
+                                 invalid_tomorrow, supports_response=SupportsResponse.ONLY)
+    assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (slots, "OK")
 
     # A native reconfiguration during the awaited action invalidates all
     # returned data, including an otherwise valid interval.
@@ -1063,6 +1090,8 @@ async def test_native_nordpool_action_resolves_selected_registry_area(hass: Home
                                  changed_market, supports_response=SupportsResponse.ONLY)
     assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (
         (), "NORDPOOL_SELECTION_CHANGED")
+    assert runtime.qualified_tariff(at)[:2] == ((), "NORDPOOL_SELECTION_CHANGED")
+    runtime.stop()
 
 
 @pytest.mark.asyncio
