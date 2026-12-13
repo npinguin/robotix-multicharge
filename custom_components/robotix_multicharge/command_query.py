@@ -113,7 +113,6 @@ async def native_structured_charge(hass, call: ServiceCall):
     """Resolve the actual owning Charger START entity, not a logical ID from the caller."""
     from .plan_query import registered_owner_entity
 
-    await require_native_admin(hass, call.context)
     entity_id = call.data["entity_id"]
     registry, devices = er.async_get(hass), dr.async_get(hass)
     row = registry.async_get(entity_id)
@@ -126,6 +125,9 @@ async def native_structured_charge(hass, call: ServiceCall):
                         "button", "charger", charger["id"], "start") == entity_id), None)
     if charger is None:
         raise ServiceValidationError("Select exactly one MultiCharge START entity")
+    revision = await require_native_actor(hass, call.context, runtime, "charger", charger["id"], "button", "start", entity_id)
+    if revision is not None and revision != call.data["expected_revision"]:
+        raise ServiceValidationError("STALE_SETTINGS_REFRESH")
     state = hass.states.get(entity_id)
     if not charger_is_active(charger) or state is None or state.state == "unavailable":
         raise ServiceValidationError("CHARGER_NOT_COMMISSIONED")
@@ -149,6 +151,60 @@ def register_command_query(hass: HomeAssistant) -> None:
         DOMAIN, "charging_action", charging_action, schema=STRUCTURED_CHARGE_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
+
+# Ordinary preferences only. Engineering, source identity, policy, assignment,
+# global mode and physical limits are never delegated by the object opt-in.
+RESIDENT_ASSET_FIELDS = {
+    "target_soc", "requested_kwh", "requested_duration_minutes",
+    "requested_budget_amount", "ready_by", "ready_by_repeat",
+    "earliest_start_at", "expected_connection_at",
+}
+
+
+async def require_native_actor(hass, context, runtime, kind, uid, platform, field, entity_id):
+    """Authenticate the real HA actor on an explicitly enabled native object.
+
+    Return the exact admitted revision for the existing serialized writer.
+    Admin behavior stays unchanged; system/no-user calls cannot acquire
+    resident authority. Native entity ACLs remain authoritative.
+    """
+    actor = getattr(context, "user_id", None)
+    user = await hass.auth.async_get_user(actor) if actor else None
+    if user is None or not getattr(user, "is_active", True):
+        raise RuntimeError("MultiCharge requires an active Home Assistant user")
+    if user.is_admin:
+        return None
+    ordinary = (kind == "charger" and platform == "button" and
+                field in {"start", "manual_stop", "auto", "pause", "resume"}) or (
+                kind == "asset" and (field in RESIDENT_ASSET_FIELDS or
+                    (platform == "select" and field.startswith("ready_day_"))))
+    if not ordinary or not runtime.active:
+        raise RuntimeError("MultiCharge action requires a Home Assistant administrator")
+    from .plan_query import registered_owner_entity
+    matches = [(entry_id, owner) for entry_id, owner in hass.data.get(DOMAIN, {}).items()
+               if owner is runtime]
+    if len(matches) != 1:
+        raise RuntimeError("MultiCharge native owner unavailable")
+    entry_id = matches[0][0]
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or effective_configuration(entry) != runtime.configuration:
+        raise RuntimeError("MultiCharge native owner unavailable")
+    collection = "chargers" if kind == "charger" else "assets"
+    current = next((row for row in runtime.configuration[collection] if row["id"] == uid), None)
+    desired = next((row for row in saved_configuration(entry)[collection] if row["id"] == uid), None)
+    if (current is None or desired is None or current.get("resident_access") != "ha_permissions"
+            or desired.get("resident_access") != "ha_permissions"):
+        raise RuntimeError("MultiCharge resident access is not enabled for this object")
+    native = registered_owner_entity(er.async_get(hass), dr.async_get(hass),
+                                     entry_id, platform, kind, uid, field)
+    if not native or native != entity_id or not user.permissions.check_entity(native, "control"):
+        raise RuntimeError("MultiCharge native entity control permission required")
+    # Disallow a pending change to the object or surrounding assignment.
+    # Reuse the exact applied revision at the existing physical/settings lock.
+    if saved_configuration(entry) != runtime.configuration:
+        raise RuntimeError("MultiCharge settings pending; refresh before retrying")
+    return configuration_revision(runtime.configuration)
+
 
 async def require_native_admin(hass, context):
     """Only actual HA administrators may edit domain-owned native settings.
