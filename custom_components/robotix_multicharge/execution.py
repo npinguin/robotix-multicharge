@@ -4099,8 +4099,8 @@ class NativeSwitchExecutor:
         elif resident_stop:
             action = "stop"
         if action in ("stop", "pause") and not self._stopped:
-            if authorize is not None:
-                await authorize()
+            if authorize is not None and await authorize() != expected_configuration_revision:
+                raise ValueError("STALE_SETTINGS_REFRESH")
             await self._prepare_stop_preemption(charger_id, request_id, stop_decision, context)
         lock_started = perf_counter()
         async with self._lock:
