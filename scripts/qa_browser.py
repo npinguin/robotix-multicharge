@@ -528,7 +528,7 @@ def main():
         server.server_close()
         thread.join(timeout=5)
     print(f"Real Chromium responsive source-UX PASS: {len(cases) + 1} cases "
-          "(simulated HA input; installed target HA and real EVSE separately unqualified)")
+          "(simulated HA input; installed target HA and real Charger separately unqualified)")
 
 
 if __name__ == "__main__":

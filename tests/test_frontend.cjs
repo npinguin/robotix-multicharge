@@ -1126,7 +1126,7 @@ async function main(){
   assert.ok(guestName&&guestGoal&&guestAmount&&guestFreeCharger);
   assert.deepEqual(guestFreeCharger.children.map(x=>x.value),
                    ["none","guest_charger"],
-                   "one-step Guest can choose only a currently unassigned EVSE");
+                   "one-step Guest can choose only a currently unassigned Charger");
   guestName.value="Visitor";
   formField(guestCard,"Temporary guest").value="yes";
   guestGoal.value="budget";guestAmount.value="10";
@@ -1147,7 +1147,7 @@ async function main(){
   assert.equal(create.changes.requested_budget_amount,10);
   assert.equal(create.changes.requested_budget_currency,"EUR");
   assert.equal(create.changes.assign_charger_id,"guest_charger",
-               "one atomic revision binds a free EVSE to the new Guest");
+               "one atomic revision binds a free Charger to the new Guest");
   assert.equal(create.changes.temporary,true);
   assert.ok(Number.isFinite(Date.parse(create.changes.expires_at)),
     "Guest expiry is a real timestamp derived from selected duration");
@@ -1808,7 +1808,7 @@ async function main(){
     "Every interactive chart includes a readable alternative");
 
   // UX-ROW-03 aggregate power-price chart: one combined
-  // timeline above every dynamic vehicle/EVSE row, no static site IDs.
+  // timeline above every dynamic asset/Charger row, no static site IDs.
   assert.ok(find(card.shadowRoot,"button","48h"),
     "Today, Tomorrow and 48h period choice must be visible");
   let combined=[];

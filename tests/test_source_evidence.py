@@ -392,7 +392,7 @@ class EvidenceTests(unittest.TestCase):
                          "stale")
         self.assertEqual(session_status(obj, None, NOW).quality, "unknown")
         # Session-active is not physical cable identity, measured energy or
-        # a permission to actuate a provider-owned EVSE.
+        # a permission to actuate a provider-owned Charger.
         self.assertIsNone(connection(obj, "sensor.session", NOW).value)
 
     def test_price_requires_explicit_effective_basis(self):
