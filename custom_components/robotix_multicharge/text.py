@@ -8,7 +8,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .command_query import apply_native_preference, require_native_admin
+from .command_query import apply_native_preference, require_native_admin, native_preference_authority
 from .const import DOMAIN
 from .configuration import WEEKDAYS
 
@@ -218,7 +218,7 @@ class _AssetWindowText(TextEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_value(self, value: str):
-        await require_native_admin(self.hass, self._context)
+        authority = await native_preference_authority(self, "asset", self.uid, "text", "charging_window_" + self.day)
         if not isinstance(value, str) or len(value) > 11:
             raise ValueError("window_format_invalid")
         asset = next((a for a in self.runtime.configuration["assets"]
@@ -235,5 +235,5 @@ class _AssetWindowText(TextEntity):
             windows.pop(self.day, None)
         await apply_native_preference(
             self.hass, self.entry, self.runtime, "asset", self.uid,
-            {"charging_windows": windows or None},
+            {"charging_windows": windows or None}, **authority,
         )
