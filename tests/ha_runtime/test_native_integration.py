@@ -3356,6 +3356,72 @@ async def test_unloaded_file_adoption_uses_applied_and_pending_ownership(hass: H
 
 
 @pytest.mark.asyncio
+async def test_changed_file_at_startup_preserves_recovery_owner_and_blocks_admission(hass: HomeAssistant):
+    """Previously file-owned entry restores its identity, not stale permission."""
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    original = validate_configuration({
+        "controller": {"id": "home", "name": "Home", "mode": "Force Charge",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "chargers": [{
+            "id": "point", "name": "Point", "kind": "on_off",
+            "rated_power_kw": 3.6, "control_entity": "switch.point",
+            "power_entity": "sensor.point_power", "control_owner": "multicharge",
+        }], "assets": [],
+    })
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=DOMAIN, source=config_entries.SOURCE_IMPORT,
+        version=1, minor_version=2,
+        data={"source": "yaml", "configuration": original},
+    )
+    entry.add_to_hass(hass)
+    changed = validate_configuration({
+        **original, "controller": {**original["controller"], "max_power_kw": 2.0},
+    })
+    # The previously owned output is initially unavailable. A file change
+    # cannot prove idle, but must leave the original STOP/recovery owner.
+    assert await async_setup_component(hass, DOMAIN, {DOMAIN: changed})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    assert entry.data["configuration"] == original
+    assert runtime.configuration == original
+    assert not runtime.file_source_verified
+    assert runtime.executor.capabilities()["point"]["reason"] == "FILE_SOURCE_NOT_APPLIED"
+    assert runtime.excluded["point"] == "FILE_SOURCE_NOT_APPLIED"
+    denied = await runtime.executor.execute("point", "manual_start", manual_request={"duration_minutes": 5})
+    assert denied["reason"] == "FILE_SOURCE_NOT_APPLIED"
+    assert not runtime.executor._grants
+    calls = []
+
+    async def observed_stop(call):
+        calls.append(call.service)
+        hass.states.async_set("switch.point", "off")
+        hass.states.async_set("sensor.point_power", "0", {"unit_of_measurement": "W"})
+
+    hass.services.async_register("switch", "turn_off", observed_stop)
+    hass.states.async_set("switch.point", "on")
+    hass.states.async_set("sensor.point_power", "1000", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert hass.states.get("switch.point").state == "off"
+    assert calls and all(call == "turn_off" for call in calls)
+    assert not runtime.file_source_verified
+    # Explicit restoration of the original source releases the hold; it
+    # cannot replay an old automatic grant or create a second Config Entry.
+    restored = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_IMPORT}, data=original,
+    )
+    await hass.async_block_till_done()
+    assert restored["reason"] == "already_configured"
+    assert runtime.file_source_verified
+    assert runtime.executor._admission_block_reason is None
+    assert not runtime.executor._grants
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    assert hass.states.get("switch.point").state == "off"
+
+
+@pytest.mark.asyncio
 async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssistant):
     """Real HA 2026.11.2: JSON file via one !include, no five-step flow."""
     from datetime import datetime
@@ -5198,6 +5264,76 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
                for row in recovered["forecast_slots"])
     assert hass.states.get("switch.example").state == "off"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+@pytest.mark.asyncio
+async def test_native_applied_binding_receipt_matches_service_and_websocket(hass: HomeAssistant, hass_ws_client):
+    """#63: both real native consumers observe the exact planner-owned revision."""
+    from datetime import datetime, timedelta, timezone
+    from custom_components.robotix_multicharge.configuration import configuration_revision
+
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Site", "mode": "Off",
+                       "max_power_kw": 4.0, "binding_entity": "sensor.site_capacity"},
+        "chargers": [], "assets": [],
+    })
+    now = datetime.now(timezone.utc)
+    attrs = {
+        "kind": "binding_power_envelope", "authority": "binding",
+        "provider_id": "energy", "revision": "A", "controller_id": "site",
+        "configuration_revision": configuration_revision(cfg),
+        "issued_at": (now - timedelta(seconds=1)).isoformat(),
+        "valid_until": (now + timedelta(hours=2)).isoformat(),
+        "intervals": [{"start": now.isoformat(),
+                       "end": (now + timedelta(hours=2)).isoformat(),
+                       "max_charging_kw": 2.0}],
+    }
+    hass.states.async_set("sensor.site_capacity", "ready", attrs)
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=DOMAIN, version=1, minor_version=2,
+        data={"source": "ui", "configuration": cfg}, options={"enable_ux": True},
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    scope = {"controller_id": "site", "start": now.isoformat(),
+             "end": (now + timedelta(hours=1)).isoformat(), "include_history": False}
+    client = await hass_ws_client(hass)
+
+    async def read_both(message_id):
+        response = await hass.services.async_call(
+            DOMAIN, "get_plan", scope, blocking=True, return_response=True,
+        )
+        await client.send_json({"id": message_id, "type": f"{DOMAIN}/get_plan", **scope})
+        reply = await client.receive_json()
+        assert reply["success"], reply
+        assert reply["result"]["binding_receipt"] == response["binding_receipt"]
+        return response
+
+    first = await read_both(851)
+    assert first["binding_receipt"]["status"] == "applied"
+    assert first["binding_receipt"]["provider_revision"] == "A"
+    assert first["binding_receipt"]["scope"]["attested"]
+    assert first["binding_receipt"]["plan_revision"] == first["revision"]
+    hass.states.async_set("sensor.site_capacity", "ready", {**attrs, "revision": "B"})
+    await hass.async_block_till_done()
+    second = await read_both(852)
+    assert second["binding_receipt"]["provider_revision"] == "B"
+    assert second["binding_receipt"]["status"] == "applied"
+    assert second["revision"] != first["revision"]
+    hass.states.async_set("sensor.site_capacity", "ready", {**attrs, "controller_id": "wrong"})
+    await hass.async_block_till_done()
+    invalid = await read_both(853)
+    assert invalid["binding_receipt"]["status"] == "invalid"
+    assert invalid["binding_receipt"]["reason"] == "ENVELOPE_SCOPE_MISMATCH"
+    assert invalid["binding_receipt"]["provider_revision"] is None
+    assert not runtime.executor.snapshot()
+    await client.close()
 
 
 @pytest.mark.asyncio

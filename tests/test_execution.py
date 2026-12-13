@@ -119,6 +119,22 @@ def rig(*, owner="multicharge", commissioned=True, group_kw=4.0,
 
 
 class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unapplied_file_source_keeps_original_protective_stop_owner(self):
+        rt, states, services = rig()
+        rt.file_source_verified = False
+        rt.refresh()
+        self.assertEqual(rt.executor.capabilities()["evse"]["reason"], "FILE_SOURCE_NOT_APPLIED")
+        denied = await rt.executor.execute("evse", "start")
+        self.assertEqual(denied["reason"], "FILE_SOURCE_NOT_APPLIED")
+        self.assertFalse(services.calls)
+        states["switch.evse_control"].state = "on"
+        states["sensor.actual_power"].state = "1600"
+        await rt.executor.supervise()
+        self.assertEqual(states["switch.evse_control"].state, "off")
+        self.assertTrue(services.calls)
+        self.assertTrue(all(call[1] == "turn_off" for call in services.calls))
+        self.assertEqual(rt.executor._admission_block_reason, "FILE_SOURCE_NOT_APPLIED")
+
     async def test_native_energy_dashboard_power_sources_monitor_and_bound_solar(self):
         """HA W/kW native PV, home, grid and prices need no Robotix templates."""
         rt, sources, calls = rig(mode="Solar")

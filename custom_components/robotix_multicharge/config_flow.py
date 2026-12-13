@@ -643,8 +643,12 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if entry.data.get("source") in ("yaml", "json"):
                 self.hass.data[source_key] = captured
                 if runtime is not None:
+                    was_verified = runtime.file_source_verified
                     runtime.reconcile_file_source(entry)
-                    runtime.notify()
+                    if was_verified != runtime.file_source_verified:
+                        runtime.refresh()
+                    else:
+                        runtime.notify()
             if proposed["controller"]["id"] != applied["controller"]["id"]:
                 raise ValueError("CONTROLLER_ID_IMMUTABLE")
             if entry.data == next_data and entry.options == next_options:

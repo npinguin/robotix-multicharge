@@ -1575,6 +1575,17 @@ class MultiChargeRuntime:
             setting.get("binding_entity") or setting.get("site_power_entity"),
             applied_envelope, self.observations["sources"]["binding_quality"],
             self.assessment.plan if self.assessment else None,
+            {
+                "max_group_power_kw": controller.max_group_power_kw,
+                "max_parallel": controller.max_parallel,
+                "phase_limits_a": dict(controller.phase_limits_a or {}),
+                "chargers": {
+                    uid: {"phase_ids": list(charger.phase_ids),
+                          "circuit_id": charger.circuit_id,
+                          "circuit_limit_a": charger.circuit_limit_a}
+                    for uid, charger in chargers.items()
+                },
+            },
         )
         if indicative_demands and self.assessment is not None:
             try:
@@ -1903,6 +1914,7 @@ class MultiChargeRuntime:
                                  and envelope.configuration_revision is not None),
             },
             "electrical_authority": "native_charger_constraints_only",
+            "native_plan_constraints": deepcopy(captured[6]) if captured and captured[5] else None,
         }
         def status(value, reason):
             result.update(status=value, reason=reason)

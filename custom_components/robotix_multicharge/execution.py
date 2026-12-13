@@ -817,6 +817,8 @@ class NativeSwitchExecutor:
 
     def automatic_demand_blocker(self, charger_id, asset_id=None):
         """Explain executor-owned holds without exposing its command registries."""
+        if not getattr(self.runtime, "file_source_verified", True):
+            return "FILE_SOURCE_NOT_APPLIED"
         if charger_id in self._paused:
             return "USER_PAUSED"
         if self._sessions.get(charger_id, {}).get("manual_mode") is not None:
