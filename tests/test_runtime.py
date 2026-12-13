@@ -1921,6 +1921,74 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
             days, rt._daily_costs)["controller"]["site"]["today"]["cost"])
         self.assertEqual(rt._daily_costs[day]["controller"]["site"]["observed_seconds"], 0)
 
+    async def test_restart_archive_conflict_not_published_and_does_not_starve_other_days(self):
+        from copy import deepcopy
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC", components={"recorder"}))
+        first = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        first -= timedelta(days=2)
+        second = first + timedelta(days=1)
+        today = (second+timedelta(days=1)).date().isoformat()
+        days = {first.date().isoformat(): (first, first+timedelta(days=1)),
+                second.date().isoformat(): (second, second+timedelta(days=1))}
+        day, later = days
+        key = next(iter(module.hour_slices(*days[day])))
+        other_key = next(iter(module.hour_slices(*days[later])))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        original = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        conflict = deepcopy(original)
+        conflict["controller"]["site"]["valuations"][("EUR", "effective")][0] = 0.50
+        for d, k in ((day, key), (later, other_key)):
+            rt._archive_pending[d] = {"start": days[d][0], "end": days[d][1],
+                                      "projections": {k: original}}
+        identity = rt._current_session_cost_identity()
+        rt._cost_time_zone = "UTC"
+        # Before the first background retry, a direct finance read must
+        # reconcile the original pending evidence, not trust either amount.
+        with patch.object(module, "read_archive", new=AsyncMock(return_value={key: conflict})):
+            result = await rt.read_finance_period(first.date(), first.date())
+        total = result["period_costs"]["controller"]["site"]["selected"]
+        self.assertIsNone(total["cost"])
+        self.assertEqual(total["days_partial"], 1)
+        self.assertEqual(total["observed_energy_kwh"], 0)
+        self.assertIsNone(result["finance_hourly"]["period_costs"]["controller"]["site"][key]["cost"])
+
+        with patch.object(module, "read_archive", new=AsyncMock(side_effect=[
+                {key: conflict, other_key: original}, {key: conflict}, {other_key: original},
+        ])) as reader, patch.object(module, "write_archive") as writer, patch.object(
+                rt, "persist_control_state", new=AsyncMock(return_value=True)):
+            await rt._recover_cost_archive(days, today, rt.configuration, [], identity)
+            self.assertEqual(rt._archive_partial[day], {})
+            self.assertEqual(rt._daily_costs[day]["controller"]["site"]["observed_seconds"], 0)
+            self.assertNotIn(day, rt._closed_cost_days)
+            self.assertEqual(set(reader.call_args.kwargs["exact_keys"]), {key, other_key})
+            await rt._retry_cost_archive(days, rt.configuration, [], identity)
+            await rt._retry_cost_archive(days, rt.configuration, [], identity)
+            self.assertEqual(reader.call_args.args[2], {later: days[later]})
+            writer.assert_not_called()
+        self.assertEqual(rt._archive_pending[day]["projections"], {key: original})
+        self.assertNotIn(later, rt._archive_pending)
+
+    async def test_archive_recovery_bounds_sparse_dates_to_one_month(self):
+        from multicharge_runtime_test import runtime as module
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        at = NOW.replace(hour=0)
+        starts = [at-timedelta(days=60), at-timedelta(days=2), at-timedelta(days=1)]
+        days = {a.date().isoformat(): (a, a+timedelta(days=1)) for a in starts}
+        identity = rt._current_session_cost_identity()
+        with patch.object(module, "read_archive", new=AsyncMock(return_value={})) as reader:
+            await rt._recover_cost_archive(days, at.date().isoformat(), rt.configuration, [], identity)
+            self.assertEqual(set(reader.call_args.args[2]), {a.date().isoformat() for a in starts[1:]})
+            await rt._recover_cost_archive(days, at.date().isoformat(), rt.configuration, [], identity)
+            self.assertEqual(set(reader.call_args.args[2]), {starts[0].date().isoformat()})
+
     async def test_readback_retries_only_original_missing_slices(self):
         from unittest.mock import AsyncMock, patch
         from multicharge_runtime_test import runtime as module
