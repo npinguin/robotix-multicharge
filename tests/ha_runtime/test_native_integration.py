@@ -3133,6 +3133,54 @@ async def test_minimal_native_setup_then_yaml_takes_over_same_entry(hass: HomeAs
 
 
 @pytest.mark.asyncio
+async def test_unloaded_file_adoption_uses_applied_and_pending_ownership(hass: HomeAssistant):
+    """UC02/21/26/29: never infer idle from the original setup snapshot."""
+    initial = validate_configuration({
+        "controller": {"id": "home", "name": "Home", "mode": "Off",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "chargers": [], "assets": [],
+    })
+    active = validate_configuration({
+        **initial, "chargers": [{
+            "id": "point", "name": "Point", "kind": "on_off",
+            "rated_power_kw": 3.6, "control_entity": "switch.point",
+            "power_entity": "sensor.point_power", "control_owner": "multicharge",
+        }],
+    })
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=DOMAIN, source=config_entries.SOURCE_USER,
+        data={"source": "ui", "configuration": initial},
+        options={"configuration": active},
+    )
+    entry.add_to_hass(hass)
+    assert entry.entry_id not in hass.data.get(DOMAIN, {})
+    async def adopt(configuration):
+        return await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_IMPORT},
+            data=configuration,
+        )
+    with pytest.raises(ValueError, match="REQUIRES_LOADED_VERIFIED_CHARGERS"):
+        await adopt(initial)
+    assert entry.data["configuration"] == initial
+    assert entry.options["configuration"] == active
+
+    hass.config_entries.async_update_entry(entry, options={
+        "configuration": initial, "pending_configuration": active,
+    })
+    with pytest.raises(ValueError, match="PENDING_SETTINGS_MUST_BE_RESOLVED"):
+        await adopt(initial)
+    assert entry.options["pending_configuration"] == active
+    with pytest.raises(ValueError, match="REQUIRES_LOADED_VERIFIED_CHARGERS"):
+        await adopt(active)
+    assert entry.options["pending_configuration"] == active
+    with pytest.raises(ValueError, match="CONTROLLER_ID_IMMUTABLE"):
+        await adopt({**initial, "controller": {**initial["controller"], "id": "other"}})
+    assert entry.data["source"] == "ui"
+    assert entry.options["pending_configuration"] == active
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+
+
+@pytest.mark.asyncio
 async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssistant):
     """Real HA 2026.11.2: JSON file via one !include, no five-step flow."""
     from datetime import datetime
