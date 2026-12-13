@@ -27,6 +27,33 @@ from multicharge_configuration_tests.configuration import (  # noqa: E402 - impo
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_native_resident_access_is_optional_scoped_and_in_place(self):
+        from multicharge_configuration_tests.configuration import (
+            apply_settings_change, is_in_place_runtime_preference_change,
+        )
+        initial = validate_configuration({
+            "controller": {"id": "home", "name": "Home"},
+            "assets": [{"id": "a", "name": "Car"}, {"id": "b", "name": "Other"}],
+            "chargers": [{"id": "c", "name": "Charger", "kind": "on_off",
+                          "rated_power_kw": 2}],
+        })
+        self.assertNotIn("resident_access", initial["assets"][0])
+        self.assertNotIn("resident_access", initial["chargers"][0])
+        asset = apply_settings_change(initial, "asset", "a", {"resident_access": "ha_permissions"})
+        self.assertEqual(asset["assets"][0]["resident_access"], "ha_permissions")
+        self.assertNotIn("resident_access", asset["assets"][1])
+        self.assertTrue(is_in_place_runtime_preference_change(initial, asset))
+        charger = apply_settings_change(asset, "charger", "c", {"resident_access": "ha_permissions"})
+        self.assertEqual(charger["chargers"][0]["resident_access"], "ha_permissions")
+        self.assertTrue(is_in_place_runtime_preference_change(asset, charger))
+        self.assertEqual(normalize_expert_json(json.loads(configuration_json(charger))), charger)
+        revoked = apply_settings_change(charger, "charger", "c", {"resident_access": "admin_only"})
+        self.assertEqual(revoked["chargers"][0]["resident_access"], "admin_only")
+        self.assertTrue(is_in_place_runtime_preference_change(charger, revoked))
+        for value in ("all", True, 1, {}):
+            with self.assertRaises(ValueError):
+                apply_settings_change(initial, "asset", "a", {"resident_access": value})
+
     def test_native_asset_selection_labels_are_unique_reversible_and_order_independent(self):
         assets = [
             {"id": "a", "name": "Car"}, {"id": "b", "name": "Car"},
