@@ -11,7 +11,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .command_query import apply_native_preference, require_native_admin
+from .command_query import apply_native_preference, native_preference_authority
 from .configuration import (PLAN_COLORS, WEEKDAYS, charger_is_active, asset_selection_options,
                             saved_configuration, configuration_revision)
 from .const import DOMAIN, DEFAULT_CONTINUOUS_CHARGING, DEFAULT_OPPORTUNISTIC_KIND, DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY
@@ -35,6 +35,7 @@ async def async_setup_entry(
                       "solar_source_kind", "grid_power_direction")
     ]
     for asset in choices["assets"]:
+        entities.append(_OwnedSelect(entry, runtime, "asset", asset, "resident_access"))
         entities.append(_OwnedSelect(entry, runtime, "asset", asset, "plan_color"))
         entities.append(_OwnedSelect(entry, runtime, "asset", asset, "ready_by_repeat"))
         entities.append(_OwnedSelect(entry, runtime, "asset", asset, "kind"))
@@ -46,6 +47,7 @@ async def async_setup_entry(
             for day in WEEKDAYS
         )
     for charger in choices["chargers"]:
+        entities.append(_OwnedSelect(entry, runtime, "charger", charger, "resident_access"))
         entities.append(_OwnedSelect(entry, runtime, "charger", charger, "plan_color"))
         entities.append(_OwnedSelect(entry, runtime, "charger", charger, "asset"))
         entities.append(_OwnedSelect(entry, runtime, "charger", charger, "control_owner"))
@@ -114,6 +116,8 @@ class _OwnedSelect(SelectEntity):
             return ["off"] + [f"{hour:02d}:{minute:02d}"
                               for hour in range(24)
                               for minute in (0, 15, 30, 45)]
+        if self.field == "resident_access":
+            return ["admin_only", "ha_permissions"]
         if self.field == "plan_color":
             return list(PLAN_COLORS)
         if self.field == "plan_label_mode":
@@ -147,6 +151,8 @@ class _OwnedSelect(SelectEntity):
         current = self._record()
         if current is None:
             self._attr_current_option = None
+        elif self.field == "resident_access":
+            self._attr_current_option = current.get("resident_access", "admin_only")
         elif self.field == "control_owner":
             self._attr_current_option = ("active" if charger_is_active(current) else "inactive")
         elif self.field == "asset":
@@ -208,7 +214,7 @@ class _OwnedSelect(SelectEntity):
         await super().async_will_remove_from_hass()
 
     async def async_select_option(self, option: str) -> None:
-        await require_native_admin(self.hass, self._context)
+        authority = await native_preference_authority(self, self.kind, self.uid, "select", self.field)
         if option not in self._options():
             raise ValueError("unsupported_choice")
         if self.field.startswith("ready_day_"):
@@ -226,10 +232,10 @@ class _OwnedSelect(SelectEntity):
                 self.hass, self.entry, self.runtime,
                 "asset", self.uid,
                 {"ready_by_repeat": "specific_days",
-                 "ready_by_weekdays": selected},
+                 "ready_by_weekdays": selected}, **authority,
             )
             return
-        expected_revision = None
+        expected_revision = authority.pop("expected_revision", None)
         if self.field == "asset":
             choices = asset_selection_options(self.runtime.configuration["assets"])
             if option not in choices:
@@ -251,5 +257,5 @@ class _OwnedSelect(SelectEntity):
         await apply_native_preference(
             self.hass, self.entry, self.runtime,
             self.kind, self.uid, {self.field: value},
-            structural=self.field == "control_owner", expected_revision=expected_revision,
+            structural=self.field == "control_owner", expected_revision=expected_revision, **authority,
         )
