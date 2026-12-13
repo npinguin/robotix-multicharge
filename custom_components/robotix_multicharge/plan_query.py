@@ -353,26 +353,11 @@ async def websocket_get_plan(
             return
         if binding_snapshot is not None:
             result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
-        # Caller-scoped affordances, not public state or cached membership.
-        # The native action rechecks all authorization at actual dispatch.
-        result["resident_controls"] = {"assets": {}, "chargers": {}}
-        user = getattr(connection, "user", None)
-        if (user is not None and getattr(user, "is_active", True) and not admin
-                and saved_configuration(entry) == cfg):
-            from .command_query import RESIDENT_ASSET_FIELDS
-            for group, records in (("chargers", cfg["chargers"]), ("assets", cfg["assets"])):
-                for record in records:
-                    if record.get("resident_access") != "ha_permissions":
-                        continue
-                    refs = result["preference_entities"][group][record["id"]]
-                    fields = ({"start", "manual_stop", "auto", "pause", "resume"}
-                              if group == "chargers" else
-                              RESIDENT_ASSET_FIELDS | {f"ready_day_{day}" for day in WEEKDAYS}
-                              | {f"charging_window_{day}" for day in WEEKDAYS})
-                    allowed = sorted(field for field in fields if refs.get(field)
-                                     and user.permissions.check_entity(refs[field], "control"))
-                    if allowed:
-                        result["resident_controls"][group][record["id"]] = allowed
+        controls = resident_control_projection(hass, entry, runtime, getattr(connection, "user", None))
+        result["resident_controls"] = {
+            group: {uid: sorted(fields) for uid, fields in rows.items()}
+            for group, rows in controls.items()
+        }
         if admin and entry.options.get("pending_configuration") is not None:
             desired = saved_configuration(entry)
             result["saved_configuration"] = desired
@@ -567,6 +552,61 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
     return response
 
 
+def resident_control_projection(hass, entry, runtime, user):
+    """One current native ACL projection for the dashboard and domain consumers."""
+    result = {"assets": {}, "chargers": {}}
+    cfg = runtime.configuration
+    if (user is None or not getattr(user, "is_active", False) or user.is_admin
+            or not runtime.active or effective_configuration(entry) != cfg
+            or saved_configuration(entry) != cfg):
+        return result
+    from homeassistant.helpers import entity_registry as er, device_registry as dr
+    from .command_query import RESIDENT_ASSET_FIELDS
+    registry, devices = er.async_get(hass), dr.async_get(hass)
+    asset_fields = {field: "number" for field in ("target_soc", "requested_kwh",
+                    "requested_duration_minutes", "requested_budget_amount")}
+    asset_fields.update({field: "datetime" for field in
+                         ("ready_by", "earliest_start_at", "expected_connection_at")})
+    asset_fields["ready_by_repeat"] = "select"
+    asset_fields.update({"ready_day_"+day: "select" for day in WEEKDAYS})
+    asset_fields.update({"charging_window_"+day: "text" for day in WEEKDAYS})
+    charger_fields = {field: "button" for field in ("start", "manual_stop", "auto", "pause", "resume")}
+    for group, kind, fields in (("chargers", "charger", charger_fields),
+                                ("assets", "asset", asset_fields)):
+        for row in cfg[group]:
+            if row.get("resident_access") != "ha_permissions":
+                continue
+            allowed = {}
+            for field, platform in fields.items():
+                if kind == "asset" and field not in RESIDENT_ASSET_FIELDS and not field.startswith(("ready_day_", "charging_window_")):
+                    continue
+                entity = registered_owner_entity(registry, devices, entry.entry_id, platform, kind, row["id"], field)
+                if entity and user.permissions.check_entity(entity, "control"):
+                    allowed[field] = entity
+            if allowed:
+                result[group][row["id"]] = allowed
+    return result
+
+
+async def async_get_resident_controls(hass, call):
+    """Response-only, authenticated caller; no plan/history or membership data."""
+    actor = getattr(call.context, "user_id", None)
+    user = await hass.auth.async_get_user(actor) if actor else None
+    if user is None or not getattr(user, "is_active", False):
+        from homeassistant.exceptions import Unauthorized
+        raise Unauthorized(context=call.context)
+    rows = list(hass.data.get(DOMAIN, {}).items())
+    if len(rows) != 1:
+        raise ServiceValidationError("Exactly one configured Controller required")
+    entry_id, runtime = rows[0]
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or not runtime.active or effective_configuration(entry) != runtime.configuration:
+        raise ServiceValidationError("Current controller unavailable")
+    return {"schema_major": 1, "controller_id": runtime.configuration["controller"]["id"],
+            "configuration_revision": configuration_revision(runtime.configuration),
+            "controls": resident_control_projection(hass, entry, runtime, user)}
+
+
 def register_plan_query(hass: HomeAssistant) -> None:
     """Register once at integration bootstrap, independent of config entries."""
     websocket_api.async_register_command(hass, websocket_get_plan)
@@ -578,3 +618,10 @@ def register_plan_query(hass: HomeAssistant) -> None:
         DOMAIN, "get_plan", get_plan, schema=TECHNICAL_PLAN_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
+
+    async def get_resident_controls(call: ServiceCall) -> dict:
+        return await async_get_resident_controls(hass, call)
+
+    hass.services.async_register(DOMAIN, "get_resident_controls", get_resident_controls,
+        schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
+
