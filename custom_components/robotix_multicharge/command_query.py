@@ -210,6 +210,17 @@ async def require_native_actor(hass, context, runtime, kind, uid, platform, fiel
     return configuration_revision(runtime.configuration)
 
 
+async def native_preference_authority(entity, kind, uid, platform, field):
+    """Reuse the native actor check for the owning entity's sole settings writer."""
+    context = entity._context
+    async def authorize():
+        return await require_native_actor(entity.hass, context, entity.runtime,
+            kind, uid, platform, field, entity.entity_id)
+    revision = await authorize()
+    return ({"expected_revision": revision, "authorize": authorize}
+            if revision is not None else {})
+
+
 async def require_native_admin(hass, context):
     """Only actual HA administrators may edit domain-owned native settings.
 
