@@ -1217,6 +1217,17 @@ def apply_new_import_defaults(before, candidate, *, site_time_zone="UTC", raw_as
     return validate_configuration(candidate)
 
 
+def file_source_matches(configuration, source_format, captured, *, site_time_zone="UTC"):
+    """Compare actual native file input with the applied configuration."""
+    if source_format not in ("yaml", "json"):
+        return True
+    if captured is None or captured[0] != source_format:
+        return False
+    return apply_new_import_defaults(
+        configuration, captured[1], site_time_zone=site_time_zone,
+    ) == configuration
+
+
 # Expert JSON is only an adapter to the existing canonical Config Entry validator.
 # Every command remains subject to the executor's physical admission/readback.
 def normalize_expert_json(value):

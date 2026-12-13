@@ -14,13 +14,13 @@ from time import perf_counter, monotonic
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
 
-from .const import (DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
+from .const import (DOMAIN, DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
                     DEFAULT_OPPORTUNISTIC_KIND, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V)
 from .contracts import ChargeDemand, PowerEnvelope, PowerLimitSlot
 from .configuration import (
     configuration_revision, PLAN_COLORS, forecast_tariff_source, charger_is_active,
-    controller_from_configuration, charger_from_configuration,
+    controller_from_configuration, charger_from_configuration, file_source_matches,
 )
 from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_recurring_ready_by
 from .source_evidence import (
@@ -135,6 +135,7 @@ class MultiChargeRuntime:
         self._save_lock = asyncio.Lock()
         self._settings_action = None
         self._file_adoption = None  # Transient Config Entry handover rollback receipt.
+        self.file_source_verified = True
         self._listeners = set()
         self._unsubscribers = []
         # Bounded, nonpersistent timings; diagnostic export only.
@@ -145,6 +146,17 @@ class MultiChargeRuntime:
         self._recorder_completed = {}
         self._recorder_cache_identity = None
         self.active = True
+
+    def reconcile_file_source(self, entry):
+        """One volatile admission gate; existing runtime keeps recovery ownership."""
+        self.file_source_verified = file_source_matches(
+            self.configuration, entry.data.get("source"),
+            self.hass.data.get(f"{DOMAIN}_file_source"),
+            site_time_zone=self.hass.config.time_zone,
+        )
+        if not self.file_source_verified:
+            self.executor._grants.clear()
+        return self.file_source_verified
 
     def platform_setup_started(self, name):
         """Distinguish native platform dispatch/import wait from local build."""

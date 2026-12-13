@@ -611,7 +611,10 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if expert_format not in ("yaml", "json"):
             raise ValueError("Unsupported expert configuration format")
         entries = self._async_current_entries()
+        captured = (expert_format, cfg)
+        source_key = f"{DOMAIN}_file_source"
         if not entries:
+            self.hass.data[source_key] = captured
             cfg = apply_new_import_defaults(
                 {"assets": []}, cfg, site_time_zone=self.hass.config.time_zone,
             )
@@ -630,8 +633,6 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             proposed = apply_new_import_defaults(
                 saved, cfg, site_time_zone=self.hass.config.time_zone,
             )
-            if proposed["controller"]["id"] != applied["controller"]["id"]:
-                raise ValueError("CONTROLLER_ID_IMMUTABLE")
             next_data = {"source": expert_format, "configuration": proposed}
             next_options = {
                 key: value for key, value in entry.options.items()
@@ -639,6 +640,13 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             }
             if runtime is not None and runtime._file_adoption is not None:
                 raise ValueError("FILE_ADOPTION_IN_PROGRESS")
+            if entry.data.get("source") in ("yaml", "json"):
+                self.hass.data[source_key] = captured
+                if runtime is not None:
+                    runtime.reconcile_file_source(entry)
+                    runtime.notify()
+            if proposed["controller"]["id"] != applied["controller"]["id"]:
+                raise ValueError("CONTROLLER_ID_IMMUTABLE")
             if entry.data == next_data and entry.options == next_options:
                 return self.async_abort(reason="already_configured")
             if (entry.options.get("pending_configuration") is not None
@@ -660,6 +668,8 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # An unloaded entry cannot establish idle/readback for a
                 # currently applied, pending, or proposed physical owner.
                 raise ValueError("EXPERT_IMPORT_REQUIRES_LOADED_VERIFIED_CHARGERS")
+            previous_capture = self.hass.data.get(source_key)
+            self.hass.data[source_key] = captured
             if runtime is not None:
                 runtime._file_adoption = {
                     "previous_data": deepcopy(dict(entry.data)),
@@ -672,9 +682,15 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     entry, data=next_data, options=next_options
                 )
             except Exception:
+                self.hass.data[source_key] = previous_capture
                 if runtime is not None:
                     runtime._file_adoption = None
+                    runtime.reconcile_file_source(entry)
                 raise
+            if runtime is not None:
+                runtime.file_source_verified = False
+                runtime.executor._grants.clear()
+                runtime.notify()
             if runtime is None:
                 self.hass.async_create_task(
                     self.hass.config_entries.async_reload(entry.entry_id)
@@ -683,8 +699,14 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if runtime is None:
             return adopt()
-        async with runtime.executor._lock:
-            return adopt()
+        try:
+            async with runtime.executor._lock:
+                return adopt()
+        finally:
+            # A rejected changed file still leaves the original writer
+            # responsible for protective STOP, not new admission.
+            if not runtime.file_source_verified and runtime._file_adoption is None:
+                self.hass.async_create_task(runtime.executor.supervise())
 
 
 class RobotixMultiChargeOptionsFlow(config_entries.OptionsFlow):
