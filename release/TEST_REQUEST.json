@@ -1,16 +1,16 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.49",
+  "expected_tag": "v0.1.50",
   "qualification_level": "FULLY_QUALIFIED_TEST",
   "precompile": false,
-  "qualification_scope": "Full standalone MultiCharge reliability and terminology batch: coherent native planning and conditional forecasts, qualified native power/tariff evidence and market identity, charging control and durable session closure, configuration and meter-binding recovery, consistent Recorder history and Finance & Consumption archive recovery. Preserve all existing six-tab workflows, settings, logical identities, native interfaces, histories, electrical limits and single charging writer. No required external integration or project dependency. Publication requires all applicable exact-candidate source, native Home Assistant, responsive browser, package and backup/restore gates.",
-  "limitations": "Standing owner TEST authorization of 11 December 2026 applies to the complete agreed batch; this metadata declares the intended qualification level, not a passed result. TEST prerelease only, not STABLE or physical commissioning approval. Actual installed native provider and independent consumer acceptance, expert Save/reopen/reboot, target HA 2026.12 and Safari/iPad, physical START/STOP/current readback, financial reconciliation, Recorder/Store performance and endurance remain field acceptance where not established by the applicable candidate tests. Restore the matching native pre-upgrade HA backup with exact v0.1.48; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Complete standalone frontend software-identity and TEST qualification consistency correction, building on the fully qualified v0.1.49 reliability batch. One manifest version determines native registration, served card/panel JavaScript, and qualification inputs. Existing source preflight, exact artifact, native HA, browser upgrade/coexistence, backup/restore and publication gates use coherent version and rollback evidence. Preserve all prior MultiCharge functionality, native identities, settings, histories, electrical safety and independence. No additional dependencies or runtime services.",
+  "limitations": "Standing owner TEST authorization of 11 December 2026 and 13 December request for structural correction apply to the entire candidate; qualification level is intended, not a passed result. TEST prerelease only, not STABLE or physical commissioning approval. Actual installed native provider and independent consumer acceptance, expert Save/reopen/reboot, target HA 2026.12 and Safari/iPad, physical START/STOP/current readback, financial reconciliation, Recorder/Store performance and endurance remain field acceptance where not established by the applicable candidate tests. Restore matching native pre-upgrade HA backup with exact v0.1.49; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.48",
-    "source_sha": "e9694c1fd1b9ef9ca6144d4f9f6c9ea676465f30",
-    "artifact": "robotix_multicharge-0.1.48.zip",
-    "sha256": "e47dadb2ee21297b8e6d6fdd9267a3cb2c00f9deb191268efe50d0711e1a5966",
+    "tag": "v0.1.49",
+    "source_sha": "2fa034896a34f18297f236b1b95b9e78b4d354ed",
+    "artifact": "robotix_multicharge-0.1.49.zip",
+    "sha256": "8d3b1dc583e4f8eb5cbd451c882ece2228a253aaf73671eab3d2307e99e85618",
     "scope": "Verify the published predecessor ZIP against its recorded SHA256, then execute the existing predecessor/candidate native HA Core backup, startup restore, configuration and control checkpoint readback, receipt preservation and forward recovery. No code-only downgrade or live-state merging."
   }
 }
