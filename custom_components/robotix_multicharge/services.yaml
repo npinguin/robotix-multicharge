@@ -33,3 +33,60 @@ get_plan:
       default: true
       selector:
         boolean:
+
+charging_action:
+  name: Execute structured charging action
+  description: Start a one-off charging goal or adjust an exact active session through one native Charger START entity. The result reports the existing authoritative command outcome.
+  target:
+    entity:
+      domain: button
+      integration: robotix_multicharge
+  fields:
+    action:
+      required: true
+      selector:
+        select:
+          options:
+            - manual_start
+            - manual_adjust
+    expected_revision:
+      name: Applied configuration revision
+      required: true
+      selector:
+        text:
+    duration_minutes:
+      selector:
+        number:
+          min: 1
+          max: 1440
+          mode: box
+    energy_kwh:
+      selector:
+        number:
+          min: 0.001
+          max: 1000
+          mode: box
+    cost_amount:
+      selector:
+        number:
+          min: 0.01
+          max: 10000
+          mode: box
+    currency:
+      selector:
+        text:
+    current_a:
+      selector:
+        number:
+          min: 0.01
+          max: 1000
+          mode: box
+    session_started_at:
+      selector:
+        text:
+    use_asset_goal:
+      selector:
+        boolean:
+    request_id:
+      selector:
+        text:

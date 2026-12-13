@@ -194,10 +194,21 @@ async def websocket_get_plan(
             entry is not None and entry.data.get("source") == "json"
         )
         # Exact native Registry entity IDs: no guessed entity_id in the card.
+        from homeassistant.helpers import device_registry as dr
+        devices = dr.async_get(hass)
+
         def native_entity(platform, kind, uid, field):
-            return registry.async_get_entity_id(
+            entity_id = registry.async_get_entity_id(
                 platform, DOMAIN, f"{DOMAIN}:{kind}:{uid}:{field}"
             )
+            row = registry.async_get(entity_id) if entity_id else None
+            device = devices.async_get_device_by_identifier(
+                (DOMAIN, f"{kind}/{uid}"), entry_id,
+            )
+            if (row is None or row.config_entry_id != entry_id or row.disabled_by
+                    or device is None or row.device_id != device.id):
+                return None
+            return entity_id
         def native_select(kind, uid, field):
             return native_entity("select", kind, uid, field)
         # Use the same configuration snapshot as the response, even if an

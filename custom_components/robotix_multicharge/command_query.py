@@ -17,7 +17,9 @@ from .configuration import (
     apply_new_import_defaults, saved_configuration,
 )
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.service import async_register_batched_platform_entity_service
 
 from .const import DOMAIN
 from .execution import _assert_safe_yaml_ui_commit
@@ -49,30 +51,9 @@ async def websocket_charge_command(
             "Exactly one active ChargeController is required"
         )
         return
-    manual_request = {
-        key: msg[key] for key in ("energy_kwh", "duration_minutes",
-                                 "cost_amount", "currency")
-        if key in msg
-    }
-    if msg["action"] == "manual_adjust":
-        if "session_started_at" not in msg:
-            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Active session identity required")
-            return
-        manual_request.update({key: msg[key] for key in ("session_started_at", "use_asset_goal") if key in msg})
-    elif "session_started_at" in msg or "use_asset_goal" in msg:
-        connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Session adjustment fields require manual_adjust")
-        return
-    if manual_request and msg["action"] not in ("start", "manual_start", "manual_adjust"):
-        connection.send_error(
-            msg["id"], websocket_api.ERR_INVALID_FORMAT,
-            "One-off energy/duration/budget is valid only for manual START",
-        )
-        return
     try:
-        result = await runtimes[0].executor.execute(
-            msg["charger_id"], msg["action"],
-            request_id=msg.get("request_id"), context=connection.context(msg),
-            current_a=msg.get("current_a"), manual_request=manual_request or None,
+        result = await execute_charging_request(
+            runtimes[0], msg["charger_id"], msg, connection.context(msg),
         )
     except ValueError as exc:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, str(exc))
@@ -80,8 +61,67 @@ async def websocket_charge_command(
     connection.send_result(msg["id"], result)
 
 
+async def execute_charging_request(runtime, charger_id, data, context):
+    """One validation/dispatch path for native structured and compatibility calls."""
+    action = data["action"]
+    manual_request = {
+        key: data[key] for key in ("energy_kwh", "duration_minutes",
+                                  "cost_amount", "currency")
+        if key in data
+    }
+    if action == "manual_adjust":
+        if "session_started_at" not in data:
+            raise ValueError("Active session identity required")
+        manual_request.update({key: data[key] for key in ("session_started_at", "use_asset_goal") if key in data})
+    elif "session_started_at" in data or "use_asset_goal" in data:
+        raise ValueError("Session adjustment fields require manual_adjust")
+    if manual_request and action not in ("start", "manual_start", "manual_adjust"):
+        raise ValueError("One-off energy/duration/budget is valid only for manual START")
+    return await runtime.executor.execute(
+        charger_id, action, request_id=data.get("request_id"), context=context,
+        current_a=data.get("current_a"), manual_request=manual_request or None,
+        expected_configuration_revision=data.get("expected_revision"),
+    )
+
+
+async def native_structured_charge(entities, call):
+    """Exactly one owning START entity; never execute a batch or guessed ID."""
+    from .button import _StartButton
+
+    if len(entities) != 1 or not isinstance(entities[0], _StartButton):
+        raise ServiceValidationError("Select exactly one MultiCharge START entity")
+    entity = entities[0]
+    await require_native_admin(entity.hass, call.context)
+    if not entity.available or not entity.runtime.active:
+        raise ServiceValidationError("CHARGER_NOT_COMMISSIONED")
+    try:
+        return await execute_charging_request(
+            entity.runtime, entity._charger_id, call.data, call.context,
+        )
+    except ValueError as exc:
+        raise ServiceValidationError(str(exc)) from exc
+
+
 def register_command_query(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_charge_command)
+    # Native target resolution and entity permissions belong to Home Assistant.
+    # Batch resolution is used only to reject anything other than one START.
+    async_register_batched_platform_entity_service(
+        hass, DOMAIN, "charging_action", entity_domain="button",
+        func=native_structured_charge, supports_response=SupportsResponse.OPTIONAL,
+        schema={
+            vol.Required("action"): vol.In(("manual_start", "manual_adjust")),
+            vol.Required("expected_revision"): str,
+            vol.Optional("current_a"): vol.Coerce(float),
+            vol.Optional("energy_kwh"): vol.Coerce(float),
+            vol.Optional("duration_minutes"): vol.Coerce(int),
+            vol.Optional("cost_amount"): vol.Coerce(float),
+            vol.Optional("currency"): str,
+            vol.Optional("request_id"): str,
+            vol.Optional("session_started_at"): str,
+            vol.Optional("use_asset_goal"): bool,
+        },
+    )
 
 
 async def require_native_admin(hass, context):
