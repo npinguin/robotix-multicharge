@@ -777,7 +777,10 @@ class NativeSwitchExecutor:
             "schema_major": 1,
             "completed": dict(self._completed),
             "paused": sorted(self._paused),
-            "sessions": list(self._session_history),
+            # Financial attribution is a short-lived live handoff, not a
+            # restart-replayable physical identity claim. Keep all other history.
+            "sessions": [{key: value for key, value in row.items() if key != "finance_window"}
+                         for row in self._session_history],
             "inflight": dict(self._inflight),
             "interrupted_sessions": self._recovery_checkpoints(),
             "accepted": [
@@ -2640,11 +2643,16 @@ class NativeSwitchExecutor:
                 or cable.quality != "ok" or cable.value is not True
                 or switch is None or switch.state != "on"
                 or self._switch_epoch_changed(charger, session, switch)
-                or power.quality != "ok" or power.value <= 0.1
+                or power.quality != "ok" or power.value < start_power_limit(charger)
                 or meter.quality != "ok" or meter.value < session["starting_energy_kwh"] - 0.00001
                 or any(read.observed_at is None or not timedelta(0) <= at-read.observed_at <= timedelta(minutes=2)
                        for read in (meter, power, cable))):
             return discard()
+        # Never turn a restored source state into new observed identity evidence.
+        for source_id in (source, charger.get("power_entity"), charger.get("connected_entity")):
+            native = self.runtime.hass.states.get(source_id)
+            if native is None or native.attributes.get("restored"):
+                return discard()
         identity = self.connection_confirmation(charger, at)
         if not identity or identity["connected_at"] != session["connection_epoch"]:
             return discard()
