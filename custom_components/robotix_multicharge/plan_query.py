@@ -301,6 +301,7 @@ async def websocket_get_plan(
 
         snapshot_at = datetime.now(timezone.utc)
         result["snapshot_at"] = snapshot_at.isoformat()
+        soc_previews = _soc_preview_snapshot(runtime, result)
         day_partition = None
         if msg.get("include_history", True):
             history_result = await _read_interval_history(
@@ -323,6 +324,11 @@ async def websocket_get_plan(
         if history_identity != runtime._current_session_cost_identity():
             connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
                                   "History changed while reading plan; refresh")
+            return
+        if (any(value is None for value in soc_previews.values())
+                or soc_previews != _soc_preview_snapshot(runtime, result)):
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
+                                  "Session SoC evidence changed while reading plan; refresh")
             return
         if binding_snapshot is not None:
             result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
@@ -416,6 +422,16 @@ TECHNICAL_PLAN_SCHEMA = vol.Schema({
 })
 
 
+def _soc_preview_snapshot(runtime, result):
+    """Use exact current owner evidence across an awaited history read."""
+    at = datetime.now(timezone.utc)
+    return {
+        uid: runtime.session_soc_evidence(uid, meta["asset_id"], at)
+        for uid, meta in result.get("forecast_assumptions", {}).items()
+        if "soc_estimate_valid_until" in meta
+    }
+
+
 async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> dict:
     """Response-only native HA action; never schedules or issues a command.
 
@@ -445,6 +461,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
         snapshot_at = datetime.now(timezone.utc)
         soc_estimate = runtime.session_soc_evidence(
             data.get("charger_id"), data.get("asset_id"), snapshot_at)
+        soc_previews = _soc_preview_snapshot(runtime, result)
         if not data.get("include_history", True):
             actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
         elif start >= snapshot_at:
@@ -464,6 +481,9 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             raise ServiceValidationError("Configuration changed while reading plan; retry")
         if history_identity != runtime._current_session_cost_identity():
             raise ServiceValidationError("History changed while reading plan; retry")
+        if (any(value is None for value in soc_previews.values())
+                or soc_previews != _soc_preview_snapshot(runtime, result)):
+            raise ServiceValidationError("Session SoC evidence changed while reading plan; retry")
         if binding_snapshot is not None:
             result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
     except (ValueError, TypeError, KeyError, OverflowError) as exc:
