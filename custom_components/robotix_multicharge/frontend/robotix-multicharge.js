@@ -2002,7 +2002,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         const receipt=reply?.response;
         outcome=receipt&&reply?.context?.id&&receipt.ha_context_id===reply.context.id&&
           receipt.charger_id===charger&&receipt.controller_id===controller&&
-          receipt.configuration_revision===revision&&["confirmed","rejected","execution_unknown"].includes(receipt.status)?
+          (receipt.configuration_revision===revision||(receipt.status==="rejected"&&receipt.reason==="STALE_SETTINGS_REFRESH"))&&
+          ["confirmed","rejected","execution_unknown"].includes(receipt.status)?
           receipt:{status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
       }
       // A late response from the preempted action cannot overwrite STOP.

@@ -10,6 +10,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import voluptuous as vol
+import probatio as ha_schema
 
 from .configuration import (
     apply_settings_change, apply_dashboard_structure, configuration_revision,
@@ -19,6 +20,7 @@ from .configuration import (
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_batched_platform_entity_service
 
 from .const import DOMAIN
@@ -102,25 +104,35 @@ async def native_structured_charge(entities, call):
         raise ServiceValidationError(str(exc)) from exc
 
 
+def exact_charger_target(data):
+    """Reject broad or mixed targets before native entity resolution filters them."""
+    ids = data.get("entity_id")
+    if (not isinstance(ids, list) or len(ids) != 1
+            or not ids[0].startswith("button.")
+            or any(key in data for key in ("device_id", "area_id", "floor_id", "label_id", "exclude"))):
+        raise ha_schema.Invalid("Select exactly one explicit MultiCharge START entity")
+    return data
+
+
 def register_command_query(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_charge_command)
     # Native target resolution and entity permissions belong to Home Assistant.
     # Batch resolution is used only to reject anything other than one START.
     async_register_batched_platform_entity_service(
         hass, DOMAIN, "charging_action", entity_domain="button",
-        func=native_structured_charge, supports_response=SupportsResponse.OPTIONAL,
-        schema={
-            vol.Required("action"): vol.In(("manual_start", "manual_adjust")),
-            vol.Required("expected_revision"): str,
-            vol.Optional("current_a"): vol.Coerce(float),
-            vol.Optional("energy_kwh"): vol.Coerce(float),
-            vol.Optional("duration_minutes"): vol.Coerce(int),
-            vol.Optional("cost_amount"): vol.Coerce(float),
-            vol.Optional("currency"): str,
-            vol.Optional("request_id"): str,
-            vol.Optional("session_started_at"): str,
-            vol.Optional("use_asset_goal"): bool,
-        },
+        func=native_structured_charge, supports_response=SupportsResponse.ONLY,
+        schema=ha_schema.All(cv.make_entity_service_schema({
+            ha_schema.Required("action"): ha_schema.In(("manual_start", "manual_adjust")),
+            ha_schema.Required("expected_revision"): str,
+            ha_schema.Optional("current_a"): ha_schema.Coerce(float),
+            ha_schema.Optional("energy_kwh"): ha_schema.Coerce(float),
+            ha_schema.Optional("duration_minutes"): ha_schema.Coerce(int),
+            ha_schema.Optional("cost_amount"): ha_schema.Coerce(float),
+            ha_schema.Optional("currency"): str,
+            ha_schema.Optional("request_id"): str,
+            ha_schema.Optional("session_started_at"): str,
+            ha_schema.Optional("use_asset_goal"): bool,
+        }), exact_charger_target),
     )
 
 

@@ -442,6 +442,12 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     await client.send_json({"id": 120, **native, "target": {"entity_id": [start_entity, stop_entity]}})
     rejected = await client.receive_json()
     assert not rejected["success"], rejected
+    await client.send_json({"id": 122, **native, "target": {"entity_id": [start_entity, "button.missing_foreign"]}})
+    mixed = await client.receive_json()
+    assert not mixed["success"], mixed
+    await client.send_json({"id": 123, **native, "target": {"entity_id": stop_entity}})
+    wrong = await client.receive_json()
+    assert not wrong["success"], wrong
     await client.send_json({"id": 121, **native, "service_data": {**native["service_data"], "expected_revision": "stale"}})
     stale = await client.receive_json()
     assert stale["success"] and stale["result"]["response"]["reason"] == "STALE_SETTINGS_REFRESH", stale

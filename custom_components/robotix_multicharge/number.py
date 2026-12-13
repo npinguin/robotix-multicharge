@@ -283,7 +283,8 @@ class _ChargerPowerNumber(NumberEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_native_value(self, value: float):
-        await require_native_admin(self.hass, self._context)
+        context = self._context
+        await require_native_admin(self.hass, context)
         if not self.available:
             raise ValueError("CHARGER_CURRENT_CAPABILITY_NOT_AVAILABLE")
         if self.field != "set_charging_power_kw":
@@ -311,11 +312,11 @@ class _ChargerPowerNumber(NumberEntity):
         if session.get("resident_override"):
             # Native kW and dashboard Adjust share the same session admission.
             outcome = await self.runtime.executor.execute(self.uid, "manual_adjust",
-                current_a=current, context=self._context,
+                current_a=current, context=context,
                 manual_request={"session_started_at": session["started_at"]})
         else:
             outcome = await self.runtime.executor.execute(
-                self.uid, "set_current", current_a=current, context=self._context
+                self.uid, "set_current", current_a=current, context=context
             )
         if outcome["status"] != "confirmed":
             raise RuntimeError("Charging power not confirmed: " + outcome["reason"])
