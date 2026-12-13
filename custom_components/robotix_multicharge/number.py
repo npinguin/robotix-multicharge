@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .command_query import apply_native_preference, require_native_admin
+from .command_query import apply_native_preference, require_native_admin, native_preference_authority
 from .const import DOMAIN, DEFAULT_ASSET_PRIORITY
 from .configuration import charger_is_active, charger_operating_grid
 from math import floor, isfinite
@@ -105,7 +105,7 @@ class _AssetNumber(NumberEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_native_value(self, value: float):
-        await require_native_admin(self.hass, self._context)
+        authority = await native_preference_authority(self, "asset", self.uid, "number", self.field)
         if self.field in ("priority", "requested_duration_minutes"):
             if not float(value).is_integer():
                 raise ValueError("whole_number_required")
@@ -130,7 +130,7 @@ class _AssetNumber(NumberEntity):
             if value == 0:
                 changes["requested_budget_amount"] = None
         await apply_native_preference(
-            self.hass, self.entry, self.runtime, "asset", self.uid, changes
+            self.hass, self.entry, self.runtime, "asset", self.uid, changes, **authority
         )
 
 
