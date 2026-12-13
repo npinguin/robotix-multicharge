@@ -603,6 +603,8 @@ class _CommandStatusSensor(_NativeMultiChargeSensor):
             "reason": result.get("reason") if result else None,
             "request_id": result.get("request_id") if result else None,
             "physical_readback_at": result.get("readback_at") if result else None,
+            **{key: result.get(key) if result else None for key in (
+                "controller_id", "charger_id", "configuration_revision", "action", "outcome_at")},
         }
 
 
@@ -863,6 +865,7 @@ class _AssetIntentSensor(_NativeMultiChargeSensor):
             "connection_verified": False,  # saved assignment is not plug identity
             # Native attributes stay small; the full display timeline is
             # available through the existing read-only plan WebSocket.
+            "plan_evidence": self.runtime.current_goal_evidence(assigned, current["id"], datetime.now(timezone.utc)),
             "goal_assessment": {
                 key: value for key, value in self.runtime.goal_assessments.get(assigned, {}).items()
                 if key != "timeline_windows"
