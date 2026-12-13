@@ -93,11 +93,24 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                             "pending_configuration": changed,
                         })
                         return
-                    if effective_configuration(entry) != changed:
-                        # A competing native entry update superseded this
-                        # application. Do not publish a wrong binding epoch.
+                    superseded = effective_configuration(entry) != changed
+                    unsafe = False
+                    if not superseded and entry.data.get("source") not in ("yaml", "json"):
+                        try:
+                            _assert_safe_yaml_ui_commit(existing, changed)
+                        except ValueError:
+                            unsafe = True
+                    if superseded or unsafe:
+                        # Native physical state may change during Store I/O.
+                        # Preserve the old binding and its original session.
                         existing.energy_bindings = prior
-                        await existing.persist_control_state()
+                        if not await existing.persist_control_state():
+                            existing.executor._persistence_verified = False
+                        if unsafe and effective_configuration(entry) == changed:
+                            hass.config_entries.async_update_entry(entry, options={
+                                **entry.options, "configuration": original,
+                                "pending_configuration": entry.options.get("pending_configuration") or changed,
+                            })
                         return
                 existing.configuration = changed
                 if bindings != prior:

@@ -3576,6 +3576,41 @@ async def test_ha_idle_rebind_is_atomic_and_keeps_logical_device_ids(hass: HomeA
     await hass.async_block_till_done()
     assert entry.options["configuration"]["controller"]["name"] == "First committed edit"
     assert runtime.configuration["controller"]["name"] == "First committed edit"
+
+    # Provider activity begins during the binding checkpoint itself.
+    # The applied revision and existing binding must not move until idle.
+    from unittest.mock import patch
+    original = deepcopy(runtime.configuration)
+    original_bindings = deepcopy(runtime.energy_bindings)
+    edited = deepcopy(original)
+    edited["chargers"][0]["energy_entity"] = "sensor.c1_new_energy"
+    edited = validate_configuration(edited)
+    persist = runtime.persist_control_state
+    writes = 0
+
+    async def activity_during_checkpoint(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            hass.states.async_set("sensor.c1_power", "2000", {"unit_of_measurement": "W"})
+        return await persist(*args, **kwargs)
+
+    with patch.object(runtime, "persist_control_state", side_effect=activity_during_checkpoint):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "configuration": edited})
+        await hass.async_block_till_done()
+    assert writes >= 2
+    assert runtime.configuration == original
+    assert runtime.energy_bindings == original_bindings
+    assert entry.options["pending_configuration"] == edited
+    hass.states.async_set("sensor.c1_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert "pending_configuration" not in entry.options
+    assert runtime.configuration == edited
+    assert runtime.energy_bindings["c1"][-1]["entity"] == "sensor.c1_new_energy"
+    assert hass.data[DOMAIN][entry.entry_id] is runtime
+    assert all(devices.async_get_device_by_identifier((DOMAIN, key), entry.entry_id).id == value
+               for key, value in old_ids.items())
     assert hass.states.get("switch.c1").state == "off"
     assert hass.states.get("switch.c2").state == "off"
     assert await hass.config_entries.async_unload(entry.entry_id)

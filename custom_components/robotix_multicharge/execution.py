@@ -130,7 +130,7 @@ def _assert_safe_yaml_ui_commit(runtime, updated):
                 or is_in_place_runtime_preference_change(before, updated))
     if not in_place:
         # Structural changes still reload the HA platforms. Protect all
-        # managed writers affected by that actual reload, not external EVSEs.
+        # managed writers affected by that actual reload, not externally owned Chargers.
         _assert_safe_expert_import(runtime, updated)
     existing = {row["id"]: row for row in before["chargers"]}
     revised = {row["id"]: row for row in updated["chargers"]}
@@ -1717,7 +1717,7 @@ class NativeSwitchExecutor:
         # Both the configured ceiling and the actual native setpoint grid
         # constrain planning. Never propose a current the executor will reject.
         # Zero is a valid native setpoint, not a charging allocation. For
-        # AC EVSEs without a declared positive minimum, start at the 6 A
+        # AC Chargers without a declared positive minimum, start at the 6 A
         # operating floor (IEC 61851), rounded onto the actual native grid.
         declared_min = max(MIN_AC_CURRENT_A, lo, charger.get("min_current_a") or MIN_AC_CURRENT_A)
         native = {"min_current_a": lo, "max_current_a": hi, "current_step_a": step}
@@ -3546,12 +3546,13 @@ class NativeSwitchExecutor:
             power = number(self.runtime.hass, charger.get("power_entity"),
                            "power", datetime.now(timezone.utc))
             uid = charger["id"]
-            pending = (uid in self._sessions or uid in self._start_pending
-                       or uid in self._quarantine or f"charger:{uid}" in self._inflight
+            pending = (uid in self._sessions or uid in self._interrupted_sessions
+                       or uid in self._accepted or uid in self._quarantine
+                       or uid in (self._start_pending | self._current_pending | self._stop_pending)
+                       or f"charger:{uid}" in self._inflight
                        or (charger.get("asset") is not None and charger["asset"] in self._inflight))
-            if uid not in (self._start_pending | self._current_pending) and state.state == "off" and (
-                    (power.quality == "ok" and power.value <= stop_power_limit(charger))
-                    or (not pending and power.quality != "ok")):
+            if not pending and state.state == "off" and (
+                    power.quality != "ok" or power.value <= stop_power_limit(charger)):
                 # An idle output with no owned operation to reconcile need
                 # not prove an unrelated meter to permit unload.
                 continue
@@ -3560,6 +3561,11 @@ class NativeSwitchExecutor:
                 _LOGGER.error("Unconfirmed STOP blocks unload for %s: %s",
                               charger["id"], outcome["reason"])
                 return False
+        if self.runtime._control_write_failed and not self._persistence_verified:
+            # Physical STOP alone does not make an unacknowledged closure
+            # durable. Retain the runtime for the existing Store recovery.
+            _LOGGER.error("Cannot unload: charging control checkpoint not persisted")
+            return False
         return True
 
     def _readback(self, charger, action, requested_at, *, bounded_switch=False,

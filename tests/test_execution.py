@@ -4895,6 +4895,47 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([x[1] for x in services.calls], ["turn_on", "turn_off"])
         self.assertEqual(rt.executor.snapshot()["evse"]["status"], "confirmed")
 
+    async def test_unload_reconciles_physically_off_open_session_before_detach(self):
+        rt, sources, services = rig()
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        # Provider STOP arrives before the ordinary supervision callback.
+        now = datetime.now(timezone.utc)
+        sources["switch.evse_control"].state = "off"
+        sources["switch.evse_control"].last_updated = now
+        sources["sensor.actual_power"].state = "0"
+        sources["sensor.actual_power"].last_updated = now
+        sources["sensor.meter"].state = "5.4"
+        sources["sensor.meter"].last_updated = now
+        self.assertTrue(rt.executor.session_snapshot())
+        self.assertTrue(await rt.executor.shutdown())
+        self.assertFalse(rt.executor.session_snapshot())
+        self.assertFalse(rt.executor._interrupted_sessions)
+        self.assertFalse(rt.executor._inflight)
+        receipts = rt.executor.completed_sessions()
+        self.assertEqual(len(receipts), 1)
+        self.assertTrue(receipts[0]["physical_stop_confirmed"])
+        self.assertAlmostEqual(receipts[0]["actual_energy_kwh"], .4)
+        self.assertEqual([x[1] for x in services.calls], ["turn_on"])
+
+    async def test_unload_refuses_when_stop_checkpoint_write_fails(self):
+        rt, sources, services = rig()
+        from unittest.mock import AsyncMock
+        store = SimpleNamespace(async_save=AsyncMock())
+        rt.attach_control_store(store, None)
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        store.async_save.side_effect = OSError("checkpoint unavailable")
+        self.assertFalse(await rt.executor.shutdown())
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+        self.assertFalse(rt.executor._draining)
+        self.assertFalse(rt.executor._persistence_verified)
+        self.assertFalse(await rt.executor.shutdown())
+        store.async_save.side_effect = None
+        rt._control_retry_at = 0.0
+        self.assertTrue(await rt.retry_control_persistence())
+        self.assertTrue(await rt.executor.shutdown())
+        self.assertEqual([x[1] for x in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(len(rt.executor.completed_sessions()), 1)
+
     async def test_unload_revokes_admission_until_refused_or_cancelled(self):
         rt, sources, services = rig()
         self.assertTrue(await rt.executor.shutdown())
