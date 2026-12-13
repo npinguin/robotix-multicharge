@@ -1948,6 +1948,24 @@ class MultiChargeRuntime:
             return result
         return status("applied", "OK")
 
+    def session_soc_evidence(self, charger_id, asset_id, at):
+        """Read the current owner observation only; never refresh or issue a command."""
+        if not charger_id or not asset_id:
+            return None
+        observed = self.observations.get("assets", {}).get(asset_id, {})
+        estimate = observed.get("session_soc_estimate")
+        if not estimate or estimate.get("charger_id") != charger_id:
+            return None
+        if not datetime.fromisoformat(estimate["observed_at"]) <= at < datetime.fromisoformat(estimate["valid_until"]):
+            return None
+        if estimate["configuration_revision"] != configuration_revision(self.configuration):
+            return None
+        session = self.executor.session_snapshot().get(charger_id)
+        if (not session or session.get("asset_id") != asset_id
+                or session.get("started_at") != estimate["session_started_at"]):
+            return None
+        return dict(estimate)
+
     def read_plan(self, start: datetime, end: datetime, *,
                   charger_id: str | None = None, asset_id: str | None = None,
                   technical=False):
