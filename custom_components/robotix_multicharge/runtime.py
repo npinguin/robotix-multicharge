@@ -2105,10 +2105,24 @@ class MultiChargeRuntime:
             match["accepted_current_a"] = accepted["current_a"]
             match["accepted_timing_quality"] = "legacy_quarter_receipt"
         slots.sort(key=lambda row: (row["start"], row["charger_id"]))
+        # Estimate-backed previews expire independently of the primary plan.
+        read_at = datetime.now(timezone.utc)
+        preview_evidence = {
+            uid: self.session_soc_evidence(uid, meta["asset_id"], read_at)
+            for uid, meta in self.forecast_assumptions.items()
+            if "soc_estimate_valid_until" in meta
+            and (charger_id is None or uid == charger_id)
+            and (asset_id is None or meta["asset_id"] == asset_id)
+        }
+        invalid_previews = {uid for uid, evidence in preview_evidence.items()
+                            if evidence is None or evidence["valid_until"] !=
+                            self.forecast_assumptions[uid]["soc_estimate_valid_until"]}
         forecast_slots = []
         if (self.forecast_assessment is not None
                 and (technical or self.configuration["controller"].get("show_indicative_forecast", True))):
             for forecast in self.forecast_assessment.plan.slots:
+                if forecast.charger_uid in invalid_previews:
+                    continue
                 if forecast.start >= last or forecast.end <= first:
                     continue
                 if charger_id is not None and charger_id != forecast.charger_uid:
@@ -2145,7 +2159,10 @@ class MultiChargeRuntime:
                 assessment.plan.generated_at.isoformat() if assessment else None
             ),
             "valid_until": (
-                (assessment.plan.generated_at + timedelta(minutes=2)).isoformat()
+                min([assessment.plan.generated_at + timedelta(minutes=2)] +
+                    [datetime.fromisoformat(evidence["valid_until"])
+                     for uid, evidence in preview_evidence.items()
+                     if uid not in invalid_previews]).isoformat()
                 if assessment else None
             ),
             "timezone": getattr(
@@ -2166,7 +2183,13 @@ class MultiChargeRuntime:
             "slots": slots,
             "forecast_slots": forecast_slots,
             "goal_assessments": {
-                uid: dict(result) for uid, result in self.goal_assessments.items()
+                uid: (dict(result, status="cannot_assess", reason="SESSION_SOC_ESTIMATE_UNAVAILABLE",
+                           conditional=False, required_grid_kwh=None, planned_grid_kwh=None,
+                           shortfall_grid_kwh=None, coverage=None, next_charge_at=None,
+                           planned_finish_at=None, timeline_windows=[], assumption=None,
+                           maximum_reserved_power_kw=None, headroom_boost=False)
+                      if uid in invalid_previews else dict(result))
+                for uid, result in self.goal_assessments.items()
                 if (charger_id is None or uid == charger_id)
                 and (asset_id is None or result["asset_id"] == asset_id)
             },
@@ -2176,7 +2199,8 @@ class MultiChargeRuntime:
             ),
             "forecast_assumptions": {
                 uid: dict(meta) for uid, meta in self.forecast_assumptions.items()
-                if (charger_id is None or uid == charger_id)
+                if uid not in invalid_previews
+                and (charger_id is None or uid == charger_id)
                 and (asset_id is None or meta["asset_id"] == asset_id)
             },
             "forecast_reasons": {
