@@ -96,6 +96,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     asset_policy_defaults:{priority:0,continuous_charging:false,opportunistic_kind:"off",maintain_soc_until_ready_by:true},
     reasons:{},shortfall_kwh:{},completed_sessions:[],active_sessions:{},
     command_capabilities:{},command_outcomes:{},connection_identity:{},
+    asset_selection_options:{none:null,...Object.fromEntries(assets.map(a=>[a.name,a.id]))},
     preference_entities:{
       controller:{mode:"select.site_mode",max_parallel:"number.site_parallel",
         max_power_kw:"number.site_power"},

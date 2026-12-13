@@ -22,10 +22,25 @@ for name in ("domain", "configuration"):
 from multicharge_configuration_tests.configuration import (  # noqa: E402 - imported after isolated pure-module bootstrap
     default_configuration, effective_configuration, validate_configuration,
     normalize_expert_json, prepare_expert_yaml_revision, configuration_json,
+    asset_selection_options,
 )
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_native_asset_selection_labels_are_unique_reversible_and_order_independent(self):
+        assets = [
+            {"id": "a", "name": "Car"}, {"id": "b", "name": "Car"},
+            {"id": "c", "name": "Car (a)"}, {"id": "d", "name": "none"},
+            {"id": "e", "name": "Ordinary"},
+        ]
+        options = asset_selection_options(assets)
+        self.assertIsNone(options["none"])
+        self.assertEqual(options["Car (a)"], "c")
+        self.assertEqual(options["Ordinary"], "e")
+        self.assertEqual(set(options.values()), {None, "a", "b", "c", "d", "e"})
+        self.assertEqual(len(options), len(assets) + 1)
+        self.assertEqual(options, asset_selection_options(list(reversed(assets))))
+
     def test_owner_validation_keeps_aggregate_error_order_and_identity_reservation(self):
         value = default_configuration()
         value["assets"] = [

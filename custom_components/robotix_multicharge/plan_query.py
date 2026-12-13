@@ -13,7 +13,7 @@ from homeassistant.exceptions import ServiceValidationError
 
 from .const import DOMAIN, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
 from .history import receipt_overlaps, session_financial_evidence
-from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration, saved_configuration, configuration_revision
+from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration, saved_configuration, configuration_revision, asset_selection_options
 
 
 def registered_owner_entity(registry, devices, entry_id, platform, kind, uid, field):
@@ -238,6 +238,7 @@ async def websocket_get_plan(
             if not draft["control_entity"].startswith("switch."):
                 raise ValueError("native switch required")
             result["charger_setup_draft"] = charger_setup_projection(hass, registry, runtime, draft)
+        result["asset_selection_options"] = asset_selection_options(cfg["assets"])
         result["preference_entities"] = {
             "controller": {
                 field: native_select("controller", cfg["controller"]["id"], field)

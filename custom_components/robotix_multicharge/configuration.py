@@ -843,6 +843,27 @@ def configuration_revision(config):
     return sha256(dumps(config, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:20]
 
 
+def asset_selection_options(assets):
+    """One reversible native label-to-ID projection; reserve the unassigned option."""
+    counts = {}
+    for asset in assets:
+        counts[asset["name"]] = counts.get(asset["name"], 0) + 1
+    reserved = set(counts) | {"none"}
+    labels = {}
+    used = {"none"}
+    for asset in sorted(assets, key=lambda row: row["id"]):
+        name, uid = asset["name"], asset["id"]
+        if counts[name] == 1 and name != "none":
+            label = name
+        else:
+            label = f"{name} ({uid})"
+            while label in reserved or label in used:
+                label += f" ({uid})"
+        labels[uid] = label
+        used.add(label)
+    return {"none": None, **{labels[row["id"]]: row["id"] for row in assets}}
+
+
 def _reconcile_asset_assignment(configuration, target, changes):
     """Keep one selected Charger per Asset in either configuration editor."""
     selected = changes["asset"]

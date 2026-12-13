@@ -1344,6 +1344,8 @@ async def test_every_logical_device_auto_creates_own_native_inputs(hass: HomeAss
                 assert entity_id is not None, (kind, uid, field)
                 assert registry.async_get(entity_id).device_id == device.id
                 assert not entity_id.startswith("input_")
+    vehicle = registry.async_get_entity_id("select", DOMAIN, f"{DOMAIN}:charger:smart:asset")
+    assert hass.states.get(vehicle).attributes["asset_ids_by_option"] == {"none": None, "Car": "car"}
     for field in ("min_charging_power_kw", "max_charging_power_kw",
                   "set_charging_power_kw"):
         uid = f"{DOMAIN}:charger:smart:{field}"

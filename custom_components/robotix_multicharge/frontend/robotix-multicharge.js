@@ -3343,26 +3343,20 @@ class RobotixMultiChargeCard extends HTMLElement {
     select.setAttribute("data-quick-assignment",charger.id);
     select.setAttribute("aria-label",mcTr("Selected vehicle")+" · "+charger.name);
     const assets=this._data?.configuration?.assets||[];
-    const names=new Map();
-    assets.forEach(a=>names.set(a.name,(names.get(a.name)||0)+1));
-    const display=a=>names.get(a.name)>1?
-      a.name+" ("+a.id+")":a.name;
-    // HA Entity supplies the canonical choices. Source-derived names are
-    // only a cold-start display fallback, never a second assignment writer.
     const state=entity?this._hass?.states?.[entity]:null;
-    const nativeOptions=state?.attributes?.options;
-    const options=Array.isArray(nativeOptions)&&nativeOptions.length?
-      nativeOptions:["none",...assets.map(display)];
+    // Native entity and read-only plan project the SAME owner mapping.
+    const mapping=this._data?.asset_selection_options||state?.attributes?.asset_ids_by_option;
+    const options=mapping?Object.keys(mapping):[];
     const selected=assets.find(a=>a.id===charger.asset);
-    const expected=selected?display(selected):"none";
-    const current=options.includes(state?.state)?state.state:expected;
+    const expected=options.find(label=>mapping[label]===(charger.asset||null));
+    const current=expected??selected?.name??"none";
     for(const option of options){
       const item=mcEl("option","",option==="none"?
         mcTr("No vehicle"):option);
       item.value=option;select.append(item);
     }
     select.value=options.includes(current)?current:"none";
-    select.disabled=!this.canEditSettings()||!entity||this._settingsBusy;
+    select.disabled=!this.canEditSettings()||!entity||!mapping||this._settingsBusy;
     const wrap=mcEl("div","quick-assignment");
     const label=mcEl("label","",mcTr("Selected vehicle"));
     const id="mc-vehicle-"+charger.id.replace(/[^a-z0-9_-]/gi,"-");
@@ -3376,6 +3370,12 @@ class RobotixMultiChargeCard extends HTMLElement {
         select.disabled=true;
         wrap.append(mcEl("p","pending small",mcTr("Awaiting native state")),mcButton("Close",close));
       }else this.stageNativeEdit(wrap,[select],async()=>{
+        const liveMap=this._data?.asset_selection_options||this._hass?.states?.[entity]?.attributes?.asset_ids_by_option;
+        if(!mapping||!liveMap||!Object.hasOwn(mapping,select.value)||!Object.hasOwn(liveMap,select.value)||
+           mapping[select.value]!==liveMap[select.value]){
+          this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
+          this.showEditError(wrap);return;
+        }
         await this.nativeSelect("charger",charger.id,"asset",select.value,wrap);
         if(this._settingsFeedback?.status==="confirmed")close();
       },!select.disabled,close);

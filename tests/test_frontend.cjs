@@ -230,6 +230,7 @@ const fixture={
   },
   live:{active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:2.3},
   plan_palette:{pink:"#B05D81",green:"#32816E",blue:"#3779B9"},
+  asset_selection_options:{none:null,"Family car":"car"},
   preference_entities:{
     controller:{name:"text.site_name",mode:"select.site_mode",
                 max_parallel:"number.site_parallel",max_power_kw:"number.site_kw",
