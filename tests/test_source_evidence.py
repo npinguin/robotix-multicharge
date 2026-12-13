@@ -143,6 +143,9 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(live_price(h, "sensor.negative", NOW)[0].value, -0.12)
 
     def test_malformed_interval_values_rejected_across_existing_native_formats(self):
+        from multicharge_source_test.contracts import PriceSlot
+        with self.assertRaises(ValueError):
+            PriceSlot(NOW, NOW+timedelta(minutes=15), False, "EUR")
         start, end = NOW.isoformat(), (NOW+timedelta(minutes=15)).isoformat()
         validity = (NOW+timedelta(hours=1)).isoformat()
         for bad in (True, False, None, [], {}, "nan", "inf"):

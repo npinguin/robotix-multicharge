@@ -5053,6 +5053,26 @@ async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
         assert commands == []
         assert hass.states.get("switch.policy_drive").state == "off"
 
+        # The installed native provider can publish a boolean attribute.
+        # It must not be interpreted as a zero-cost charging interval.
+        malformed = {**attrs, "prices_today": [
+            {**row, "price": False} if i == 48 else row
+            for i, row in enumerate(attrs["prices_today"])
+        ]}
+        hass.states.async_set("sensor.policy_tariff", "0.18", malformed)
+        await hass.async_block_till_done()
+        invalid = await read()
+        assert invalid["configuration_revision"] == after["configuration_revision"]
+        assert invalid["slots"] == []
+        assert invalid["price_slots"] == []
+        assert commands == []
+        hass.states.async_set("sensor.policy_tariff", "0.18", attrs)
+        await hass.async_block_till_done()
+        restored = await read()
+        assert restored["price_slots"] == after["price_slots"]
+        assert restored["goal_assessments"]["drive"]["shortfall_grid_kwh"] == pytest.approx(0)
+        assert commands == []
+
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
         reopened = await read()

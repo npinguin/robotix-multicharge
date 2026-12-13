@@ -2186,30 +2186,35 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(rt.executor._qualified_budget_price(at, "EUR"))
 
     async def test_economy_tariff_loss_stops_between_adjustments(self):
-        rt, states, services = rig(mode="Economy")
-        quarter = datetime.now(timezone.utc).replace(
-            minute=(datetime.now(timezone.utc).minute//15)*15, second=0, microsecond=0)
-        provider = state("ready")
-        provider.attributes.update({
-            "kind": "effective_price_kwh", "currency": "EUR",
-            "valid_until": (quarter+timedelta(hours=2)).isoformat(),
-            "intervals": [{"start": quarter.isoformat(),
-                           "end": (quarter+timedelta(hours=2)).isoformat(), "value": 0.15}],
-        })
-        states["sensor.tariff"] = provider
-        rt.configuration["controller"]["price_entity"] = "sensor.tariff"
-        rt.configuration["controller"]["power_adjustment_interval_minutes"] = 60
-        for source in states.values():
-            source.last_updated = quarter+timedelta(seconds=1)
-        rt.refresh(quarter)
-        await rt.executor.advance_plan(quarter)
-        self.assertEqual(states["switch.evse_control"].state, "on")
-        provider.attributes["intervals"][0]["value"] = False
-        # A malformed tariff is not free energy. Do not depend on a prior
-        # planner refresh to revoke live authority.
-        await rt.executor.supervise()
-        self.assertEqual(states["switch.evse_control"].state, "off")
-        self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
+        for loss in ("unavailable", "malformed"):
+            with self.subTest(loss=loss):
+                rt, states, services = rig(mode="Economy")
+                at = datetime.now(timezone.utc)
+                quarter = at.replace(minute=(at.minute//15)*15, second=0, microsecond=0)
+                provider = state("ready")
+                provider.attributes.update({
+                    "kind": "effective_price_kwh", "currency": "EUR",
+                    "valid_until": (quarter+timedelta(hours=2)).isoformat(),
+                    "intervals": [{"start": quarter.isoformat(),
+                                   "end": (quarter+timedelta(hours=2)).isoformat(), "value": 0.15}],
+                })
+                states["sensor.tariff"] = provider
+                rt.configuration["controller"]["price_entity"] = "sensor.tariff"
+                rt.configuration["controller"]["power_adjustment_interval_minutes"] = 60
+                for source in states.values():
+                    source.last_updated = quarter+timedelta(seconds=1)
+                rt.refresh(quarter)
+                await rt.executor.advance_plan(quarter)
+                self.assertEqual(states["switch.evse_control"].state, "on")
+                if loss == "unavailable":
+                    provider.state = "unavailable"
+                else:
+                    provider.attributes["intervals"][0]["value"] = False
+                # A malformed tariff is not free energy. Do not depend on a
+                # prior planner refresh to revoke live authority.
+                await rt.executor.supervise()
+                self.assertEqual(states["switch.evse_control"].state, "off")
+                self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
 
     async def test_quarter_grant_rechecks_changed_configuration_before_start(self):
         rt, states, services = rig(mode="Automatic")

@@ -36,8 +36,8 @@ def _date(raw):
 
 def finite_number(raw):
     """Native numeric state/attribute; booleans are not measurements or prices."""
-    if type(raw) not in (int, float, str):
-        raise ValueError("expected numeric source value")
+    if isinstance(raw, bool):
+        raise ValueError("boolean is not a numeric source value")
     value = float(raw)
     if not isfinite(value):
         raise ValueError("nonfinite source value")
