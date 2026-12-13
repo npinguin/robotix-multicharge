@@ -239,7 +239,7 @@ const fixture={
     assets:{car:{plan_color:"select.car_color",target_soc:"number.car_target",
                  ready_by:"datetime.car_ready_by",ready_by_repeat:"select.car_repeat",
                  priority:"number.car_priority"}},
-    chargers:{drive:{plan_color:"select.drive_color",asset:"select.drive_vehicle"}}
+    chargers:{drive:{plan_color:"select.drive_color",asset:"select.drive_vehicle",start:"button.registered_drive_start",manual_stop:"button.registered_drive_stop",auto:"button.registered_drive_auto"}}
   },
   observations:{
     assets:{car:{soc:{quality:"ok",value:20,reason:"OK"}}},
@@ -316,17 +316,21 @@ async function main(){
   // its own START too; duplicate STOP and late START feedback are guarded.
   const concurrent=new Card(), pendingCommands=[];
   concurrent.render=()=>{};concurrent.load=async()=>{};
-  concurrent._hass={user:{is_admin:true},callWS:req=>new Promise(resolve=>pendingCommands.push({req,resolve}))};
+  concurrent._data={preference_entities:{chargers:{a:{manual_stop:"button.registered_a_stop"},b:{manual_stop:"button.registered_b_stop"}}}};
+  concurrent._hass={user:{is_admin:true},
+    callWS:req=>new Promise(resolve=>pendingCommands.push({req,resolve})),
+    callService:(domain,service,args)=>new Promise(resolve=>pendingCommands.push({req:{domain,service,...args},resolve}))};
   const starting=concurrent.command("a","manual_start",{duration_minutes:30});
   const otherStop=concurrent.command("b","manual_stop");
   const ownStop=concurrent.command("a","manual_stop");
   await concurrent.command("a","manual_stop");
   await concurrent.command("a","manual_start",{duration_minutes:30});
-  assert.deepEqual(pendingCommands.map(x=>[x.req.charger_id,x.req.action]),[["a","manual_start"],["b","manual_stop"],["a","manual_stop"]]);
+  assert.deepEqual(pendingCommands.map(x=>x.req.entity_id||x.req.action),["manual_start","button.registered_b_stop","button.registered_a_stop"]);
+  assert.deepEqual(pendingCommands[2].req,{domain:"button",service:"press",entity_id:"button.registered_a_stop"});
   pendingCommands[2].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await ownStop;
-  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED");
+  assert.equal(concurrent._commandFeedback.a.reason,"NATIVE_ACTION_CONFIRMED");
   pendingCommands[0].resolve({status:"rejected",reason:"START_PREEMPTED"});await starting;
-  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED","late START must not overwrite newer STOP");
+  assert.equal(concurrent._commandFeedback.a.reason,"NATIVE_ACTION_CONFIRMED","late START must not overwrite newer STOP");
   pendingCommands[1].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await otherStop;
   assert.deepEqual(concurrent._commandPending,{});
 
@@ -2071,6 +2075,8 @@ async function main(){
   find(card.shadowRoot,"button","Chargers").click();
   assert.ok(content(card.shadowRoot).includes("Driveway"));
   assert.ok(content(card.shadowRoot).includes("2.30 kW"));
+  const residentNativeCalls=[];
+  card._hass.callService=async(domain,service,args)=>{residentNativeCalls.push({domain,service,...args});};
   fixture.command_capabilities={drive:{
     pause_allowed:true,stop_allowed:true,paused:false,control_mode:"Automatic"
   }};
@@ -2080,8 +2086,7 @@ async function main(){
   assert.ok(pause&&!pause.disabled,"Resident Stop uses durable hold");
   pause.click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&
-    c.action==="manual_stop"&&c.charger_id==="drive"));
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_stop"});
   fixture.command_capabilities={drive:{
     resume_allowed:true,paused:true,start_allowed:false,auto_allowed:true,control_mode:"Stopped"
   }};
@@ -2090,8 +2095,7 @@ async function main(){
   assert.ok(resume&&!resume.disabled,"Stopped Charger exposes Auto");
   resume.click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&
-    c.action==="auto"&&c.charger_id==="drive"));
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_auto"});
   fixture.command_capabilities={};
   card.render();
   const addCharger=find(card.shadowRoot,"button","Add charger");
@@ -2364,24 +2368,33 @@ async function main(){
   card._tab="Chargers";card._last=0;
   await card.load();
   assert.ok(find(card.shadowRoot,"button","Start charging"));
-  const beforeStart=commands.filter(c=>c.type==="robotix_multicharge/command").length;
+  card._hass.callService=async(domain,service,args)=>{residentNativeCalls.push({domain,service,...args});};
+  const beforeStart=residentNativeCalls.length;
+  const beforeLegacy=commands.filter(c=>c.type==="robotix_multicharge/command").length;
   find(card.shadowRoot,"button","Start charging").click();
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeStart+1,"One click dispatches one authorized backend-default command");
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).duration_minutes,undefined,"The frontend does not select a default duration");
-  assert.match(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).request_id,/^mc1:test-runtime-epoch:/);
+  assert.equal(residentNativeCalls.length,beforeStart+1,"One click dispatches one native Charger action");
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_start"});
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeLegacy,"Ordinary action never invokes legacy command transport");
   assert.equal(find(card.shadowRoot,"button","Start manual charging"),undefined,"Direct Start requires no second confirmation");
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_start"),
-            "Start button must invoke real native WS command API");
+  assert.equal(card._commandFeedback.drive.status,"confirmed","Native service completed after verified outcome");
   assert.ok(content(card.shadowRoot).includes("Charging"),
             "display only a returned physical confirmation");
   assert.ok(find(card.shadowRoot,"button","Stop charging"),
             "physically admitted Stop action is present");
   find(card.shadowRoot,"button","Stop charging").click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_stop"),
-            "Stop button must invoke real native WS command API");
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).request_id,undefined,"STOP does not depend on retry capacity");
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_stop"});
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeLegacy);
+  const oldNativeStart=fixture.preference_entities.chargers.drive.start;
+  delete fixture.preference_entities.chargers.drive.start;
+  card.render();
+  assert.equal(find(card.shadowRoot,"button","Start charging").disabled,true);
+  await card.command("drive","manual_start");
+  assert.equal(residentNativeCalls.length,beforeStart+2,"Missing native action must not dispatch");
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeLegacy,"Missing native action must not fall back");
+  fixture.preference_entities.chargers.drive.start=oldNativeStart;
+  card.render();
   const staleRequests=[];
   card._hass.callWS=async req=>{
     staleRequests.push(req);
@@ -2391,7 +2404,7 @@ async function main(){
     }
     return fixture;
   };
-  await card.command("drive","manual_start");
+  await card.command("drive","manual_start",{duration_minutes:30});
   assert.equal(staleRequests.filter(req=>req.type==="robotix_multicharge/command").length,1,"Expired identity never automatically replays");
   assert.ok(staleRequests.some(req=>req.type==="robotix_multicharge/get_plan"));
   assert.equal(card._data.command_request_epoch,"new-runtime-epoch");
@@ -2413,8 +2426,11 @@ async function main(){
   liveCard.hass={user:{is_admin:true},language:"en",states:{},
     callWS:async req=>{
       liveRequests.push(req);
-      if(req.type==="robotix_multicharge/command")return new Promise(resolve=>{finishStop=resolve;});
+      if(req.type==="robotix_multicharge/command")throw Error("Ordinary STOP must not use legacy transport");
       return liveData;
+    },callService:(domain,service,args)=>{
+      liveRequests.push({domain,service,...args});
+      return new Promise(resolve=>{finishStop=resolve;});
     }};
   await new Promise(resolve=>setImmediate(resolve));
   liveCard._tab="Chargeable Assets";liveCard._open="asset:car";liveCard.render();
@@ -2444,7 +2460,8 @@ async function main(){
   assert.ok(content(liveCard.shadowRoot).includes("1.75 kWh"),"Live session metrics update while draft is preserved");
   assert.equal(liveStop.disabled,false);
   liveStop.click();
-  assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/command").length,1);
+  assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/command").length,0);
+  assert.deepEqual(liveRequests.filter(r=>r.domain==="button"),[{domain:"button",service:"press",entity_id:"button.registered_drive_stop"}]);
   assert.ok(content(liveCard.shadowRoot).includes("Pending"));
   liveData.observations.chargers.drive.power_kw={quality:"ok",value:0};
   liveData.charger_states.drive.asset_operational_status={status:"ready",reason:"TARGET_MET"};

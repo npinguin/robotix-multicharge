@@ -103,7 +103,10 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
         target_soc:"number."+a.id+"_soc",ready_by:"datetime."+a.id+"_ready"
       }])),
       chargers:Object.fromEntries(devices.map(c=>[c.id,{
-        asset:"select."+c.id+"_selected_vehicle"
+        asset:"select."+c.id+"_selected_vehicle",
+        start:"button."+c.id+"_registered_start",
+        manual_stop:"button."+c.id+"_registered_stop",
+        auto:"button."+c.id+"_registered_auto"
       }]))
     },
     plan_palette:{blue:"#3779B9",orange:"#D98B39"}
@@ -643,8 +646,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     const cap={resident_start_allowed:true,resident_default_kind:"goal",resident_default_reason:"READY",resident_duration_default_minutes:30,resident_goal_reasons:{goal:"READY",duration:"READY",energy:"READY",budget:"BUDGET_EFFECTIVE_TARIFF_UNAVAILABLE"},stop_allowed:true,auto_allowed:true,control_mode:"Automatic",automation_enabled:true,resident_manual_active:false};
     data.command_capabilities[c.id]=cap;
     const commands=[];
-    card.hass={user:{is_admin:true},language:"en",states:{},callWS:async msg=>{
-      if(msg.type==="robotix_multicharge/command"){
+    const applyCommand=msg=>{
         commands.push(msg);
         if(msg.action==="manual_start"){
           cap.control_mode="Manual";cap.resident_manual_active=true;cap.resident_start_allowed=false;cap.resident_default_reason="SWITCH_ALREADY_ON";cap.resident_adjust_allowed=true;cap.resident_adjust_goal_reasons={keep:"READY",duration:"READY",energy:"READY",budget:"BUDGET_MEASURED_PROGRESS_UNAVAILABLE"};
@@ -653,8 +655,18 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
         else if(msg.action==="manual_stop"){cap.resident_adjust_allowed=false;cap.control_mode="Stopped";cap.automation_enabled=false;cap.resident_manual_active=false;delete data.active_sessions[c.id];cap.resident_start_allowed=true;cap.resident_default_reason="READY";observations.chargers[c.id].power_kw={quality:"ok",value:0};}
         else if(msg.action==="auto"){cap.control_mode="Automatic";cap.automation_enabled=true;}
         return {status:"confirmed",action:msg.action};
+    };
+    card.hass={user:{is_admin:true},language:"en",states:{},callWS:async msg=>{
+      if(msg.type==="robotix_multicharge/command"){
+        if(!["manual_start","manual_adjust"].includes(msg.action)||(!msg.duration_minutes&&!msg.energy_kwh&&!msg.cost_amount&&!msg.session_started_at))throw Error("Ordinary operation used legacy command transport");
+        return applyCommand(msg);
       }
       return data;
+    },callService:async(domain,service,args)=>{
+      const ids=data.preference_entities.chargers[c.id];
+      const action=Object.entries({manual_start:ids.start,manual_stop:ids.manual_stop,auto:ids.auto}).find(([,id])=>id===args.entity_id)?.[0];
+      if(domain!=="button"||service!=="press"||!action)throw Error("Unexpected native action");
+      applyCommand({action,entity_id:args.entity_id});
     }};
     card._tab="Chargeable Assets";card.render();
     const root=card.shadowRoot,button=name=>[...root.querySelectorAll("button")].find(x=>x.textContent===name);
@@ -688,7 +700,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     const capabilityRecovery=visibleBlocked&&commands.length===0&&!!button("Start charging")&&!button("Start charging").disabled;
     button("Start charging").click();
     await new Promise(resolve=>setTimeout(resolve,100));
-    const direct=commands.length===1&&commands[0].action==="manual_start"&&commands[0].duration_minutes===undefined&&commands[0].current_a===undefined&&!root.querySelector(".manual-editor");
+    const direct=commands.length===1&&commands[0].entity_id===data.preference_entities.chargers[c.id].start&&commands[0].action==="manual_start"&&commands[0].duration_minutes===undefined&&commands[0].current_a===undefined&&!root.querySelector(".manual-editor");
     button("Adjust charging").click();
     const adjustReadOnly=commands.length===1;
     const adjustGoal=field("Charging goal");adjustGoal.value="duration";adjustGoal.dispatchEvent(new Event("change",{bubbles:true}));

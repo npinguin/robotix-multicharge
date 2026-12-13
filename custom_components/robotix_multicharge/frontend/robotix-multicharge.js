@@ -1936,8 +1936,21 @@ class RobotixMultiChargeCard extends HTMLElement {
     return ["stop","manual_stop"].includes(action)?
       pending.some(row=>["stop","manual_stop"].includes(row.action)):pending.length>0;
   }
+  nativeCommandEntity(charger,action){
+    const field=({manual_start:"start",manual_stop:"manual_stop",auto:"auto",stop:"stop",pause:"pause",resume:"resume"})[action];
+    const entity=field&&this.ownerEntity("charger",charger,field);
+    return typeof entity==="string"&&entity.startsWith("button.")?entity:null;
+  }
   async command(charger,action,manualRequest=null){
     if(this.commandBusy(charger,action)||!this._hass||!this.canManage())return;
+    // Ordinary controls use the exact native owning Charger device.
+    // A structured one-off request remains a single authorized transaction.
+    const native=manualRequest===null&&["manual_start","manual_stop","auto","stop","pause","resume"].includes(action);
+    const entity=native?this.nativeCommandEntity(charger,action):null;
+    if(native&&(!entity||typeof this._hass.callService!=="function")){
+      this._commandFeedback[charger]={status:"rejected",reason:"SOURCE_NOT_SELECTED"};
+      this.passiveRender();return;
+    }
     const token={action};
     const pending=this._commandPending[charger]||(this._commandPending[charger]=[]);
     pending.push(token);this._latestCommand[charger]=token;
@@ -1945,14 +1958,20 @@ class RobotixMultiChargeCard extends HTMLElement {
     const submittedManualEditor=this._manualEditor===charger&&["manual_start","manual_adjust","manual_stop","auto"].includes(action);
     this.passiveRender();
     try {
-      const request={type:"robotix_multicharge/command",charger_id:charger,action};
-      if(manualRequest)Object.assign(request,manualRequest);
-      // STOP is a new explicit user action, never automatically replayed.
-      // It must remain available independently of the retry registry.
-      const epoch=this._data?.command_request_epoch;
-      if(!["stop","manual_stop","pause"].includes(action)&&typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
-        request.request_id=epoch?"mc1:"+epoch+":"+crypto.randomUUID():crypto.randomUUID();
-      const outcome=await this._hass.callWS(request);
+      let outcome;
+      if(native){
+        // Native buttons only return successfully after the owning executor
+        // confirms its outcome. Do not retry or fall back on a service error.
+        await this._hass.callService("button","press",{entity_id:entity});
+        outcome={status:"confirmed",reason:"NATIVE_ACTION_CONFIRMED"};
+      }else{
+        const request={type:"robotix_multicharge/command",charger_id:charger,action};
+        if(manualRequest)Object.assign(request,manualRequest);
+        const epoch=this._data?.command_request_epoch;
+        if(!["stop","manual_stop","pause"].includes(action)&&typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
+          request.request_id=epoch?"mc1:"+epoch+":"+crypto.randomUUID():crypto.randomUUID();
+        outcome=await this._hass.callWS(request);
+      }
       // A late response from the preempted action cannot overwrite STOP.
       if(this._latestCommand[charger]===token){
         this._commandFeedback[charger]=outcome;
@@ -1968,10 +1987,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     }catch(error){
       const retryBoundary=/REQUEST_EPOCH_EXPIRED|REQUEST_RETRY_CAPACITY/.test(String(error?.message||error));
       if(this._latestCommand[charger]===token)this._commandFeedback[charger]={
-        status:"rejected",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
+        status:native?"execution_unknown":"rejected",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
       };
       // Refresh evidence only. Never automatically dispatch a new identity.
-      if(retryBoundary){this._last=0;if(this._loading)this._refreshPending=true;else await this.load();}
+      if(native||retryBoundary){this._last=0;if(this._loading)this._refreshPending=true;else await this.load();}
     }finally{
       const index=pending.indexOf(token);if(index>=0)pending.splice(index,1);
       if(!pending.length){delete this._commandPending[charger];delete this._latestCommand[charger];}
@@ -3955,10 +3974,10 @@ class RobotixMultiChargeCard extends HTMLElement {
       const unavailable=!current||!this.canManage()||current.control_owner==="external";
       const reason=capability.resident_default_reason||"SOURCE_NOT_SELECTED";
       const [start,stop,auto]=buttons;
-      start.disabled=unavailable||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
+      start.disabled=unavailable||!this.nativeCommandEntity(charger.id,"manual_start")||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
       start.title=reason!=="READY"?mcReason(reason):"";
-      stop.disabled=unavailable||this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed;
-      auto.disabled=unavailable||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
+      stop.disabled=unavailable||!this.nativeCommandEntity(charger.id,"manual_stop")||this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed;
+      auto.disabled=unavailable||!this.nativeCommandEntity(charger.id,"auto")||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
         (capability.automation_enabled===true&&!capability.resident_manual_active)||capability.control_mode==="Automatic"&&!capability.resident_manual_active;
       const active=Boolean(this._data.active_sessions?.[charger.id])||this._data.charger_states?.[charger.id]?.operational_status?.status==="charging";
       start.setAttribute("data-primary-action",String(!active&&!start.disabled));
