@@ -192,6 +192,33 @@ async def test_native_pause_resume_never_bypass_admin_authorization():
 
 
 @pytest.mark.asyncio
+async def test_native_plug_confirmation_rejects_non_admin_before_executor():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from custom_components.robotix_multicharge.button import _ConfirmCurrentAssetButton
+
+    charger = {"id": "charger-a", "name": "Charger A", "connected_entity": "binary_sensor.plug"}
+    confirm = Mock(return_value={"status": "confirmed", "reason": "CURRENT_PLUG_ASSET_CONFIRMED"})
+    runtime = SimpleNamespace(configuration={"chargers": [charger]},
+        executor=SimpleNamespace(_lock=asyncio.Lock(), confirm_current_connection=confirm),
+        refresh=Mock())
+    button = _ConfirmCurrentAssetButton(charger, runtime)
+    button.hass = SimpleNamespace(auth=SimpleNamespace(async_get_user=AsyncMock(
+        return_value=SimpleNamespace(is_admin=False))))
+    button._context = SimpleNamespace(user_id="resident")
+    with pytest.raises(RuntimeError, match="administrator"):
+        await button.async_press()
+    confirm.assert_not_called()
+    runtime.refresh.assert_not_called()
+    button._context.user_id = "admin"
+    button.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
+    await button.async_press()
+    confirm.assert_called_once_with("charger-a")
+    runtime.refresh.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_native_start_reuses_exact_charger_and_admin_executor():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
