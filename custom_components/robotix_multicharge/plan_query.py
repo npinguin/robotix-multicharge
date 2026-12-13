@@ -275,7 +275,7 @@ async def websocket_get_plan(
                     },
                     **{
                         field: native_select("asset", row["id"], field)
-                        for field in ("plan_color", "ready_by_repeat", "continuous_charging", "maintain_soc_until_ready_by",
+                        for field in ("resident_access", "plan_color", "ready_by_repeat", "continuous_charging", "maintain_soc_until_ready_by",
                                       "opportunistic_kind", "kind",
                                       *(f"ready_day_{day}" for day in WEEKDAYS))
                     },
@@ -302,7 +302,7 @@ async def websocket_get_plan(
                     "name": native_entity("text", "charger", row["id"], "name"),
                     **{
                         field: native_select("charger", row["id"], field)
-                        for field in ("plan_color", "asset", "control_owner")
+                        for field in ("resident_access", "plan_color", "asset", "control_owner")
                     },
                     **{
                         field: native_entity("number", "charger", row["id"], field)
@@ -353,6 +353,26 @@ async def websocket_get_plan(
             return
         if binding_snapshot is not None:
             result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
+        # Caller-scoped affordances, not public state or cached membership.
+        # The native action rechecks all authorization at actual dispatch.
+        result["resident_controls"] = {"assets": {}, "chargers": {}}
+        user = getattr(connection, "user", None)
+        if (user is not None and getattr(user, "is_active", True) and not admin
+                and saved_configuration(entry) == cfg):
+            from .command_query import RESIDENT_ASSET_FIELDS
+            for group, records in (("chargers", cfg["chargers"]), ("assets", cfg["assets"])):
+                for record in records:
+                    if record.get("resident_access") != "ha_permissions":
+                        continue
+                    refs = result["preference_entities"][group][record["id"]]
+                    fields = ({"start", "manual_stop", "auto", "pause", "resume"}
+                              if group == "chargers" else
+                              RESIDENT_ASSET_FIELDS | {f"ready_day_{day}" for day in WEEKDAYS}
+                              | {f"charging_window_{day}" for day in WEEKDAYS})
+                    allowed = sorted(field for field in fields if refs.get(field)
+                                     and user.permissions.check_entity(refs[field], "control"))
+                    if allowed:
+                        result["resident_controls"][group][record["id"]] = allowed
         if admin and entry.options.get("pending_configuration") is not None:
             desired = saved_configuration(entry)
             result["saved_configuration"] = desired
