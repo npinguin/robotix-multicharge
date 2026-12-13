@@ -2178,6 +2178,9 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         provider.attributes["intervals"][0]["value"] = 0.35
         self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_LIMIT_BLOCKED")
         self.assertEqual(rt.executor._qualified_budget_price(at, "EUR").effective_price_per_kwh, 0.35)
+        provider.attributes["intervals"][0]["value"] = False
+        self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_SOURCE_UNAVAILABLE")
+        self.assertIsNone(rt.executor._qualified_budget_price(at, "EUR"))
         provider.state = "unavailable"
         self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_SOURCE_UNAVAILABLE")
         self.assertIsNone(rt.executor._qualified_budget_price(at, "EUR"))
@@ -2201,8 +2204,9 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         rt.refresh(quarter)
         await rt.executor.advance_plan(quarter)
         self.assertEqual(states["switch.evse_control"].state, "on")
-        provider.state = "unavailable"
-        # Do not depend on a prior planner refresh to revoke live authority.
+        provider.attributes["intervals"][0]["value"] = False
+        # A malformed tariff is not free energy. Do not depend on a prior
+        # planner refresh to revoke live authority.
         await rt.executor.supervise()
         self.assertEqual(states["switch.evse_control"].state, "off")
         self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])

@@ -26,7 +26,7 @@ The internal Python types in `domain.py` and `contracts.py` are implementation d
 | --- | --- | --- |
 | Charging assets | `ChargeableAsset` / `ChargeDemand` | Stable identity; explicit need, target, deadline and unknown source state |
 | Charger capability | `Charger` / `ChargerObservation` | Observed and configured capabilities separated from requested commands |
-| Prices | `source_evidence.intervals` / `PriceSlot` | Zoned intervals, explicit currency, validated coverage and possible negative prices; no fixed country or all-in price inference |
+| Prices | `source_evidence.intervals` / `PriceSlot` | Zoned intervals, explicit currency, validated numeric coverage and possible negative prices; no boolean prices, fixed country or all-in price inference |
 | Available charging power | `source_evidence.binding` / `PowerEnvelope` | Optional, bounded time-based limit; no assumption that missing means unlimited |
 | Charge plan | `ChargeController` / `ChargePlan` | Revisioned interval proposals/acceptance; planned does not mean actual |
 | Hardware execution | `NativeSwitchExecutor.execute` | Authorized MultiCharge commands; applicable limits and capability-appropriate readback |

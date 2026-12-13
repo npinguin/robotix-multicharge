@@ -15,6 +15,7 @@ from time import perf_counter
 from types import SimpleNamespace
 
 from .configuration import forecast_tariff_source
+from .source_evidence import finite_number
 
 QUARTER = timedelta(minutes=15)
 MAX_OBSERVATION_AGE = timedelta(minutes=30)
@@ -95,7 +96,7 @@ def _sample(state):
             return None
         stamp = stamp.astimezone(timezone.utc)
         factor = {"W": 0.001, "kW": 1.0}[state.attributes["unit_of_measurement"]]
-        value = float(state.state) * factor
+        value = finite_number(state.state) * factor
         if not isfinite(value) or value < 0:
             value = None
         return stamp, value
@@ -469,7 +470,7 @@ def _energy_samples(states):
             if stamp.utcoffset() is None:
                 continue
             factor = {"Wh": 0.001, "kWh": 1.0}[state.attributes["unit_of_measurement"]]
-            value = float(state.state)*factor
+            value = finite_number(state.state)*factor
             if not isfinite(value) or value < 0:
                 value = None
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError):

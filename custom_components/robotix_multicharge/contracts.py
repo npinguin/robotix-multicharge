@@ -34,7 +34,8 @@ class PriceSlot:
         _interval(self.start, self.end)
         if self.basis not in ("effective", "spot", "variable_reference"):
             raise ValueError("price basis must be effective or spot")
-        if not isfinite(self.effective_price_per_kwh):
+        if (type(self.effective_price_per_kwh) not in (int, float)
+                or not isfinite(self.effective_price_per_kwh)):
             raise ValueError("price must be finite")
         if (not isinstance(self.currency, str)
                 or len(self.currency) != 3
