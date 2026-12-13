@@ -165,33 +165,6 @@ def test_expert_reimport_rejects_live_writer_before_entry_mutation():
 
 
 @pytest.mark.asyncio
-async def test_native_pause_resume_never_bypass_admin_authorization():
-    """Admin-only native buttons may not turn a resident into a charger owner."""
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-    from custom_components.robotix_multicharge.button import (
-        _AdminChargeActionButton,
-    )
-
-    fake = SimpleNamespace(
-        _context=SimpleNamespace(user_id="resident"),
-        hass=SimpleNamespace(auth=SimpleNamespace(
-            async_get_user=AsyncMock(
-                return_value=SimpleNamespace(is_admin=False)
-            )
-        )),
-    )
-    with pytest.raises(RuntimeError, match="administrator"):
-        await _AdminChargeActionButton._require_admin_context(fake)
-    fake._context.user_id = None
-    with pytest.raises(RuntimeError, match="administrator"):
-        await _AdminChargeActionButton._require_admin_context(fake)
-    fake._context.user_id = "admin"
-    fake.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
-    await _AdminChargeActionButton._require_admin_context(fake)
-
-
-@pytest.mark.asyncio
 async def test_native_plug_confirmation_rejects_non_admin_before_executor():
     import asyncio
     from types import SimpleNamespace
@@ -223,6 +196,8 @@ async def test_native_plug_confirmation_rejects_non_admin_before_executor():
     ("_StartButton", "start", "manual_start"),
     ("_ResidentStopButton", "manual_stop", "manual_stop"),
     ("_AutoButton", "auto", "auto"),
+    ("_PauseButton", "pause", "pause"),
+    ("_ResumeButton", "resume", "resume"),
 ])
 async def test_native_resident_actions_reuse_exact_charger_and_admin_executor(button_name, field, action):
     from types import SimpleNamespace
@@ -283,6 +258,8 @@ async def test_all_native_owner_settings_deny_resident_service_bypass():
 
     fake = SimpleNamespace(
         _context=SimpleNamespace(user_id="resident"),
+        runtime=SimpleNamespace(active=False), entity_id="number.asset",
+        kind="asset", uid="asset", field="target_soc", day="mon",
         hass=SimpleNamespace(auth=SimpleNamespace(
             async_get_user=AsyncMock(
                 return_value=SimpleNamespace(is_admin=False)
@@ -4195,6 +4172,37 @@ async def test_native_ha_service_injects_context_for_real_vehicle_quick_action(
         await hass.async_block_till_done()
         assert entry.options["configuration"]["controller"]["power_adjustment_interval_minutes"] == 7
         assert float(hass.states.get(interval).state) == 7
+
+        access = ids.async_get_entity_id("select", DOMAIN, f"{DOMAIN}:asset:b:resident_access")
+        charger_access = ids.async_get_entity_id("select", DOMAIN, f"{DOMAIN}:charger:c:resident_access")
+        other = ids.async_get_entity_id("number", DOMAIN, f"{DOMAIN}:asset:a:target_soc")
+        assert access and charger_access and other
+        assert hass.states.get(access).state == "admin_only"
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("number", "set_value", {"entity_id": target, "value": 82},
+                blocking=True, context=Context(user_id="resident"))
+        await hass.services.async_call("select", "select_option", {"entity_id": access, "option": "ha_permissions"},
+            blocking=True, context=Context(user_id="admin"))
+        await hass.async_block_till_done()
+        assert hass.states.get(access).state == "ha_permissions"
+        await hass.services.async_call("number", "set_value", {"entity_id": target, "value": 82},
+            blocking=True, context=Context(user_id="resident"))
+        await hass.async_block_till_done()
+        assert entry.options["configuration"]["assets"][1]["target_soc"] == 82
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("number", "set_value", {"entity_id": other, "value": 60},
+                blocking=True, context=Context(user_id="resident"))
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("select", "select_option", {"entity_id": charger_access, "option": "ha_permissions"},
+                blocking=True, context=Context(user_id="resident"))
+        await hass.services.async_call("select", "select_option", {"entity_id": access, "option": "admin_only"},
+            blocking=True, context=Context(user_id="admin"))
+        await hass.async_block_till_done()
+        assert hass.states.get(access).state == "admin_only"
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("number", "set_value", {"entity_id": target, "value": 81},
+                blocking=True, context=Context(user_id="resident"))
+        assert entry.options["configuration"]["assets"][1]["target_soc"] == 82
 
         for user_id in ("resident", None):
             with pytest.raises(RuntimeError, match="administrator"):
