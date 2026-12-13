@@ -579,6 +579,7 @@ class _LogicalSessionEnergySensor(_NativeMultiChargeSensor):
             "reason": "NO_ACTIVE_SESSION" if session is None else ("METER_UNAVAILABLE" if session["actual_energy_kwh"] is None else "OK"),
             "asset_id": session["asset_id"] if session else None,
             "started_at": session["started_at"] if session else None,
+            "finance_window": self.runtime.executor.finance_window(self.data["id"], datetime.now(timezone.utc)),
             "meter_source": next((row.get("energy_entity")
                                   for row in self.runtime.configuration["chargers"]
                                   if row["id"] == self.data["id"]), None),
@@ -633,6 +634,7 @@ class _LastSessionEnergySensor(_NativeMultiChargeSensor):
             "reason": "NO_PREVIOUS_SESSION" if last is None else ("METER_UNAVAILABLE" if last["actual_energy_kwh"] is None else "OK"),
             "asset_id": last["asset_id"] if last else None,
             "ended_at": last["ended_at"] if last else None,
+            "finance_window": deepcopy(last.get("finance_window")) if last else None,
             "cost": last["cost"] if last else None,
             "currency": last["currency"] if last else None,
             "cost_quality": last["cost_quality"] if last else "unknown",
@@ -867,6 +869,7 @@ class _AssetIntentSensor(_NativeMultiChargeSensor):
             # Native attributes stay small; the full display timeline is
             # available through the existing read-only plan WebSocket.
             "plan_evidence": self.runtime.current_goal_evidence(assigned, current["id"], datetime.now(timezone.utc)),
+            "finance_forecast": self.runtime.current_forecast_intervals(assigned, current["id"], datetime.now(timezone.utc)),
             "goal_assessment": {
                 key: value for key, value in self.runtime.goal_assessments.get(assigned, {}).items()
                 if key != "timeline_windows"
