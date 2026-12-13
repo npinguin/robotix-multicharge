@@ -1346,6 +1346,10 @@ class MultiChargeRuntime:
                 "connected": cable, "power_kw": power, "session": session,
             }
             asset = assets.get(raw.get("asset"))
+            if asset is not None:
+                observed_asset = self.observations["assets"][asset["id"]]
+                observed_asset["session_soc_estimate"] = self.executor.observe_session_soc(
+                    raw, asset, at, observed_asset["soc"])
             duration_without_connection = (raw["kind"] == "on_off"
                 and asset is not None and asset.get("requested_duration_minutes") is not None
                 and self.executor.duration_connection_allowed(cable))
