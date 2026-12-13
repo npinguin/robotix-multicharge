@@ -1960,9 +1960,28 @@ class MultiChargeRuntime:
             return None
         if estimate["configuration_revision"] != configuration_revision(self.configuration):
             return None
-        session = self.executor.session_snapshot().get(charger_id)
+        session = self.executor.owned_session(charger_id)
         if (not session or session.get("asset_id") != asset_id
-                or session.get("started_at") != estimate["session_started_at"]):
+                or session["started_at"].isoformat() != estimate["session_started_at"]):
+            return None
+        charger = next((row for row in self.configuration["chargers"] if row["id"] == charger_id), None)
+        asset = next((row for row in self.configuration["assets"] if row["id"] == asset_id), None)
+        anchor = session.get("_planning_soc_anchor")
+        if not charger or not asset or not anchor or charger.get("asset") != asset_id:
+            return None
+        # A response-only query must not revive evidence superseded before the
+        # next native refresh (including OEM recovery or a meter reset).
+        actual = soc_with_health(self.hass, asset.get("soc_entity"), asset.get("soc_stale_entity"), at)
+        meter = number(self.hass, charger.get("energy_entity"), "energy", at)
+        cable = connection(self.hass, charger.get("connected_entity"), at,
+                           connected_states=charger.get("connected_states"),
+                           disconnected_states=charger.get("disconnected_states"))
+        switch = self.executor._switch(self.hass, charger.get("control_entity"))
+        if (actual.quality not in ("unknown", "unavailable", "stale")
+                or meter.quality != "ok" or meter.observed_at != anchor["last_at"]
+                or meter.value != anchor["last_meter"]
+                or cable.quality != "ok" or cable.value is not True
+                or switch is None or switch.state != "on"):
             return None
         return dict(estimate)
 
