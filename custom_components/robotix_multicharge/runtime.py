@@ -134,6 +134,7 @@ class MultiChargeRuntime:
         self.tariff_bindings = reconcile_tariff_bindings(None, configuration, datetime.now(timezone.utc))
         self._save_lock = asyncio.Lock()
         self._settings_action = None
+        self._file_adoption = None  # Transient Config Entry handover rollback receipt.
         self._listeners = set()
         self._unsubscribers = []
         # Bounded, nonpersistent timings; diagnostic export only.

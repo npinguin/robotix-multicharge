@@ -637,6 +637,8 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 key: value for key, value in entry.options.items()
                 if key not in ("configuration", "pending_configuration")
             }
+            if runtime is not None and runtime._file_adoption is not None:
+                raise ValueError("FILE_ADOPTION_IN_PROGRESS")
             if entry.data == next_data and entry.options == next_options:
                 return self.async_abort(reason="already_configured")
             if (entry.options.get("pending_configuration") is not None
@@ -658,9 +660,21 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 # An unloaded entry cannot establish idle/readback for a
                 # currently applied, pending, or proposed physical owner.
                 raise ValueError("EXPERT_IMPORT_REQUIRES_LOADED_VERIFIED_CHARGERS")
-            self.hass.config_entries.async_update_entry(
-                entry, data=next_data, options=next_options
-            )
+            if runtime is not None:
+                runtime._file_adoption = {
+                    "previous_data": deepcopy(dict(entry.data)),
+                    "previous_options": deepcopy(dict(entry.options)),
+                    "candidate_data": deepcopy(next_data),
+                    "applying": False,
+                }
+            try:
+                self.hass.config_entries.async_update_entry(
+                    entry, data=next_data, options=next_options
+                )
+            except Exception:
+                if runtime is not None:
+                    runtime._file_adoption = None
+                raise
             if runtime is None:
                 self.hass.async_create_task(
                     self.hass.config_entries.async_reload(entry.entry_id)

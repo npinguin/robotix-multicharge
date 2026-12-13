@@ -3517,10 +3517,14 @@ class NativeSwitchExecutor:
         finally:
             self._supervising = False
 
-    async def shutdown(self):
-        """Revoke admission before verifying every owned output for unload."""
+    def begin_shutdown(self):
+        """Revoke admission at the existing physical lifecycle boundary."""
         self._draining = True
         self._grants.clear()
+
+    async def shutdown(self):
+        """Revoke admission before verifying every owned output for unload."""
+        self.begin_shutdown()
         stopped = False
         try:
             stopped = await self._stop_owned_for_shutdown()
