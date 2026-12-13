@@ -385,6 +385,13 @@
       "grid_power_direction": {
         "name": "Netmålerretning"
       },
+      "resident_access": {
+        "name": "Beboeradgang",
+        "state": {
+          "admin_only": "Kun administratorer",
+          "ha_permissions": "Tilladt via Home Assistant-rettigheder"
+        }
+      },
       "control_owner": {
         "name": "Aktivering",
         "state": {
