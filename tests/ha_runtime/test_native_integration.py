@@ -4721,14 +4721,20 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     if not installed.exists():
         shutil.copytree(source, installed)
     cfg = validate_configuration({
-        "controller": {"id": "site", "name": "Independent site", "mode": "Off"},
+        "controller": {"id": "site", "name": "Independent site", "mode": "Ready By",
+                       "max_power_kw": 2.0, "show_indicative_forecast": False},
         "assets": [{"id": "asset", "name": "Car", "kind": "car",
-                    "requested_kwh": 2.0}],
+                    "requested_kwh": 1.0,
+                    "ready_by": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()}],
         "chargers": [{"id": "point", "name": "Point", "kind": "on_off",
                       "rated_power_kw": 1.0, "control_owner": "external",
-                      "control_entity": "switch.example", "asset": "asset"}],
+                      "control_entity": "switch.example", "asset": "asset",
+                      "connected_entity": "binary_sensor.example_connected",
+                      "power_entity": "sensor.example_power"}],
     })
     hass.states.async_set("switch.example", "off")
+    hass.states.async_set("binary_sensor.example_connected", "on")
+    hass.states.async_set("sensor.example_power", "0", {"unit_of_measurement": "W"})
     entry = MockConfigEntry(
         domain=DOMAIN, title="MultiCharge",
         data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN,
@@ -4739,7 +4745,7 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     await hass.async_block_till_done()
     runtime = hass.data[DOMAIN][entry.entry_id]
     first = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-    last = first + timedelta(hours=1)
+    last = first + timedelta(hours=3)
     scope = {"controller_id": "site", "start": first.isoformat(),
              "end": last.isoformat(), "charger_id": "point",
              "asset_id": "asset", "include_history": False}
@@ -4749,8 +4755,13 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     )
     canonical = runtime.read_plan(first, last, charger_id="point", asset_id="asset")
     for key in ("controller_id", "configuration_revision", "revision",
-                "start", "end", "slots", "forecast_slots", "goal_assessments"):
+                "start", "end", "slots", "goal_assessments"):
         assert response[key] == canonical[key], key
+    assert canonical["forecast_slots"] == []
+    assert response["slots"] == []
+    assert response["forecast_slots"]
+    assert all(row["may_execute"] is False and row["reserves_capacity"] is False
+               for row in response["forecast_slots"])
     assert response["actual_history_quality"] == "NOT_REQUESTED"
     assert response["actual_slots"] == []
     assert "configuration" not in response and "command_capabilities" not in response
@@ -4793,6 +4804,7 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
                 "revision": "{{ plan.revision }}",
                 "history_quality": "{{ plan.actual_history_quality }}",
                 "slot_count": "{{ plan.slots | length }}",
+                "forecast_count": "{{ plan.forecast_slots | length }}",
             }},
         ]}},
     })
@@ -4806,6 +4818,7 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     assert str(consumed[0]["revision"]) == str(response["revision"])
     assert consumed[0]["history_quality"] == "NOT_REQUESTED"
     assert int(consumed[0]["slot_count"]) == len(response["slots"])
+    assert int(consumed[0]["forecast_count"]) == len(response["forecast_slots"])
     assert runtime.executor.snapshot() == before
     assert hass.states.get("switch.example").state == "off"
 
@@ -4833,6 +4846,10 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     assert recovered["controller_id"] == response["controller_id"]
     assert recovered["configuration_revision"] == response["configuration_revision"]
     assert recovered["actual_history_quality"] == "NOT_REQUESTED"
+    assert recovered["slots"] == []
+    assert recovered["forecast_slots"]
+    assert all(row["may_execute"] is False and row["reserves_capacity"] is False
+               for row in recovered["forecast_slots"])
     assert hass.states.get("switch.example").state == "off"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 

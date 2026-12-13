@@ -1907,10 +1907,17 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         await rt.executor.regulate_active_plan()
         self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 15)
         self.assertEqual(len([call for call in services.calls if call[1] == "turn_on"]), 1)
-        # A missing mandatory binding is still an immediate safety STOP.
-        envelope.state = "unavailable"
+        # A malformed mandatory binding must fail closed even during an
+        # already owned and independently confirmed charging session.
+        envelope.attributes["revision"] = []
+        envelope.last_updated = datetime.now(timezone.utc)
+        rt.refresh()
+        self.assertEqual(rt.observations["sources"]["binding_quality"],
+                         "ENVELOPE_PAYLOAD_INVALID")
         await rt.executor.supervise()
         self.assertEqual(states["switch.evse_control"].state, "off")
+        self.assertEqual(len([call for call in services.calls if call[1] == "turn_off"]), 1)
+        self.assertEqual(rt.executor.snapshot()["evse"]["status"], "confirmed")
 
     async def test_seven_minute_regulation_keeps_cadence_across_quarter_and_expiry(self):
         for finite in (False, True):

@@ -471,7 +471,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             continue
         if data.get("asset_id") not in (None, receipt.get("asset_id")):
             continue
-        if datetime.fromisoformat(receipt["started_at"]) >= end or snapshot_at < start:
+        if datetime.fromisoformat(receipt["started_at"]) >= end or snapshot_at <= start:
             continue
         active[uid] = {**receipt, **metrics.get((uid, receipt["started_at"], None), {})}
     response["active_sessions"] = active
