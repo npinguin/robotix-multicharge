@@ -181,7 +181,8 @@ async def require_native_actor(hass, context, runtime, kind, uid, platform, fiel
     ordinary = (kind == "charger" and platform == "button" and
                 field in {"start", "manual_stop", "auto", "pause", "resume"}) or (
                 kind == "asset" and (field in RESIDENT_ASSET_FIELDS or
-                    (platform == "select" and field.startswith("ready_day_"))))
+                    (platform == "select" and field.startswith("ready_day_")) or
+                    (platform == "text" and field.startswith("charging_window_"))))
     if not ordinary or not runtime.active:
         raise RuntimeError("MultiCharge action requires a Home Assistant administrator")
     from .plan_query import registered_owner_entity
@@ -208,6 +209,51 @@ async def require_native_actor(hass, context, runtime, kind, uid, platform, fiel
     if saved_configuration(entry) != runtime.configuration:
         raise RuntimeError("MultiCharge settings pending; refresh before retrying")
     return configuration_revision(runtime.configuration)
+
+
+async def native_asset_settings_authority(hass, context, runtime, uid, changes):
+    """Atomic daily goal/schedule edits need permission on every affected native field."""
+    from .configuration import WEEKDAYS
+    from .plan_query import registered_owner_entity
+    actor = getattr(context, "user_id", None)
+    user = await hass.auth.async_get_user(actor) if actor else None
+    if user is None or not getattr(user, "is_active", True):
+        raise RuntimeError("MultiCharge requires an active Home Assistant user")
+    if user.is_admin:
+        return None
+    fields = {
+        "target_soc": [("number", "target_soc")],
+        "requested_kwh": [("number", "requested_kwh")],
+        "requested_duration_minutes": [("number", "requested_duration_minutes")],
+        "requested_budget_amount": [("number", "requested_budget_amount")],
+        "requested_budget_currency": [("number", "requested_budget_amount")],
+        "ready_by": [("datetime", "ready_by")],
+        "ready_by_local": [("datetime", "ready_by")],
+        "ready_by_repeat": [("select", "ready_by_repeat")],
+        "ready_by_weekdays": [("select", "ready_day_" + day) for day in WEEKDAYS],
+        "charging_windows": [("text", "charging_window_" + day) for day in WEEKDAYS],
+        "earliest_start_at": [("datetime", "earliest_start_at")],
+        "earliest_start_at_local": [("datetime", "earliest_start_at")],
+        "expected_connection_at": [("datetime", "expected_connection_at")],
+        "expected_connection_at_local": [("datetime", "expected_connection_at")],
+    }
+    if not changes or set(changes) - set(fields):
+        raise RuntimeError("MultiCharge asset settings require a Home Assistant administrator")
+    if "requested_budget_currency" in changes and changes["requested_budget_currency"] not in (None, "EUR"):
+        raise RuntimeError("MultiCharge budget currency requires a Home Assistant administrator")
+    matches = [eid for eid, owner in hass.data.get(DOMAIN, {}).items() if owner is runtime]
+    if len(matches) != 1:
+        raise RuntimeError("MultiCharge native owner unavailable")
+    checks = {ref for key in changes for ref in fields[key]}
+    revisions = set()
+    for platform, field in sorted(checks):
+        entity = registered_owner_entity(er.async_get(hass), dr.async_get(hass),
+                                         matches[0], platform, "asset", uid, field)
+        revisions.add(await require_native_actor(hass, context, runtime, "asset", uid,
+                                                 platform, field, entity))
+    if len(revisions) != 1:
+        raise RuntimeError("MultiCharge native settings changed")
+    return revisions.pop()
 
 
 async def native_preference_authority(entity, kind, uid, platform, field):
@@ -408,7 +454,6 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
         )
 
 
-@websocket_api.require_admin
 @websocket_api.websocket_command({
     vol.Required("type"): "robotix_multicharge/update_settings",
     vol.Required("scope"): vol.In(("controller", "asset", "charger")),
@@ -438,12 +483,24 @@ async def websocket_update_settings(
                               "Expert-managed configuration is edited in its JSON/YAML source")
         return
     try:
+        context = connection.context(msg)
+        if msg["scope"] == "asset" and msg.get("action", "save") == "save" and not msg.get("structural", False):
+            async def authorize():
+                return await native_asset_settings_authority(hass, context, runtime, msg["target_id"], msg["changes"])
+            revision = await authorize()
+        else:
+            await require_native_admin(hass, context)
+            revision = None
         next_revision = await apply_native_preference(
             hass, entry, runtime, msg["scope"], msg["target_id"],
             msg["changes"], expected_revision=msg["expected_revision"],
             action=msg.get("action", "save"),
             structural=msg.get("structural", False),
+            **({"authorize": authorize} if revision is not None else {}),
         )
+    except RuntimeError:
+        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Native asset settings permission required")
+        return
     except (ValueError, TypeError, KeyError) as exc:
         # Give the admin an actionable *bounded* reason, never raw source
         # entity IDs or internal exceptions. Physical authority is unchanged.
