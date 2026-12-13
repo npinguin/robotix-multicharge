@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.request import urlopen
 from zipfile import ZipFile
 
-from dev import ROOT, archive_bytes, identity
+from dev import ROOT, archive_bytes, frontend_bytes, identity, test_request
 
 PREFIX = "custom_components/robotix_multicharge/"
 
@@ -467,8 +467,7 @@ print(json.dumps(asyncio.run(run()), sort_keys=True))
 
 
 def verify_rollback_checkpoint(candidate, manifest, work):
-    request = json.loads((ROOT / "release/TEST_REQUEST.json").read_text())
-    rollback = request["rollback_evidence"]
+    rollback = test_request()["rollback_evidence"]
     tag, filename = rollback["tag"], rollback["artifact"]
     if tag != "v"+filename.removeprefix("robotix_multicharge-").removesuffix(".zip"):
         raise ValueError("rollback artifact identity mismatch")
@@ -617,6 +616,8 @@ def main() -> None:
             raise ValueError("functional UX or diagnostics missing")
         with tempfile.TemporaryDirectory(prefix="multicharge-ha-artifact-") as tmp:
             archive.extractall(tmp)
+            if frontend_bytes(Path(tmp) / PREFIX) != frontend_bytes():
+                raise ValueError("Extracted frontend rendering differs from source candidate")
             # Import the *shipped extracted files* under the pinned actual HA
             # API, not the development checkout. Not a live Charger qualification.
             checks = """

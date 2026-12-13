@@ -6,8 +6,9 @@ const fs=require("node:fs"),path=require("node:path");
 // must be visible on precisely its owning logical object at Expert depth.
 const configurationSource=fs.readFileSync(path.join(__dirname,
   "../custom_components/robotix_multicharge/configuration.py"),"utf8");
-const uiSource=fs.readFileSync(path.join(__dirname,
-  "../custom_components/robotix_multicharge/frontend/robotix-multicharge.js"),"utf8");
+const uiSource=require("node:child_process").execFileSync(process.env.PYTHON||"python",[
+  path.join(__dirname,"../scripts/dev.py"),"frontend"
+],{encoding:"utf8",maxBuffer:4*1024*1024});
 const groupSource=uiSource.slice(
   uiSource.indexOf("const MC_OWNER_GROUPS = {"),
   uiSource.indexOf("const MC_OWNER_NAMES = {")
@@ -70,7 +71,7 @@ global.document={
   createElementNS:(_ns,tag)=>new Element(tag),
   createTextNode:(text)=>{const n=new Element("#text");n.textContent=text;return n;}
 };
-require("../custom_components/robotix_multicharge/frontend/robotix-multicharge.js");
+require("node:vm").runInThisContext(uiSource,{filename:"robotix-multicharge.js"});
 const Card=customElements.get("robotix-multicharge-card");
 assert.ok(Card,"native custom card registered");
 const costDisplay=new Card();

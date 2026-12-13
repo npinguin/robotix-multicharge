@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
+from runpy import run_path
 import subprocess
 import sys
 from pathlib import Path
@@ -35,6 +37,55 @@ def identity() -> dict:
     return manifest
 
 
+def validate_test_request(manifest, request):
+    """Cheap version, distribution and rollback preflight before native QA."""
+    if (request.get("status") != "AUTHORIZED_FOR_TEST"
+            or request.get("distribution") != "open_source_community"
+            or request.get("qualification_level") != "FULLY_QUALIFIED_TEST"
+            or request.get("precompile") is not False):
+        raise ValueError("Invalid standalone FULLY_QUALIFIED_TEST authorization")
+    if request.get("expected_tag") != "v" + manifest["version"]:
+        raise ValueError("TEST candidate tag disagrees with manifest")
+    rollback = request.get("rollback_evidence")
+    if not isinstance(rollback, dict):
+        raise ValueError("Missing rollback identity")
+    tag = rollback.get("tag")
+    if (not isinstance(tag, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag)
+            or tag == request["expected_tag"]
+            or rollback.get("artifact") != "robotix_multicharge-" + tag[1:] + ".zip"
+            or not re.fullmatch(r"[a-f0-9]{40}", str(rollback.get("source_sha", "")))
+            or not re.fullmatch(r"[a-f0-9]{64}", str(rollback.get("sha256", "")))):
+        raise ValueError("Invalid or self-referential rollback identity")
+    for value in (request.get("qualification_scope"), request.get("limitations"),
+                  rollback.get("scope")):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Missing TEST scope or limitations")
+    return request
+
+
+def test_request():
+    request = json.loads((ROOT / "release" / "TEST_REQUEST.json").read_text(encoding="utf-8"))
+    return validate_test_request(identity(), request)
+
+
+def frontend_bytes(component=COMPONENT, *, predecessor=False):
+    """Reuse the installed component's renderer for source and artifact QA.
+
+    Preserve exact original bytes of the earlier static-script artifact.
+    """
+    identity_module = run_path(str(component / "const.py"))
+    renderer = identity_module.get("frontend_script_bytes")
+    if renderer is not None:
+        return renderer(component)
+    if not predecessor:
+        raise ValueError("Candidate frontend manifest renderer missing")
+    version = json.loads((component / "manifest.json").read_text(encoding="utf-8"))["version"]
+    data = (component / "frontend" / "robotix-multicharge.js").read_bytes()
+    if (b"const MC_FRONTEND_VERSION=" + json.dumps(version).encode() + b";") not in data:
+        raise ValueError("Predecessor frontend does not match its own manifest")
+    return data
+
+
 def run(*command: str) -> None:
     subprocess.run(command, cwd=ROOT, check=True)
 
@@ -44,7 +95,8 @@ def test() -> None:
 
 
 def check() -> None:
-    identity()
+    test_request()
+    frontend_bytes()
     run(sys.executable, "-m", "compileall", "-q", "custom_components", "tests", "scripts")
     # Select correctness and syntax checks first; layout formatting is available
     # separately through "format" and can be applied in the existing PR.
@@ -82,6 +134,7 @@ def check() -> None:
 
 def archive_bytes() -> bytes:
     identity()
+    frontend_bytes()
     files = sorted(
         p for p in COMPONENT.rglob("*")
         if p.is_file()
@@ -116,6 +169,7 @@ def archive_bytes() -> bytes:
 
 
 def package() -> None:
+    test_request()
     manifest = identity()
     data = archive_bytes()
     if data != archive_bytes():
@@ -130,13 +184,15 @@ def package() -> None:
 
 def main() -> None:
     if len(sys.argv) != 2 or sys.argv[1] not in {
-        "info", "check", "test", "format", "package",
+        "info", "check", "test", "format", "package", "frontend",
     }:
-        raise SystemExit("Usage: python scripts/dev.py info|check|test|format|package")
+        raise SystemExit("Usage: python scripts/dev.py info|check|test|format|package|frontend")
     command = sys.argv[1]
     if command == "info":
         item = identity()
         print(f"{item['name']} {item['version']} ({item['domain']})")
+    elif command == "frontend":
+        sys.stdout.buffer.write(frontend_bytes())
     elif command == "check":
         check()
     elif command == "test":

@@ -44,18 +44,9 @@ jobs:
           VERSION="$(python -c 'import json;print(json.load(open("custom_components/robotix_multicharge/manifest.json"))["version"])')"
           TAG="v$VERSION"
           python - <<'PY'
-          import json
           from pathlib import Path
-          manifest = json.loads(Path('custom_components/robotix_multicharge/manifest.json').read_text())
-          request = json.loads(Path('release/TEST_REQUEST.json').read_text())
-          assert manifest['domain'] == 'robotix_multicharge'
-          assert manifest['dependencies'] == []
-          assert request['status'] == 'AUTHORIZED_FOR_TEST'
-          assert request['distribution'] == 'open_source_community'
-          assert request['expected_tag'] == 'v' + manifest['version']
-          assert request['qualification_level'] == 'FULLY_QUALIFIED_TEST'
-          assert manifest['requirements'] == []
-          assert request['precompile'] is False
+          from scripts.dev import test_request
+          test_request()
           assert Path('LICENSE').exists() and Path('hacs.json').exists()
           PY
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
