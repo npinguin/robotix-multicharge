@@ -443,6 +443,8 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             technical=True,
         ))
         snapshot_at = datetime.now(timezone.utc)
+        soc_estimate = runtime.session_soc_evidence(
+            data.get("charger_id"), data.get("asset_id"), snapshot_at)
         if not data.get("include_history", True):
             actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
         elif start >= snapshot_at:
@@ -490,6 +492,12 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             continue
         active[uid] = {**receipt, **metrics.get((uid, receipt["started_at"], None), {})}
     response["active_sessions"] = active
+    # Current-session advice is never historical and is vehicle-scoped.
+    # An awaited history read must not return a superseded estimate.
+    current_estimate = runtime.session_soc_evidence(
+        data.get("charger_id"), data.get("asset_id"), datetime.now(timezone.utc))
+    response["session_soc_estimate"] = (
+        soc_estimate if soc_estimate == current_estimate else None)
     response["completed_sessions"] = [
         {**receipt, **metrics.get((receipt["charger_id"], receipt["started_at"],
                                   receipt["ended_at"]), {})}
