@@ -172,6 +172,7 @@ async def websocket_get_plan(
         else:
             raise ValueError("day or start/end required")
         entry_id, runtime = selected
+        history_identity = runtime._current_session_cost_identity()
         result = deepcopy(runtime.read_plan(
             start, end,
             charger_id=msg.get("charger_id"), asset_id=msg.get("asset_id"),
@@ -311,11 +312,16 @@ async def websocket_get_plan(
                 day_partition = history_result[5]
         else:
             actual, quality, estimates, observed_sessions, session_metrics = [], "NOT_REQUESTED", {}, [], {}
+        entry = hass.config_entries.async_get_entry(entry_id)
         if (runtime.configuration != cfg or not runtime.active
                 or hass.data.get(DOMAIN, {}).get(entry_id) is not runtime
                 or entry is None or effective_configuration(entry) != cfg):
             connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
                                   "Configuration changed while reading plan; refresh")
+            return
+        if history_identity != runtime._current_session_cost_identity():
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
+                                  "History changed while reading plan; refresh")
             return
         if admin and entry.options.get("pending_configuration") is not None:
             desired = saved_configuration(entry)
@@ -427,6 +433,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
     try:
         start = datetime.fromisoformat(data["start"].replace("Z", "+00:00"))
         end = datetime.fromisoformat(data["end"].replace("Z", "+00:00"))
+        history_identity = runtime._current_session_cost_identity()
         result = deepcopy(runtime.read_plan(
             start, end, charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
             technical=True,
@@ -449,6 +456,8 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
         if (not runtime.active or hass.data.get(DOMAIN, {}).get(entry_id) is not runtime
                 or entry is None or effective_configuration(entry) != result["configuration"]):
             raise ServiceValidationError("Configuration changed while reading plan; retry")
+        if history_identity != runtime._current_session_cost_identity():
+            raise ServiceValidationError("History changed while reading plan; retry")
     except (ValueError, TypeError, KeyError, OverflowError) as exc:
         raise ServiceValidationError("Invalid plan scope, filter or interval") from exc
 

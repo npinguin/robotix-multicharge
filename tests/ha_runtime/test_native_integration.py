@@ -4822,6 +4822,29 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     assert runtime.executor.snapshot() == before
     assert hass.states.get("switch.example").state == "off"
 
+    # Force the exact race at the existing history-read boundary.
+    original_history = runtime.read_history
+
+    async def read_during_revision_change(*args, **kwargs):
+        history = await original_history(*args, **kwargs)
+        runtime.executor.session_history_revision += 1
+        return history
+
+    with patch.object(runtime, "read_history", side_effect=read_during_revision_change):
+        with pytest.raises(ServiceValidationError, match="History changed while reading plan"):
+            await hass.services.async_call(
+                DOMAIN, "get_plan", {**scope, "include_history": True},
+                blocking=True, return_response=True,
+            )
+    stable = await hass.services.async_call(
+        DOMAIN, "get_plan", {**scope, "include_history": True},
+        blocking=True, return_response=True,
+    )
+    assert stable["history_revision"] == runtime.executor.session_history_revision
+    assert stable["slots"] == []
+    assert runtime.executor.snapshot() == before
+    assert hass.states.get("switch.example").state == "off"
+
     for invalid in (
         {"charger_id": "missing"},
         {"controller_id": "missing"},

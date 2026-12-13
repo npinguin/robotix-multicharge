@@ -1273,6 +1273,47 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         rt.stop()
         self.assertEqual(rt._recorder_completed, {})
 
+    async def test_recorder_inflight_revision_change_does_not_reuse_old_evidence(self):
+        import asyncio
+        from multicharge_runtime_test import runtime as module
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(async_create_task=asyncio.create_task)
+        end = datetime.now(timezone.utc)-timedelta(days=1)
+        first = end-timedelta(hours=1)
+        entities = ["sensor.power"]
+        entered = [asyncio.Event(), asyncio.Event()]
+        release = [asyncio.Event(), asyncio.Event()]
+        calls = []
+
+        async def read(_hass, *_args):
+            index = len(calls)
+            calls.append(index)
+            entered[index].set()
+            await release[index].wait()
+            return {"sensor.power": [index]}
+
+        with patch.object(module, "read_recorder_samples", side_effect=read):
+            old = asyncio.create_task(rt._read_recorder_samples(first, end, entities))
+            await asyncio.wait_for(entered[0].wait(), timeout=2)
+            rt.executor.session_history_revision += 1
+            new = asyncio.create_task(rt._read_recorder_samples(first, end, entities))
+            try:
+                await asyncio.wait_for(entered[1].wait(), timeout=2)
+                release[1].set()
+                self.assertEqual(await new, {"sensor.power": [1]})
+                release[0].set()
+                self.assertEqual(await old, {"sensor.power": [0]})
+                self.assertEqual(await rt._read_recorder_samples(first, end, entities),
+                                 {"sensor.power": [1]})
+                self.assertEqual(calls, [0, 1])
+                self.assertEqual(rt._recorder_inflight, {})
+            finally:
+                for event in release:
+                    event.set()
+                await asyncio.gather(old, new, return_exceptions=True)
+        rt.stop()
+
     async def test_idle_finance_reuses_exact_snapshot_without_skipping_changed_native_power(self):
         from unittest.mock import AsyncMock
         from multicharge_runtime_test import runtime as module

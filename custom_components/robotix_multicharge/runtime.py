@@ -183,7 +183,7 @@ class MultiChargeRuntime:
         """
         key = (first, end, tuple(sorted(set(entities))))
         historical = end <= datetime.now(timezone.utc) - timedelta(minutes=2)
-        identity = (configuration_revision(self.configuration), self.executor.session_history_revision)
+        identity = self._current_session_cost_identity()
         if self._recorder_cache_identity != identity:
             self._recorder_completed.clear()
             self._recorder_cache_identity = identity
@@ -196,7 +196,9 @@ class MultiChargeRuntime:
             rows = self._recorder_completed[key][1]
             self._record_performance("recorder_completed_cache_hit", started)
             return rows
-        task = self._recorder_inflight.get(key)
+        # Do not reuse an older in-flight read for a different identity.
+        flight_key = (identity, key)
+        task = self._recorder_inflight.get(flight_key)
         if task is not None and not task.done():
             self._record_performance("recorder_inflight_cache_hit", perf_counter())
         if task is None or task.done():
@@ -211,7 +213,7 @@ class MultiChargeRuntime:
                         self._recorder_workload["max_rows"] = max(self._recorder_workload["max_rows"], count)
                     if (historical and self.active and isinstance(rows, dict)
                             and identity == self._recorder_cache_identity
-                            and identity == (configuration_revision(self.configuration), self.executor.session_history_revision)
+                            and identity == self._current_session_cost_identity()
                             and count <= 20000):
                         while len(self._recorder_completed) >= 4:
                             self._recorder_completed.pop(next(iter(self._recorder_completed)))
@@ -221,11 +223,11 @@ class MultiChargeRuntime:
                     self._record_performance("recorder_query", started)
 
             task = self.hass.async_create_task(query())
-            self._recorder_inflight[key] = task
+            self._recorder_inflight[flight_key] = task
 
             def remove(finished):
-                if self._recorder_inflight.get(key) is finished:
-                    self._recorder_inflight.pop(key, None)
+                if self._recorder_inflight.get(flight_key) is finished:
+                    self._recorder_inflight.pop(flight_key, None)
                 if not finished.cancelled():
                     finished.exception()  # consume if all waiting readers cancelled
 
@@ -245,7 +247,7 @@ class MultiChargeRuntime:
             self._record_performance("history_projection", started)
 
     def _current_session_cost_identity(self):
-        """Invalidate stale projections on source, ownership or session changes."""
+        """Identify coherent history and finance evidence across awaited reads."""
         return (
             configuration_revision(self.configuration),
             getattr(getattr(self.hass, "config", None), "time_zone", "UTC"),
