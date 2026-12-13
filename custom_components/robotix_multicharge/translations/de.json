@@ -384,6 +384,13 @@
       "grid_power_direction": {
         "name": "Zählerrichtung Netz"
       },
+      "resident_access": {
+        "name": "Bewohnerzugriff",
+        "state": {
+          "admin_only": "Nur Administratoren",
+          "ha_permissions": "Über Home Assistant-Berechtigungen erlaubt"
+        }
+      },
       "control_owner": {
         "name": "Aktivierung",
         "state": {
