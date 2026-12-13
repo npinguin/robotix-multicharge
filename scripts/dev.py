@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+from runpy import run_path
 import subprocess
 import sys
 from pathlib import Path
@@ -35,6 +36,24 @@ def identity() -> dict:
     return manifest
 
 
+def frontend_bytes(component=COMPONENT, *, predecessor=False):
+    """Reuse the installed component's renderer for source and artifact QA.
+
+    Preserve exact original bytes of the earlier static-script artifact.
+    """
+    identity_module = run_path(str(component / "const.py"))
+    renderer = identity_module.get("frontend_script_bytes")
+    if renderer is not None:
+        return renderer(component)
+    if not predecessor:
+        raise ValueError("Candidate frontend manifest renderer missing")
+    version = json.loads((component / "manifest.json").read_text(encoding="utf-8"))["version"]
+    data = (component / "frontend" / "robotix-multicharge.js").read_bytes()
+    if (b"const MC_FRONTEND_VERSION=" + json.dumps(version).encode() + b";") not in data:
+        raise ValueError("Predecessor frontend does not match its own manifest")
+    return data
+
+
 def run(*command: str) -> None:
     subprocess.run(command, cwd=ROOT, check=True)
 
@@ -45,6 +64,7 @@ def test() -> None:
 
 def check() -> None:
     identity()
+    frontend_bytes()
     run(sys.executable, "-m", "compileall", "-q", "custom_components", "tests", "scripts")
     # Select correctness and syntax checks first; layout formatting is available
     # separately through "format" and can be applied in the existing PR.
@@ -82,6 +102,7 @@ def check() -> None:
 
 def archive_bytes() -> bytes:
     identity()
+    frontend_bytes()
     files = sorted(
         p for p in COMPONENT.rglob("*")
         if p.is_file()
@@ -130,13 +151,15 @@ def package() -> None:
 
 def main() -> None:
     if len(sys.argv) != 2 or sys.argv[1] not in {
-        "info", "check", "test", "format", "package",
+        "info", "check", "test", "format", "package", "frontend",
     }:
-        raise SystemExit("Usage: python scripts/dev.py info|check|test|format|package")
+        raise SystemExit("Usage: python scripts/dev.py info|check|test|format|package|frontend")
     command = sys.argv[1]
     if command == "info":
         item = identity()
         print(f"{item['name']} {item['version']} ({item['domain']})")
+    elif command == "frontend":
+        sys.stdout.buffer.write(frontend_bytes())
     elif command == "check":
         check()
     elif command == "test":

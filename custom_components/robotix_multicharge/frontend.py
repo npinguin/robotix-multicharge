@@ -6,20 +6,19 @@ data or physical commands are exposed by these static endpoints.
 from __future__ import annotations
 
 import logging
-import json
 from pathlib import Path
 
 from aiohttp import web
 from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 
-from .const import DOMAIN
+from .const import DOMAIN, frontend_script_bytes, manifest_version
 
 _LOGGER = logging.getLogger(__name__)
 RESOURCE = "/robotix_multicharge/frontend/robotix-multicharge.js"
-SCRIPT = Path(__file__).parent / "frontend" / "robotix-multicharge.js"
-# One manifest owns the version; the stable HTTP route serves the same bytes.
-_VERSION = json.loads((Path(__file__).parent / "manifest.json").read_text())["version"]
+COMPONENT = Path(__file__).parent
+# The loaded integration version owns both registration and served JS.
+_VERSION = manifest_version(COMPONENT)
 VERSIONED_RESOURCE = f"{RESOURCE}?v={_VERSION}"
 APEX_RESOURCE = "/robotix_multicharge/frontend/vendor/apexcharts.min.js"
 APEX_SCRIPT = Path(__file__).parent / "frontend" / "vendor" / "apexcharts.min.js"
@@ -41,7 +40,7 @@ class MultiChargeScriptView(HomeAssistantView):
     requires_auth = False  # Static JavaScript only, no user/HA observations.
 
     async def get(self, request):
-        data = await self.hass.async_add_executor_job(SCRIPT.read_bytes)
+        data = await self.hass.async_add_executor_job(frontend_script_bytes, COMPONENT, _VERSION)
         return web.Response(body=data, content_type="text/javascript",
                             headers={"Cache-Control": "no-store",
                                      "X-Content-Type-Options": "nosniff"})

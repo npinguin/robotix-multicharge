@@ -245,6 +245,26 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
 
 
 class QuietFiles(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        target = Path(self.translate_path(self.path))
+        if (target.name == "robotix-multicharge.js" and target.parent.name == "frontend"
+                and target.parent.parent.name == "robotix_multicharge"):
+            # Serve production-rendered bytes from the exact artifact.
+            if __package__:
+                from .dev import frontend_bytes
+            else:
+                from dev import frontend_bytes
+            component = target.parent.parent
+            predecessor = (component.parents[1] == Path(self.directory) / "ux-prior")
+            data = frontend_bytes(component, predecessor=predecessor)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        super().do_GET()
+
     def translate_path(self, path):
         if path.split("?", 1)[0] == "/robotix_multicharge/frontend/brand/icon.png":
             root = Path(self.directory)

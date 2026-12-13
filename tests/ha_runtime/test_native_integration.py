@@ -771,8 +771,19 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     assert frontend.async_panel_exists(hass, "robotix-multicharge"), (
         "Native MultiCharge sidebar missing from real Home Assistant panel registry"
     )
-    from custom_components.robotix_multicharge.frontend import BRAND_RESOURCE
+    from custom_components.robotix_multicharge.frontend import BRAND_RESOURCE, VERSIONED_RESOURCE, PANEL_ELEMENT
+    from custom_components.robotix_multicharge.const import frontend_script_bytes, manifest_version
     client = await hass_client()
+    version = manifest_version(installed)
+    assert PANEL_ELEMENT == "robotix-multicharge-panel-v" + version.replace(".", "-")
+    assert VERSIONED_RESOURCE.endswith("?v=" + version)
+    async with client.get(VERSIONED_RESOURCE) as response:
+        assert response.status == 200
+        assert response.content_type == "text/javascript"
+        served = await response.read()
+        assert served == frontend_script_bytes(installed)
+        assert ('const MC_FRONTEND_VERSION="' + version + '";').encode() in served
+        assert b"__MC_MANIFEST_VERSION__" not in served
     async with client.get(BRAND_RESOURCE + "?v=header") as response:
         assert response.status == 200
         assert response.content_type == "image/png"

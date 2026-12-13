@@ -157,9 +157,29 @@ class PackageTest(unittest.TestCase):
             )
 
     def test_frontend_registration_uses_manifest_version(self):
+        from tempfile import TemporaryDirectory
+        from shutil import copy2
+        from scripts.dev import frontend_bytes
+
         manifest = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf8"))
-        cards = (COMPONENT / "frontend/robotix-multicharge.js").read_text(encoding="utf8")
-        self.assertIn('const MC_FRONTEND_VERSION="' + manifest['version'] + '";', cards)
+        rendered = frontend_bytes()
+        self.assertIn(('const MC_FRONTEND_VERSION="' + manifest["version"] + '";').encode(), rendered)
+        self.assertNotIn(b"__MC_MANIFEST_VERSION__", rendered)
+        with TemporaryDirectory() as directory:
+            component = Path(directory)
+            (component / "frontend").mkdir()
+            copy2(COMPONENT / "const.py", component / "const.py")
+            script = component / "frontend" / "robotix-multicharge.js"
+            copy2(COMPONENT / "frontend" / script.name, script)
+            # Changing ONLY the manifest must change the served version.
+            (component / "manifest.json").write_text(json.dumps({**manifest, "version": "99.2.3"}))
+            changed = frontend_bytes(component)
+            self.assertEqual(changed, rendered.replace(
+                ('const MC_FRONTEND_VERSION="' + manifest["version"] + '";').encode(),
+                b'const MC_FRONTEND_VERSION="99.2.3";', 1))
+            script.write_bytes(script.read_bytes().replace(b"__MC_MANIFEST_VERSION__", b'"0.0.0"'))
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                frontend_bytes(component)
 
     def test_manifest_is_standalone(self):
         from unittest.mock import patch
