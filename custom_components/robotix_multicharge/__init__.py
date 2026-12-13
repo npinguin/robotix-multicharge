@@ -36,7 +36,7 @@ from .source_evidence import (
 from .plan_query import register_plan_query
 from .command_query import register_command_query, register_settings_query, apply_pending_configuration
 from .history import reconcile_power_bindings
-from .execution import _assert_safe_yaml_ui_commit
+from .execution import _assert_safe_expert_import, _assert_safe_yaml_ui_commit
 from .frontend import (
     async_register_frontend, reconcile_frontend, register_sidebar_panel,
     unregister_sidebar_panel,
@@ -44,6 +44,56 @@ from .frontend import (
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = ["sensor", "button", "select", "number", "datetime", "text", "binary_sensor"]
+
+
+def _file_update_receipt(runtime, entry):
+    receipt = runtime._file_adoption
+    if receipt is not None and entry.data != receipt["candidate_data"]:
+        # Another authoritative update superseded this transaction.
+        runtime._file_adoption = None
+        return None
+    return receipt
+
+
+def _assert_current_configuration_update(runtime, entry, changed):
+    if entry.data.get("source") in ("yaml", "json"):
+        receipt = _file_update_receipt(runtime, entry)
+        _assert_safe_expert_import(
+            runtime, changed,
+            source_changed=(receipt is not None and
+                            receipt["previous_data"].get("source") != entry.data.get("source")),
+        )
+    else:
+        _assert_safe_yaml_ui_commit(runtime, changed)
+
+
+def _defer_or_restore_configuration(hass, entry, runtime, changed):
+    """Keep the one applied owner; only UI-owned Saves use automatic retry."""
+    if effective_configuration(entry) != changed:
+        return
+    original = runtime.configuration
+    if entry.data.get("source") in ("yaml", "json"):
+        receipt = _file_update_receipt(runtime, entry)
+        # Native file import owns its input, never a UI pending-settings retry.
+        # Keep unrelated display options changed while the handover was pending.
+        config_keys = ("configuration", "pending_configuration")
+        options = {k: v for k, v in entry.options.items() if k not in config_keys}
+        if receipt is not None:
+            data = receipt["previous_data"]
+            options.update({k: v for k, v in receipt["previous_options"].items()
+                            if k in config_keys})
+        else:
+            data = {**entry.data, "configuration": original}
+        runtime._file_adoption = None
+        hass.config_entries.async_update_entry(entry, data=data, options=options)
+        runtime.reconcile_file_source(entry)
+        _LOGGER.error("MultiCharge file adoption not applied; previous authority retained; reimport the file explicitly")
+        runtime.notify()
+    else:
+        hass.config_entries.async_update_entry(entry, options={
+            **entry.options, "configuration": original,
+            "pending_configuration": entry.options.get("pending_configuration") or changed,
+        })
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -58,9 +108,14 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
         except (KeyError, ValueError):
             _LOGGER.error("MultiCharge updated configuration failed validation")
             return
-        if existing.configuration == changed:
+        receipt = _file_update_receipt(existing, entry)
+        if receipt is not None and receipt["applying"]:
+            return  # One native reload owns this handover.
+        if existing.configuration == changed and receipt is None:
+            existing.reconcile_file_source(entry)
             return  # identical Save is not a physical reload
-        if (is_plan_presentation_only_change(existing.configuration, changed)
+        if (existing.configuration == changed
+                or is_plan_presentation_only_change(existing.configuration, changed)
                 or is_in_place_runtime_preference_change(existing.configuration, changed)):
             # Existing device preferences (including qualified idle-only rebind)
             # must not reload and STOP unrelated active charging hardware.
@@ -69,15 +124,14 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
             async with existing.executor._lock:
                 if effective_configuration(entry) != changed or not existing.active:
                     return
-                if entry.data.get("source") not in ("yaml", "json"):
-                    try:
-                        _assert_safe_yaml_ui_commit(existing, changed)
-                    except ValueError:
-                        hass.config_entries.async_update_entry(entry, options={
-                            **entry.options, "configuration": original,
-                            "pending_configuration": entry.options.get("pending_configuration") or changed,
-                        })
-                        return
+                if existing.configuration == changed and _file_update_receipt(existing, entry) is None:
+                    existing.reconcile_file_source(entry)
+                    return
+                try:
+                    _assert_current_configuration_update(existing, entry, changed)
+                except ValueError:
+                    _defer_or_restore_configuration(hass, entry, existing, changed)
+                    return
                 # New source epochs are applied at their real boundary. The
                 # old active sessions and historical meter IDs stay intact.
                 prior = existing.energy_bindings
@@ -89,17 +143,13 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                     existing.energy_bindings = bindings
                     if not await existing.persist_control_state():
                         existing.energy_bindings = prior
-                        if effective_configuration(entry) == changed:
-                            hass.config_entries.async_update_entry(entry, options={
-                                **entry.options, "configuration": original,
-                                "pending_configuration": entry.options.get("pending_configuration") or changed,
-                            })
+                        _defer_or_restore_configuration(hass, entry, existing, changed)
                         return
                     superseded = effective_configuration(entry) != changed
                     unsafe = False
-                    if not superseded and entry.data.get("source") not in ("yaml", "json"):
+                    if not superseded:
                         try:
-                            _assert_safe_yaml_ui_commit(existing, changed)
+                            _assert_current_configuration_update(existing, entry, changed)
                         except ValueError:
                             unsafe = True
                     if superseded or unsafe:
@@ -108,13 +158,12 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                         existing.energy_bindings = prior
                         if not await existing.persist_control_state():
                             existing.executor._persistence_verified = False
-                        if unsafe and effective_configuration(entry) == changed:
-                            hass.config_entries.async_update_entry(entry, options={
-                                **entry.options, "configuration": original,
-                                "pending_configuration": entry.options.get("pending_configuration") or changed,
-                            })
+                        if unsafe:
+                            _defer_or_restore_configuration(hass, entry, existing, changed)
                         return
                 existing.configuration = changed
+                existing._file_adoption = None
+                existing.reconcile_file_source(entry)
                 if bindings != prior:
                     existing.resubscribe_sources()
                 existing.refresh()
@@ -136,17 +185,35 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                     if device is not None:
                         registry.async_update_device(device.id, name=row["name"])
             return
-    if not await hass.config_entries.async_reload(entry.entry_id):
-        _LOGGER.error("MultiCharge options saved but safe integration reload failed")
-        # If HA refused unload, the old runtime still owns its original
-        # output. Preserve the saved edit and retry from ordinary supervision.
-        if (existing is not None and existing.active
-                and hass.data.get(DOMAIN, {}).get(entry.entry_id) is existing
-                and effective_configuration(entry) == changed):
-            hass.config_entries.async_update_entry(entry, options={
-                **entry.options, "configuration": existing.configuration,
-                "pending_configuration": changed,
-            })
+    if existing is not None and entry.data.get("source") in ("yaml", "json"):
+        async with existing.executor._lock:
+            if effective_configuration(entry) != changed or not existing.active:
+                return
+            receipt = _file_update_receipt(existing, entry)
+            if receipt is not None and receipt["applying"]:
+                return
+            try:
+                _assert_current_configuration_update(existing, entry, changed)
+            except ValueError:
+                _defer_or_restore_configuration(hass, entry, existing, changed)
+                return
+            if receipt is not None:
+                receipt["applying"] = True
+            existing.executor.begin_shutdown()
+    reloaded = False
+    try:
+        reloaded = await hass.config_entries.async_reload(entry.entry_id)
+    finally:
+        if not reloaded:
+            _LOGGER.error("MultiCharge options saved but safe integration reload failed")
+            # If HA refused unload, the original runtime still owns the
+            # output. Restore a file handover or defer a native UI Save.
+            if (existing is not None and existing.active
+                    and hass.data.get(DOMAIN, {}).get(entry.entry_id) is existing):
+                async with existing.executor._lock:
+                    if entry.data.get("source") in ("yaml", "json"):
+                        existing.executor.cancel_shutdown()
+                    _defer_or_restore_configuration(hass, entry, existing, changed)
 
 CONFIG_SCHEMA = vol.Schema({vol.Optional(DOMAIN): dict}, extra=vol.ALLOW_EXTRA)
 
@@ -159,7 +226,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await async_register_frontend(hass)
     # An imported YAML-owned entry must never silently replay a historic
     # persisted configuration if its authoritative YAML was removed.
-    hass.data[f"{DOMAIN}_source_present"] = DOMAIN in config
+    hass.data[f"{DOMAIN}_file_source"] = None
     if DOMAIN not in config:
         return True
     try:
@@ -169,15 +236,19 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     except ValueError as exc:
         _LOGGER.error("MultiCharge YAML configuration rejected: %s", exc)
         return False
-    # Defer the import until HA has finished the component setup lock.
-    # Awaiting an import which itself sets up this integration can deadlock
-    # startup. The one native Config Entry remains the only authority.
-    hass.async_create_task(hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": config_entries.SOURCE_IMPORT,
-                 "expert_format": "json" if direct_json else "yaml"},
-        data=checked,
-    ))
+    expert_format = "json" if direct_json else "yaml"
+    hass.data[f"{DOMAIN}_file_source"] = (expert_format, checked)
+    # A previously file-owned entry must first restore the original writer
+    # and reconcile its physical state. Its setup schedules the one import
+    # if needed. Other imports retain the existing deferred bootstrap.
+    if not any(entry.data.get("source") in ("yaml", "json")
+               for entry in hass.config_entries.async_entries(DOMAIN)):
+        hass.async_create_task(hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_IMPORT,
+                     "expert_format": expert_format},
+            data=checked,
+        ))
     return True
 
 
@@ -212,7 +283,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Expose only truthful configuration-status entities in this bootstrap."""
     setup_started = perf_counter()
     if (entry.data.get("source") in ("yaml", "json")
-            and not hass.data.get(f"{DOMAIN}_source_present", False)):
+            and hass.data.get(f"{DOMAIN}_file_source") is None):
         _LOGGER.error("MultiCharge expert source missing; previous settings are NOT resumed")
         return False
     validation_started = perf_counter()
@@ -224,6 +295,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     validation_elapsed = perf_counter() - validation_started
     initialization_started = perf_counter()
     runtime = MultiChargeRuntime(hass, cfg)
+    runtime.reconcile_file_source(entry)
     runtime._record_duration("setup_configuration_validation", validation_elapsed)
     runtime._record_performance("setup_runtime_init", initialization_started)
     runtime.statistics_namespace = entry.entry_id
@@ -458,6 +530,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await runtime.executor.supervise()
     runtime._record_performance("setup_supervision", supervisor_started)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    if runtime._file_adoption is not None:
+        # A startup file adoption may have committed while platform setup
+        # awaited native HA. Reuse the ordinary listener once after setup.
+        hass.async_create_task(_async_options_updated(hass, entry))
+    elif not runtime.file_source_verified:
+        # Never resume old grants while the current file differs. The
+        # original runtime has restored receipts and attempted protective STOP.
+        # This is one import attempt per explicit setup, not a retry loop.
+        captured = hass.data.get(f"{DOMAIN}_file_source")
+        if captured is not None:
+            async def import_current_file():
+                try:
+                    await hass.config_entries.flow.async_init(
+                        DOMAIN, context={"source": config_entries.SOURCE_IMPORT,
+                                         "expert_format": captured[0]}, data=captured[1],
+                    )
+                except ValueError as exc:
+                    _LOGGER.error("MultiCharge current file not applied: %s", exc)
+            hass.async_create_task(import_current_file())
     if price_source or entry.options.get("pending_configuration") is not None:
         on_source_change()
     refresh_finance()

@@ -1,16 +1,17 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.50",
+  "expected_tag": "v0.1.51",
   "qualification_level": "FULLY_QUALIFIED_TEST",
   "precompile": false,
-  "qualification_scope": "Complete standalone frontend software-identity and TEST qualification consistency correction, building on the fully qualified v0.1.49 reliability batch. One manifest version determines native registration, served card/panel JavaScript, and qualification inputs. Existing source preflight, exact artifact, native HA, browser upgrade/coexistence, backup/restore and publication gates use coherent version and rollback evidence. Preserve all prior MultiCharge functionality, native identities, settings, histories, electrical safety and independence. No additional dependencies or runtime services.",
-  "limitations": "Standing owner TEST authorization of 11 December 2026 and 13 December request for structural correction apply to the entire candidate; qualification level is intended, not a passed result. TEST prerelease only, not STABLE or physical commissioning approval. Actual installed native provider and independent consumer acceptance, expert Save/reopen/reboot, target HA 2026.12 and Safari/iPad, physical START/STOP/current readback, financial reconciliation, Recorder/Store performance and endurance remain field acceptance where not established by the applicable candidate tests. Restore matching native pre-upgrade HA backup with exact v0.1.49; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Complete standalone configuration authority and remaining evidenced engineering closure batch (#1, #17, #63). Correct file/native ownership handover against current applied and saved Config Entry, preserve stable identities, pending intent and original recovery writer on startup or failed adoption. Publish the exact planner-owned applied binding envelope receipt in both existing native plan interfaces with optional controller/configuration scope validation, explicit stale/changed/invalid/missing states, native phase/circuit constraints and no new electrical authorization. Qualify actual HA 2026.12 target with matching test fixtures, exact shipped artifact and verified predecessor tag/ZIP. Preserve existing functionality, electrical safety, histories and standalone dependencies.",
+  "limitations": "Development candidate; no passed qualification asserted. TEST prerelease only, not STABLE or physical commissioning. Receipt is scalar planner input evidence, never combined site phase/circuit permission or a physical command. Actual Energy/Mobility consumption and coordinated combined bounds, installed native provider and independent consumer acceptance, expert Save/reopen/reboot, Safari/iPad, physical START/STOP/current readback, financial reconciliation, Recorder/Store performance and endurance remain separate acceptance where not established by candidate tests. Restore matching native pre-upgrade HA backup with exact v0.1.50; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.49",
-    "source_sha": "2fa034896a34f18297f236b1b95b9e78b4d354ed",
-    "artifact": "robotix_multicharge-0.1.49.zip",
-    "sha256": "8d3b1dc583e4f8eb5cbd451c882ece2228a253aaf73671eab3d2307e99e85618",
-    "scope": "Verify the published predecessor ZIP against its recorded SHA256, then execute the existing predecessor/candidate native HA Core backup, startup restore, configuration and control checkpoint readback, receipt preservation and forward recovery. No code-only downgrade or live-state merging."
-  }
+    "tag": "v0.1.50",
+    "source_sha": "858d7b98c443e2feb1529311fab08ce6c0118082",
+    "artifact": "robotix_multicharge-0.1.50.zip",
+    "sha256": "94843e9ccefe5e60404446b815a3ebb701e46d2b8af0a797777edf6df361deab",
+    "scope": "Verify the actual published predecessor Git tag source and ZIP SHA256, then execute existing exact predecessor/candidate native HA Core backup, startup restore, configuration/control checkpoint readback, receipt preservation and forward recovery. No code-only downgrade or live-state merging."
+  },
+  "qualification_ha_version": "2026.12.2"
 }

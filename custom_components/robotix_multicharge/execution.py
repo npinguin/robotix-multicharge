@@ -19,7 +19,7 @@ from .source_evidence import (
     Evidence, binding, connection, intervals, native_connection_matches, native_connection_origin, number,
     soc_with_health, session_status,
 )
-from .configuration import (plan_authority_unchanged, charger_activation_reason,
+from .configuration import (configuration_revision, plan_authority_unchanged, charger_activation_reason,
                             charger_is_active, charger_operating_grid,
                             is_plan_presentation_only_change, is_in_place_runtime_preference_change)
 from .const import (DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, MIN_AC_CURRENT_A,
@@ -817,6 +817,8 @@ class NativeSwitchExecutor:
 
     def automatic_demand_blocker(self, charger_id, asset_id=None):
         """Explain executor-owned holds without exposing its command registries."""
+        if not getattr(self.runtime, "file_source_verified", True):
+            return "FILE_SOURCE_NOT_APPLIED"
         if charger_id in self._paused:
             return "USER_PAUSED"
         if self._sessions.get(charger_id, {}).get("manual_mode") is not None:
@@ -839,7 +841,7 @@ class NativeSwitchExecutor:
         if quarter < at:
             quarter += timedelta(minutes=15)
         result = {}
-        if self._stopped or self._draining or not self._persistence_verified:
+        if self._stopped or self._admission_block_reason or not self._persistence_verified:
             return result
         for uid, record in self._accepted.items():
             session = self._sessions.get(uid)
@@ -1046,8 +1048,8 @@ class NativeSwitchExecutor:
             minimum_current = grid[0] if grid else charger.get("min_current_a")
             if self._stopped:
                 reason = "INTEGRATION_UNLOADED"
-            elif self._draining:
-                reason = "INTEGRATION_UNLOADING"
+            elif self._admission_block_reason:
+                reason = self._admission_block_reason
             elif not self._persistence_verified:
                 reason = "CONTROL_STATE_UNVERIFIED"
             elif charger.get("kind") not in ("on_off", "variable_current"):
@@ -1077,8 +1079,8 @@ class NativeSwitchExecutor:
                 manual_reason = "MANUAL_ONE_OFF_REQUIRES_UNASSIGNED_CHARGER"
             elif self._stopped:
                 manual_reason = "INTEGRATION_UNLOADED"
-            elif self._draining:
-                manual_reason = "INTEGRATION_UNLOADING"
+            elif self._admission_block_reason:
+                manual_reason = self._admission_block_reason
             elif not self._persistence_verified:
                 manual_reason = "CONTROL_STATE_UNVERIFIED"
             elif charger_activation_reason(charger):
@@ -1133,16 +1135,16 @@ class NativeSwitchExecutor:
                 "resident_duration_default_minutes": DEFAULT_MANUAL_DURATION_MINUTES,
                 "resident_start_allowed": "READY" in resident_goals.values(),
                 "resident_adjust_allowed": bool(stop_allowed and control == "Manual" and
-                    self._sessions.get(uid, {}).get("resident_override") and not self._draining),
+                    self._sessions.get(uid, {}).get("resident_override") and not self._admission_block_reason),
                 "resident_adjust_goal_reasons": self._resident_adjust_goal_reasons(charger, at),
                 "resident_remaining": self._resident_remaining(uid, at),
-                "auto_allowed": stop_allowed and not self._draining and self._persistence_verified and uid not in self._quarantine and uid not in self._interrupted_sessions,
+                "auto_allowed": stop_allowed and not self._admission_block_reason and self._persistence_verified and uid not in self._quarantine and uid not in self._interrupted_sessions,
                 "manual_goal_reasons": goals,
                 "paused": uid in self._paused,
                 "pause_allowed": stop_allowed and uid not in self._paused
                     and self._persistence_verified,
                 "resume_allowed": stop_allowed and uid in self._paused
-                    and not self._draining and uid not in self._quarantine and self._persistence_verified,
+                    and not self._admission_block_reason and uid not in self._quarantine and self._persistence_verified,
                 "manual_one_off_allowed": manual_reason is None,
                 "manual_one_off_reason": manual_reason or "READY",
                 "start_allowed": reason is None and uid not in self._quarantine,
@@ -1392,7 +1394,9 @@ class NativeSwitchExecutor:
 
     def _resident_start_reason(self, charger, at, request):
         """Same resident admission preflight for projection and locked default."""
-        if self._stopped or self._draining or not self._persistence_verified:
+        if self._admission_block_reason:
+            return self._admission_block_reason
+        if self._stopped or not self._persistence_verified:
             return "CONTROL_STATE_UNVERIFIED"
         activation = charger_activation_reason(charger)
         if activation:
@@ -1507,8 +1511,8 @@ class NativeSwitchExecutor:
         resident, manual_request = self._manual_goal(manual_request)
         cfg = self.runtime.configuration
         ctl = cfg["controller"]
-        if self._draining:
-            return "INTEGRATION_UNLOADING"
+        if self._admission_block_reason:
+            return self._admission_block_reason
         if not self._persistence_verified:
             return "CONTROL_STATE_UNVERIFIED"
         interrupted = self._interrupted_sessions.get(charger["id"])
@@ -1835,7 +1839,10 @@ class NativeSwitchExecutor:
         cap = ctl.get("max_power_kw")
         selected = ctl.get("binding_entity") or ctl.get("site_power_entity")
         if selected:
-            envelope, quality = binding(self.runtime.hass, selected, at)
+            envelope, quality = binding(
+                self.runtime.hass, selected, at, controller_id=ctl["id"],
+                configuration_revision=configuration_revision(self.runtime.configuration),
+            )
             if envelope is None or quality != "OK":
                 return None, "BINDING_CAPACITY_UNAVAILABLE"
             until = at + timedelta(seconds=30)
@@ -2819,7 +2826,7 @@ class NativeSwitchExecutor:
 
     def _grant_is_current(self, slot, at):
         """Recheck grant after waiting for the native writer lock."""
-        if (self._draining or slot is None or self._grant_configuration is None
+        if (self._admission_block_reason or slot is None or self._grant_configuration is None
                 or self._grants.get(slot.charger_uid) != slot
                 or not slot.start <= at < slot.end):
             return False
@@ -2828,6 +2835,18 @@ class NativeSwitchExecutor:
         if not (assessment and assessment.plan.revision == self._grant_plan_revision
                 and plan_authority_unchanged(self._grant_configuration, current)):
             return False
+        selected = current["controller"].get("binding_entity") or current["controller"].get("site_power_entity")
+        if selected:
+            captured = self.runtime._plan_binding
+            if (captured is None or captured[2] != selected or captured[3] is None
+                    or captured[5] is not assessment.plan):
+                return False
+            envelope, _ = binding(
+                self.runtime.hass, selected, at, controller_id=current["controller"]["id"],
+                configuration_revision=configuration_revision(current),
+            )
+            if envelope != captured[3]:
+                return False
         return self._slot_tariff_is_current(slot, at, self._grant_prices)
 
     def _slot_tariff_is_current(self, slot, at, prices):
@@ -2889,7 +2908,7 @@ class NativeSwitchExecutor:
                 or not session or session.get("asset_id") != slot.asset_uid
                 or session.get("manual_mode") is not None
                 or uid in self._paused or uid in self._quarantine
-                or not self._persistence_verified or self._stopped or self._draining):
+                or not self._persistence_verified or self._stopped or self._admission_block_reason):
             return False
         if self.runtime.configuration["controller"].get("mode") not in (
             "Automatic", "Economy", "Solar", "Ready By",
@@ -2912,7 +2931,7 @@ class NativeSwitchExecutor:
         The original forecast and minimum reservations are never rewritten.
         No unplanned START, separate scheduler, or delayed safety intervention.
         """
-        if (self._stopped or self._draining or self._supervising or self._regulating
+        if (self._stopped or self._admission_block_reason or self._supervising or self._regulating
                 or not self._accepted or not self._power_adjustment_due()):
             return
         slots = {
@@ -2987,7 +3006,7 @@ class NativeSwitchExecutor:
         replays an accepted command after boot.
         """
         mode = self.runtime.configuration["controller"]["mode"]
-        if (self._stopped or self._draining or not self._persistence_verified
+        if (self._stopped or self._admission_block_reason or not self._persistence_verified
                 or mode not in ("Automatic", "Economy", "Solar", "Ready By")):
             return
         if self._last_advance == quarter_start:
@@ -3188,6 +3207,8 @@ class NativeSwitchExecutor:
 
     def _active_safety(self, charger, at, *, candidate_slot=None):
         """One safety decision, shared by normal supervision and pending-command events."""
+        if not getattr(self.runtime, "file_source_verified", True):
+            return True, None, "FILE_SOURCE_NOT_APPLIED"
         cfg = self.runtime.configuration
         mode = cfg["controller"]["mode"]
         uid = charger["id"]
@@ -3517,10 +3538,20 @@ class NativeSwitchExecutor:
         finally:
             self._supervising = False
 
-    async def shutdown(self):
-        """Revoke admission before verifying every owned output for unload."""
+    @property
+    def _admission_block_reason(self):
+        if not getattr(self.runtime, "file_source_verified", True):
+            return "FILE_SOURCE_NOT_APPLIED"
+        return "INTEGRATION_UNLOADING" if self._draining else None
+
+    def begin_shutdown(self):
+        """Revoke admission at the existing physical lifecycle boundary."""
         self._draining = True
         self._grants.clear()
+
+    async def shutdown(self):
+        """Revoke admission before verifying every owned output for unload."""
+        self.begin_shutdown()
         stopped = False
         try:
             stopped = await self._stop_owned_for_shutdown()
@@ -3931,8 +3962,8 @@ class NativeSwitchExecutor:
                     manual_request = {"_resident": True, "duration_minutes": DEFAULT_MANUAL_DURATION_MINUTES}
             if self._stopped:
                 return result("rejected", "INTEGRATION_UNLOADED")
-            if self._draining and action not in ("stop", "pause"):
-                return result("rejected", "INTEGRATION_UNLOADING")
+            if self._admission_block_reason and action not in ("stop", "pause"):
+                return result("rejected", self._admission_block_reason)
             if action != "stop" and not self._persistence_verified:
                 return result("rejected", "CONTROL_STATE_UNVERIFIED")
             if charger.get("kind") not in ("on_off", "variable_current"):

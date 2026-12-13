@@ -79,6 +79,7 @@ const MC_REASONS={
   MANUAL_START_REQUIRES_FORCE_CHARGE:"Select Force Charge",
   CONTROL_STATE_UNVERIFIED:"Control state unverified",
   INTEGRATION_UNLOADING:"Integration restarting",
+  FILE_SOURCE_NOT_APPLIED:"Current configuration file not applied",
   ENABLED_WAITING_FOR_VEHICLE:"Waiting for vehicle",
   PREVIOUS_COMMAND_UNCONFIRMED:"Previous command unresolved",
   UNRESOLVED_PREVIOUS_CHARGE_INTENT:"Previous command unresolved",

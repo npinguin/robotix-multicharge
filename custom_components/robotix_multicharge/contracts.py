@@ -67,12 +67,17 @@ class PowerEnvelope:
     valid_until: datetime
     authority: Literal["advisory", "binding"]
     slots: tuple[PowerLimitSlot, ...]
+    controller_id: str | None = None
+    configuration_revision: str | None = None
 
     def __post_init__(self) -> None:
         _interval(self.issued_at, self.valid_until)
         if (not isinstance(self.provider_id, str) or not self.provider_id.strip()
                 or not isinstance(self.revision, str) or not self.revision.strip()):
             raise ValueError("provider identity and revision required")
+        for scope in (self.controller_id, self.configuration_revision):
+            if scope is not None and (not isinstance(scope, str) or not scope.strip()):
+                raise ValueError("invalid binding scope")
         if self.authority not in ("advisory", "binding"):
             raise ValueError("invalid envelope authority")
         if any(slot.end > self.valid_until for slot in self.slots):

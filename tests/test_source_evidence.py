@@ -775,6 +775,16 @@ class EvidenceTests(unittest.TestCase):
         envelope, status = binding(obj, "sensor.binding", NOW)
         self.assertEqual(status, "OK")
         self.assertEqual(envelope.slots[0].max_charging_kw, 0)
+        scoped = hass({"sensor.binding": state("active", **{
+            **attrs, "controller_id": "home", "configuration_revision": "cfg-1",
+        })})
+        self.assertEqual(binding(scoped, "sensor.binding", NOW, controller_id="home",
+                                 configuration_revision="cfg-1")[1], "OK")
+        for kwargs in ({"controller_id": "other"}, {"configuration_revision": "cfg-2"}):
+            self.assertEqual(binding(scoped, "sensor.binding", NOW, **kwargs),
+                             (None, "ENVELOPE_SCOPE_MISMATCH"))
+        self.assertIsNone(envelope.controller_id)
+        self.assertIsNone(envelope.configuration_revision)
         bad = hass({"sensor.binding": state(
             "active", **{**attrs, "authority": "advisory"}
         )})

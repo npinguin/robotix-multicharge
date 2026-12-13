@@ -158,6 +158,7 @@ def build_diagnostics(runtime, entry, captured_at=None):
                                         if isinstance(getattr(entry, "created_at", None), datetime)
                                         else None),
             "configuration_pending": pending,
+            "file_source_verified": runtime.file_source_verified,
         },
         "controller": {
             "id": _alias(cfg["controller"]["id"]),

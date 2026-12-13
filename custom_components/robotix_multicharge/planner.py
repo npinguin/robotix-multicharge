@@ -1007,6 +1007,7 @@ def compile_plan(
     allocations.sort(key=lambda s: (s.start, s.charger_uid))
     signature = "|".join((
         controller.uid, mode,
+        *((repr(binding),) if binding is not None else ()),
         *(f"locked:{s.charger_uid}:{s.start.isoformat()}:{s.power_kw}:{s.current_a}"
           for s in reserved_slots),
         *(

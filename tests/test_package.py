@@ -190,6 +190,7 @@ class PackageTest(unittest.TestCase):
         for change in (
                 {"expected_tag": "v0.0.0"}, {"qualification_level": "BASIC_TEST"},
                 {"distribution": "private"}, {"status": "HOLD"}, {"precompile": True},
+                {"qualification_ha_version": "latest"}, {"qualification_ha_version": "2026.12.0b1"},
                 {"rollback_evidence": {**request["rollback_evidence"], "sha256": "unknown"}},
                 {"rollback_evidence": {**request["rollback_evidence"], "source_sha": "unknown"}},
                 {"rollback_evidence": {**request["rollback_evidence"], "artifact": "other.zip"}},
@@ -200,6 +201,19 @@ class PackageTest(unittest.TestCase):
             with self.subTest(change=change):
                 with self.assertRaises(ValueError):
                     validate_test_request(manifest, {**deepcopy(request), **change})
+
+    def test_rollback_source_rejects_moved_or_missing_git_tag(self):
+        from scripts.dev import test_request, verify_rollback_source
+
+        rollback = test_request()["rollback_evidence"]
+        sha, ref = rollback["source_sha"], "refs/tags/" + rollback["tag"]
+        verify_rollback_source(rollback, f"{sha}\t{ref}\n")
+        verify_rollback_source(rollback, f"{'a' * 40}\t{ref}\n{sha}\t{ref}^{{}}\n")
+        for refs in ("", f"{'0' * 40}\t{ref}\n", f"{sha}\t{ref}^{{}}\n",
+                     f"{sha}\t{ref}\n{'0' * 40}\t{ref}^{{}}\n"):
+            with self.subTest(refs=refs):
+                with self.assertRaises(ValueError):
+                    verify_rollback_source(rollback, refs)
 
     def test_manifest_is_standalone(self):
         from unittest.mock import patch

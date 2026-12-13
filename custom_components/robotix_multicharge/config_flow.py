@@ -15,7 +15,7 @@ from homeassistant.helpers import selector
 from .configuration import (
     charger_is_active,
     default_configuration,
-    validate_configuration, configuration_revision, saved_configuration,
+    validate_configuration, configuration_revision, effective_configuration, saved_configuration,
     apply_new_asset_defaults, apply_new_charger_defaults, apply_new_import_defaults,
     energy_dashboard_suggestions,
     assert_expert_authority_change,
@@ -611,56 +611,106 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if expert_format not in ("yaml", "json"):
             raise ValueError("Unsupported expert configuration format")
         entries = self._async_current_entries()
-        # Reuse persisted creation preferences on unchanged file import.
-        # An existing profile is never initialized again on reboot.
-        prior = entries[0].data.get("configuration", {}) if entries else {"assets": []}
-        cfg = apply_new_import_defaults(prior, cfg, site_time_zone=self.hass.config.time_zone)
-        if entries:
-            # An existing setup can adopt expert YAML without deleting/readding
-            # the HA Config Entry: this preserves its entry ID, logical devices,
-            # registry identities, Recorder history and physical replay store.
-            entry = entries[0]
-            existing_runtime = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
-            if existing_runtime is not None:
-                _assert_safe_expert_import(
-                    existing_runtime, cfg,
-                    source_changed=entry.data.get("source") != expert_format,
-                )
-            elif entry.data.get("configuration") != cfg or (
-                    entry.data.get("source") != expert_format):
-                # An unloaded Config Entry cannot prove that any formerly or
-                # newly owned commissioned Charger is physically idle. Refuse a
-                # structural import rather than mutating its command owner.
-                old_chargers = entry.data.get("configuration", {}).get(
-                    "chargers", []
-                )
-                if any(
-                    charger_is_active(row)
-                    for row in [*old_chargers, *cfg["chargers"]]
-                ):
-                    raise ValueError(
-                        "EXPERT_IMPORT_REQUIRES_LOADED_VERIFIED_CHARGERS"
-                    )
-            next_data = {"source": expert_format, "configuration": cfg}
+        captured = (expert_format, cfg)
+        source_key = f"{DOMAIN}_file_source"
+        if not entries:
+            self.hass.data[source_key] = captured
+            cfg = apply_new_import_defaults(
+                {"assets": []}, cfg, site_time_zone=self.hass.config.time_zone,
+            )
+            return self.async_create_entry(
+                title=NAME, data={"source": expert_format, "configuration": cfg}
+            )
+
+        entry = entries[0]
+        runtime = self.hass.data.get(DOMAIN, {}).get(entry.entry_id)
+
+        def adopt():
+            # Read both authorities inside the existing command/settings lock.
+            # Initial entry.data can predate years of native Options edits.
+            applied = effective_configuration(entry)
+            saved = saved_configuration(entry)
+            proposed = apply_new_import_defaults(
+                saved, cfg, site_time_zone=self.hass.config.time_zone,
+            )
+            next_data = {"source": expert_format, "configuration": proposed}
             next_options = {
                 key: value for key, value in entry.options.items()
                 if key not in ("configuration", "pending_configuration")
             }
-            if (entry.data != next_data or entry.options != next_options):
+            if runtime is not None and runtime._file_adoption is not None:
+                raise ValueError("FILE_ADOPTION_IN_PROGRESS")
+            if entry.data.get("source") in ("yaml", "json"):
+                self.hass.data[source_key] = captured
+                if runtime is not None:
+                    was_verified = runtime.file_source_verified
+                    runtime.reconcile_file_source(entry)
+                    if was_verified != runtime.file_source_verified:
+                        runtime.refresh()
+                    else:
+                        runtime.notify()
+            if proposed["controller"]["id"] != applied["controller"]["id"]:
+                raise ValueError("CONTROLLER_ID_IMMUTABLE")
+            if entry.data == next_data and entry.options == next_options:
+                return self.async_abort(reason="already_configured")
+            if (entry.options.get("pending_configuration") is not None
+                    and entry.data.get("source") not in ("yaml", "json")
+                    and proposed != saved):
+                raise ValueError("PENDING_SETTINGS_MUST_BE_RESOLVED_BEFORE_FILE_ADOPTION")
+            if (self.hass.config_entries.async_get_entry(entry.entry_id) is not entry
+                    or self.hass.data.get(DOMAIN, {}).get(entry.entry_id) is not runtime):
+                raise ValueError("STALE_SETTINGS_REFRESH")
+            if runtime is not None:
+                if not runtime.active or runtime.configuration != applied:
+                    raise ValueError("STALE_SETTINGS_REFRESH")
+                _assert_safe_expert_import(
+                    runtime, proposed,
+                    source_changed=entry.data.get("source") != expert_format,
+                )
+            elif any(charger_is_active(row) for row in (
+                    *applied["chargers"], *saved["chargers"], *proposed["chargers"])):
+                # An unloaded entry cannot establish idle/readback for a
+                # currently applied, pending, or proposed physical owner.
+                raise ValueError("EXPERT_IMPORT_REQUIRES_LOADED_VERIFIED_CHARGERS")
+            previous_capture = self.hass.data.get(source_key)
+            self.hass.data[source_key] = captured
+            if runtime is not None:
+                runtime._file_adoption = {
+                    "previous_data": deepcopy(dict(entry.data)),
+                    "previous_options": deepcopy(dict(entry.options)),
+                    "candidate_data": deepcopy(next_data),
+                    "applying": False,
+                }
+            try:
                 self.hass.config_entries.async_update_entry(
                     entry, data=next_data, options=next_options
                 )
-                # Loaded entries already have the canonical update listener.
-                # Do not request a second reload/STOP on the same live charger.
-                if entry.entry_id not in self.hass.data.get(DOMAIN, {}):
-                    self.hass.async_create_task(
-                        self.hass.config_entries.async_reload(entry.entry_id)
-                    )
-                return self.async_abort(reason="configuration_updated")
-            return self.async_abort(reason="already_configured")
-        return self.async_create_entry(
-            title=NAME, data={"source": expert_format, "configuration": cfg}
-        )
+            except Exception:
+                self.hass.data[source_key] = previous_capture
+                if runtime is not None:
+                    runtime._file_adoption = None
+                    runtime.reconcile_file_source(entry)
+                raise
+            if runtime is not None:
+                runtime.file_source_verified = False
+                runtime.executor._grants.clear()
+                runtime.notify()
+            if runtime is None:
+                self.hass.async_create_task(
+                    self.hass.config_entries.async_reload(entry.entry_id)
+                )
+            return self.async_abort(reason="configuration_updated")
+
+        if runtime is None:
+            return adopt()
+        try:
+            async with runtime.executor._lock:
+                return adopt()
+        finally:
+            # A rejected changed file still leaves the original writer
+            # responsible for protective STOP, not new admission.
+            if not runtime.file_source_verified and runtime._file_adoption is None:
+                self.hass.async_create_task(runtime.executor.supervise())
 
 
 class RobotixMultiChargeOptionsFlow(config_entries.OptionsFlow):

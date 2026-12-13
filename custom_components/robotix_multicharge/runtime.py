@@ -14,13 +14,13 @@ from time import perf_counter, monotonic
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
 
-from .const import (DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
+from .const import (DOMAIN, DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
                     DEFAULT_OPPORTUNISTIC_KIND, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V)
 from .contracts import ChargeDemand, PowerEnvelope, PowerLimitSlot
 from .configuration import (
     configuration_revision, PLAN_COLORS, forecast_tariff_source, charger_is_active,
-    controller_from_configuration, charger_from_configuration,
+    controller_from_configuration, charger_from_configuration, file_source_matches,
 )
 from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_recurring_ready_by
 from .source_evidence import (
@@ -101,6 +101,7 @@ class MultiChargeRuntime:
         self.hass = hass
         self.configuration = configuration
         self.assessment = None
+        self._plan_binding = None
         self.forecast_assessment = None
         self.forecast_assumptions = {}
         self.forecast_excluded = {}
@@ -134,6 +135,8 @@ class MultiChargeRuntime:
         self.tariff_bindings = reconcile_tariff_bindings(None, configuration, datetime.now(timezone.utc))
         self._save_lock = asyncio.Lock()
         self._settings_action = None
+        self._file_adoption = None  # Transient Config Entry handover rollback receipt.
+        self.file_source_verified = True
         self._listeners = set()
         self._unsubscribers = []
         # Bounded, nonpersistent timings; diagnostic export only.
@@ -144,6 +147,17 @@ class MultiChargeRuntime:
         self._recorder_completed = {}
         self._recorder_cache_identity = None
         self.active = True
+
+    def reconcile_file_source(self, entry):
+        """One volatile admission gate; existing runtime keeps recovery ownership."""
+        self.file_source_verified = file_source_matches(
+            self.configuration, entry.data.get("source"),
+            self.hass.data.get(f"{DOMAIN}_file_source"),
+            site_time_zone=self.hass.config.time_zone,
+        )
+        if not self.file_source_verified:
+            self.executor._grants.clear()
+        return self.file_source_verified
 
     def platform_setup_started(self, name):
         """Distinguish native platform dispatch/import wait from local build."""
@@ -1133,10 +1147,14 @@ class MultiChargeRuntime:
         capacity_source = setting.get("binding_entity") or setting.get(
             "site_power_entity"
         )
+        applied_envelope = None
         if capacity_source:
             external_binding, binding_quality = binding(
-                self.hass, capacity_source, at
+                self.hass, capacity_source, at,
+                controller_id=setting["id"],
+                configuration_revision=configuration_revision(self.configuration),
             )
+            applied_envelope = external_binding
             if external_binding is None:
                 # A selected but missing/invalid capacity supervisor is
                 # restrictive, NEVER equivalent to no optional supervisor.
@@ -1193,7 +1211,7 @@ class MultiChargeRuntime:
                 "basis": "current_only",
             },
         }
-        return tariff, solar, export_tariffs, external_binding
+        return tariff, solar, export_tariffs, external_binding, applied_envelope
 
     def _project_goal_assessments(self, cfg, assets, chargers, demands, indicative_demands, at, setting):
         """Publish goal outcomes from the same real/indicative planner results."""
@@ -1522,7 +1540,7 @@ class MultiChargeRuntime:
             else:
                 demands.append(request)
         self._project_asset_power(cfg)
-        tariff, solar, export_tariffs, external_binding = self._observe_controller_sources(setting, at)
+        tariff, solar, export_tariffs, external_binding, applied_envelope = self._observe_controller_sources(setting, at)
         # Asset-local calendar preferences restrict the ONE Controller planner.
         # No HA time automation or second executable charging calendar exists.
         active_windows = {
@@ -1552,6 +1570,23 @@ class MultiChargeRuntime:
             _LOGGER.warning("MultiCharge proposal unavailable: %s", exc)
             self.assessment = None
             self.excluded["controller"] = "INVALID_PLANNING_INPUT"
+        self._plan_binding = (
+            setting["id"], configuration_revision(cfg),
+            setting.get("binding_entity") or setting.get("site_power_entity"),
+            applied_envelope, self.observations["sources"]["binding_quality"],
+            self.assessment.plan if self.assessment else None,
+            {
+                "max_group_power_kw": controller.max_group_power_kw,
+                "max_parallel": controller.max_parallel,
+                "phase_limits_a": dict(controller.phase_limits_a or {}),
+                "chargers": {
+                    uid: {"phase_ids": list(charger.phase_ids),
+                          "circuit_id": charger.circuit_id,
+                          "circuit_limit_a": charger.circuit_limit_a}
+                    for uid, charger in chargers.items()
+                },
+            },
+        )
         if indicative_demands and self.assessment is not None:
             try:
                 # A failed optional preview cannot erase the real plan.
@@ -1848,6 +1883,67 @@ class MultiChargeRuntime:
             } for row in self.executor.accepted_slots().values()],
         }
 
+    def binding_receipt(self, at=None, *, snapshot=None):
+        """Project the captured planner input; a live read can only invalidate it."""
+        at = at or datetime.now(timezone.utc)
+        setting = self.configuration["controller"]
+        revision = configuration_revision(self.configuration)
+        selected = setting.get("binding_entity") or setting.get("site_power_entity")
+        plan = self.assessment.plan if self.assessment else None
+        captured = snapshot if snapshot is not None else self._plan_binding
+        envelope = captured[3] if captured else None
+        result = {
+            "status": "stale_plan", "reason": "PLAN_BINDING_NOT_CURRENT",
+            "controller_id": captured[0] if captured else setting["id"],
+            "configuration_revision": captured[1] if captured else revision,
+            "plan_revision": captured[5].revision if captured and captured[5] else None,
+            "source_entity_id": captured[2] if captured else selected,
+            "provider_id": envelope.provider_id if envelope else None,
+            "provider_revision": envelope.revision if envelope else None,
+            "issued_at": envelope.issued_at.isoformat() if envelope else None,
+            "valid_until": envelope.valid_until.isoformat() if envelope else None,
+            "intervals": [
+                {"start": slot.start.isoformat(), "end": slot.end.isoformat(),
+                 "max_charging_kw": slot.max_charging_kw}
+                for slot in envelope.slots
+            ] if envelope else [],
+            "scope": {
+                "controller_id": envelope.controller_id if envelope else None,
+                "configuration_revision": envelope.configuration_revision if envelope else None,
+                "attested": bool(envelope and envelope.controller_id is not None
+                                 and envelope.configuration_revision is not None),
+            },
+            "electrical_authority": "native_charger_constraints_only",
+            "native_plan_constraints": deepcopy(captured[6]) if captured and captured[5] else None,
+        }
+        def status(value, reason):
+            result.update(status=value, reason=reason)
+            return result
+        if captured is None or captured[:3] != (setting["id"], revision, selected):
+            return status("changed", "BINDING_SELECTION_OR_SCOPE_CHANGED")
+        if not selected:
+            return status("not_required", "NOT_CONFIGURED")
+        if envelope and not envelope.current(at):
+            return status("expired", "ENVELOPE_EXPIRED_OR_FUTURE")
+        fresh, reason = binding(
+            self.hass, selected, at, controller_id=setting["id"],
+            configuration_revision=revision,
+        )
+        if fresh is None:
+            if reason in ("SOURCE_NOT_SELECTED", "SOURCE_MISSING", "SOURCE_UNAVAILABLE"):
+                return status("missing", reason)
+            if reason in ("SOURCE_STALE", "ENVELOPE_EXPIRED_OR_FUTURE"):
+                return status("expired", reason)
+            return status("invalid", reason)
+        if fresh != envelope:
+            return status("changed", "ENVELOPE_CHANGED_REPLAN_REQUIRED")
+        original_plan = captured[5]
+        if (not self.file_source_verified or plan is None or original_plan is None
+                or original_plan.revision != plan.revision
+                or not original_plan.generated_at <= at < original_plan.generated_at + timedelta(minutes=2)):
+            return result
+        return status("applied", "OK")
+
     def read_plan(self, start: datetime, end: datetime, *,
                   charger_id: str | None = None, asset_id: str | None = None,
                   technical=False):
@@ -1998,6 +2094,7 @@ class MultiChargeRuntime:
                 getattr(self.hass, "config", None), "time_zone", "UTC"
             ),
             "quality": dict(self.observations.get("sources", {})),
+            "binding_receipt": self.binding_receipt(),
             "shortfall_kwh": (
                 dict(assessment.shortfall_kwh) if assessment else {}
             ),
