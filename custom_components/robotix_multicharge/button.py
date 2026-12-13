@@ -8,7 +8,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .configuration import charger_is_active
-from .command_query import require_native_admin
+from .command_query import require_native_admin, require_native_actor
 
 
 async def async_setup_entry(
@@ -85,18 +85,24 @@ class _SafeStopButton(_ChargerButton):
             )
 
 
-class _AdminChargeActionButton(_SafeStopButton):
-    """Apply the same native administrator check and one executor."""
+class _NativeChargeActionButton(_SafeStopButton):
+    """Apply configurable native actor access and the same executor."""
 
     async def _press_action(self, action):
         # HA may replace an entity's context during another service call.
         # Authenticate and execute with the same captured context.
         context = self._context
-        await require_native_admin(self.hass, context)
+        field = "start" if action == "manual_start" else action
+        async def authorize():
+            return await require_native_actor(self.hass, context, self.runtime,
+                "charger", self._charger_id, "button", field, self.entity_id)
+        revision = await authorize()
         if not self.available:
             raise RuntimeError("CHARGER_NOT_COMMISSIONED")
+        kwargs = ({"expected_configuration_revision": revision, "authorize": authorize}
+                  if revision is not None else {})
         outcome = await self.runtime.executor.execute(
-            self._charger_id, action, context=context
+            self._charger_id, action, context=context, **kwargs
         )
         if outcome["status"] != "confirmed":
             raise RuntimeError(
@@ -104,7 +110,7 @@ class _AdminChargeActionButton(_SafeStopButton):
             )
 
 
-class _StartButton(_AdminChargeActionButton):
+class _StartButton(_NativeChargeActionButton):
     """Start the configured charging goal through the native resident executor."""
     _attr_icon = "mdi:play-circle-outline"
 
@@ -117,7 +123,7 @@ class _StartButton(_AdminChargeActionButton):
         await self._press_action("manual_start")
 
 
-class _ResidentStopButton(_AdminChargeActionButton):
+class _ResidentStopButton(_NativeChargeActionButton):
     """Resident STOP retains a durable hold and independently verifies STOP."""
     _attr_icon = "mdi:stop-circle-outline"
 
@@ -130,7 +136,7 @@ class _ResidentStopButton(_AdminChargeActionButton):
         await self._press_action("manual_stop")
 
 
-class _AutoButton(_AdminChargeActionButton):
+class _AutoButton(_NativeChargeActionButton):
     """Return to automatic planning using the existing resident transition."""
     _attr_icon = "mdi:autorenew"
 
@@ -143,7 +149,7 @@ class _AutoButton(_AdminChargeActionButton):
         await self._press_action("auto")
 
 
-class _PauseButton(_AdminChargeActionButton):
+class _PauseButton(_NativeChargeActionButton):
     """Durable operator hold plus independently verified physical STOP."""
     _attr_icon = "mdi:pause-circle-outline"
 
@@ -156,7 +162,7 @@ class _PauseButton(_AdminChargeActionButton):
         await self._press_action("pause")
 
 
-class _ResumeButton(_AdminChargeActionButton):
+class _ResumeButton(_NativeChargeActionButton):
     """Release user hold; never issues an automatic physical START."""
     _attr_icon = "mdi:play-circle-outline"
 
@@ -169,7 +175,7 @@ class _ResumeButton(_AdminChargeActionButton):
         await self._press_action("resume")
 
 
-class _ConfirmCurrentAssetButton(_AdminChargeActionButton):
+class _ConfirmCurrentAssetButton(_NativeChargeActionButton):
     """Native per-Charger current-plug identity acknowledgement."""
     _attr_has_entity_name = True
     _attr_icon = "mdi:car-connected"
