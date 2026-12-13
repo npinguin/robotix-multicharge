@@ -59,6 +59,50 @@ def sample():
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_native_action_cache_respects_current_registry_identity_and_explicit_source_loss(self):
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.contracts import PriceSlot
+
+        at = datetime.now(timezone.utc)
+        cfg = sample()
+        cfg["controller"]["price_entity"] = "sensor.market"
+        sensor = state("0.12", "EUR/kWh")
+        sensor.last_updated = at
+        services = SimpleNamespace(has_service=lambda *_: True)
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(
+            get={"sensor.market": sensor}.get), services=services), cfg)
+        selected = ("entry", "BE", "EUR")
+        prices = (PriceSlot(at-timedelta(minutes=1), at+timedelta(hours=1),
+                            -0.02, "EUR", basis="spot"),)
+        rt.nordpool_prices = ("sensor.market", selected, prices, "OK", at)
+        with patch.object(module, "native_nordpool_selection", return_value=(selected, "OK")) as selection:
+            self.assertEqual(rt.qualified_tariff(at)[:2], (prices, "OK"))
+            sensor.state = "unavailable"
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "SOURCE_UNAVAILABLE"))
+            sensor.state = "0.12"
+            sensor.attributes["raw_today"] = [{"start": at.isoformat(),
+                "end": (at+timedelta(hours=1)).isoformat(), "value": False}]
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "INTERVAL_PAYLOAD_INVALID"))
+            del sensor.attributes["raw_today"]
+            sensor.attributes["snapshot_stale"] = True
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "INTERVAL_SOURCE_STALE"))
+            del sensor.attributes["snapshot_stale"]
+            for altered in (("other", "BE", "EUR"), ("entry", "NL", "EUR"),
+                            ("entry", "BE", "SEK")):
+                selection.return_value = (altered, "OK")
+                self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_SELECTION_CHANGED"))
+            selection.return_value = (None, None)
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_SELECTION_CHANGED"))
+            selection.return_value = (selected, "OK")
+            services.has_service = lambda *_: False
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_ACTION_UNAVAILABLE"))
+            services.has_service = lambda *_: True
+            for stamp in (at-timedelta(minutes=46), at+timedelta(hours=1)):
+                rt.nordpool_prices = ("sensor.market", selected, prices, "OK", stamp)
+                self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_FORECAST_EXPIRED"))
+            rt.nordpool_prices = ("sensor.market", selected, prices, "OK", at)
+            self.assertEqual(rt.qualified_tariff(at)[:2], (prices, "OK"))
+
     def test_only_unaliased_display_meter_updates_can_skip_planning(self):
         from multicharge_runtime_test.runtime import display_only_power_sources
         cfg = sample()

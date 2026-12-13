@@ -1040,6 +1040,30 @@ async def test_native_nordpool_action_resolves_selected_registry_area(hass: Home
                and c["currency"] == "EUR" for c in calls)
     assert await async_native_nordpool_prices(hass, "sensor.unrelated", at) is None
 
+    # A provider may return the wrong market day. Do not silently substitute
+    # yesterday or invent a covered tomorrow from today's response.
+    async def wrong_day(call):
+        return {"BE": [{"start": (at-timedelta(days=1)).isoformat(),
+                        "end": (at-timedelta(days=1)+timedelta(minutes=15)).isoformat(),
+                        "price": -100}]}
+
+    hass.services.async_register("nordpool", "get_prices_for_date",
+                                 wrong_day, supports_response=SupportsResponse.ONLY)
+    assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (
+        (), "NORDPOOL_FORECAST_UNAVAILABLE")
+
+    # A native reconfiguration during the awaited action invalidates all
+    # returned data, including an otherwise valid interval.
+    async def changed_market(call):
+        hass.config_entries.async_update_entry(provider, data={**provider.data, "currency": "SEK"})
+        return {"BE": [{"start": at.isoformat(),
+                        "end": (at+timedelta(minutes=15)).isoformat(), "price": -25}]}
+
+    hass.services.async_register("nordpool", "get_prices_for_date",
+                                 changed_market, supports_response=SupportsResponse.ONLY)
+    assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (
+        (), "NORDPOOL_SELECTION_CHANGED")
+
 
 @pytest.mark.asyncio
 async def test_v1_migration_keeps_identity_and_repairs_missing_inactive_soc_target(hass: HomeAssistant):

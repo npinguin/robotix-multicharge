@@ -30,7 +30,8 @@ from .configuration import (
 from .const import DOMAIN
 from .runtime import MultiChargeRuntime, display_only_power_sources
 from .source_evidence import (
-    async_native_nordpool_prices, native_connection_origin, native_connection_gap,
+    async_native_nordpool_prices, native_nordpool_selection,
+    native_connection_origin, native_connection_gap,
 )
 from .plan_query import register_plan_query
 from .command_query import register_command_query, register_settings_query, apply_pending_configuration
@@ -306,10 +307,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 await runtime.executor.regulate_active_plan()
 
     async def fetch_price():
+        selected, _ = native_nordpool_selection(hass, price_source)
         result = await async_native_nordpool_prices(hass, price_source, utc_datetime.now(timezone.utc))
-        if result is not None and runtime.active:
+        if not runtime.active:
+            return
+        previous = runtime.nordpool_prices
+        current, _ = native_nordpool_selection(hass, price_source)
+        if result is not None and selected is not None and current == selected:
             slots, quality = result
-            runtime.nordpool_prices = (price_source, slots, quality, utc_datetime.now(timezone.utc))
+            runtime.nordpool_prices = (price_source, selected, slots, quality, utc_datetime.now(timezone.utc))
+        else:
+            # Do not keep a successful result for a removed/replaced source.
+            runtime.nordpool_prices = None
+        if result is not None or previous is not None:
             on_source_change()
 
     @callback
@@ -347,7 +357,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         now = utc_datetime.now(timezone.utc)
         if (price_source and (price_pending is None or price_pending.done())
-                and (price_last_attempt is None or now-price_last_attempt >= timedelta(minutes=15))):
+                and (price_last_attempt is None or now < price_last_attempt
+                     or now-price_last_attempt >= timedelta(minutes=15))):
             price_last_attempt = now
             price_pending = hass.async_create_task(fetch_price())
         dirty = True

@@ -26,6 +26,7 @@ from .planner import compile_plan, minimum_planning_power, missing_current_conve
 from .source_evidence import (
     Evidence, binding, connection, intervals, number, session_status,
     live_power, live_price, soc_with_health, native_connection_origin,
+    native_nordpool_selection,
 )
 from .execution import NativeSwitchExecutor
 from .cost_archive import (
@@ -984,13 +985,25 @@ class MultiChargeRuntime:
         tariff, tariff_quality = intervals(
             self.hass, tariff_source, "price", at, coverage_details=tariff_coverage,
         )
-        if (tariff_quality != "OK" and self.nordpool_prices
-                and self.nordpool_prices[0] == tariff_source):
-            _, cached, quality, fetched_at = self.nordpool_prices
-            if at - fetched_at <= timedelta(minutes=45) and any(row.end > at for row in cached):
-                tariff, tariff_quality = cached, quality
-            elif quality != "OK":
-                tariff_quality = quality
+        # A scalar native current-price sensor may have no interval attributes.
+        # Its separately fetched native schedule is not a fallback for explicit
+        # invalid, unavailable or stale interval evidence.
+        if tariff_quality == "INTERVAL_SEMANTICS_UNVERIFIED" and self.nordpool_prices:
+            source, selected, cached, quality, fetched_at = self.nordpool_prices
+            if source == tariff_source:
+                current, selection_quality = native_nordpool_selection(self.hass, source)
+                if current is None or current != selected:
+                    tariff_quality = selection_quality if current is None and selection_quality else "NORDPOOL_SELECTION_CHANGED"
+                elif not self.hass.services.has_service("nordpool", "get_prices_for_date"):
+                    tariff_quality = "NORDPOOL_ACTION_UNAVAILABLE"
+                elif not timedelta(0) <= datetime.now(timezone.utc) - fetched_at <= timedelta(minutes=45):
+                    tariff_quality = "NORDPOOL_FORECAST_EXPIRED"
+                elif quality != "OK":
+                    tariff_quality = quality
+                elif any(row.end > at for row in cached):
+                    tariff, tariff_quality = cached, quality
+                else:
+                    tariff_quality = "NORDPOOL_FORECAST_EXPIRED"
         return tuple(tariff), tariff_quality, tariff_coverage
 
     def _display_power_observations(self, at):

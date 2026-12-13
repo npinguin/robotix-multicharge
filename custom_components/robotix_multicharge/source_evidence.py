@@ -486,47 +486,67 @@ def native_price_rows(raw, now, currency, scale, *, start="start", end="end",
         return (), "INTERVAL_PAYLOAD_INVALID"
 
 
-async def async_native_nordpool_prices(hass, source, now):
-    """Read the official Nord Pool action through the selected HA entity."""
-    import asyncio
-    from homeassistant.exceptions import HomeAssistantError
+def native_nordpool_selection(hass, source):
+    """Resolve the current native registry/config-entry identity, not just its name."""
     from homeassistant.helpers import entity_registry as er
 
     entity = er.async_get(hass).async_get(source)
     if (entity is None or entity.platform != "nordpool"
             or not entity.unique_id.endswith("-current_price")
             or not entity.config_entry_id):
-        return None
+        return None, None
     provider = hass.config_entries.async_get_entry(entity.config_entry_id)
     if provider is None or provider.domain != "nordpool":
-        return None
+        return None, None
     area = entity.unique_id.removesuffix("-current_price")
     currency = provider.data.get("currency")
-    if (area not in provider.data.get("areas", []) or not isinstance(currency, str)
-            or len(currency) != 3 or not currency.isascii() or not currency.isupper()
+    areas = provider.data.get("areas", [])
+    if (not isinstance(areas, (list, tuple)) or area not in areas
+            or not isinstance(currency, str) or len(currency) != 3
+            or not currency.isascii() or not currency.isupper()
             or not currency.isalpha()):
-        return (), "NORDPOOL_SELECTION_UNVERIFIED"
+        return None, "NORDPOOL_SELECTION_UNVERIFIED"
+    return (provider.entry_id, area, currency), "OK"
+
+
+async def async_native_nordpool_prices(hass, source, now):
+    """Read the official Nord Pool action through the selected HA entity."""
+    import asyncio
+    from homeassistant.exceptions import HomeAssistantError
+
+    selected, reason = native_nordpool_selection(hass, source)
+    if selected is None:
+        return ((), reason) if reason else None
+    entry_id, area, currency = selected
     if not hass.services.has_service("nordpool", "get_prices_for_date"):
         return (), "NORDPOOL_ACTION_UNAVAILABLE"
-    market_day = now.astimezone(ZoneInfo("Europe/Oslo")).date()
+    market_zone = ZoneInfo("Europe/Oslo")
+    market_day = now.astimezone(market_zone).date()
     rows = []
     for day in (market_day, market_day + timedelta(days=1)):
         try:
             async with asyncio.timeout(10):
                 response = await hass.services.async_call(
                     "nordpool", "get_prices_for_date",
-                    {"config_entry": provider.entry_id, "date": day.isoformat(),
+                    {"config_entry": entry_id, "date": day.isoformat(),
                      "areas": [area], "currency": currency},
                     blocking=True, return_response=True,
                 )
+            # The registry entry or its market/currency can change during I/O.
+            if native_nordpool_selection(hass, source)[0] != selected:
+                return (), "NORDPOOL_SELECTION_CHANGED"
             data = response.get(area, []) if isinstance(response, dict) else []
             if data:
                 slots, quality = native_price_rows(data, now, currency, 0.001, basis="spot")
-                if quality == "OK":
+                first = datetime.combine(day, datetime.min.time(), market_zone).astimezone(timezone.utc)
+                last = datetime.combine(day + timedelta(days=1), datetime.min.time(), market_zone).astimezone(timezone.utc)
+                if quality == "OK" and all(first <= row.start < row.end <= last for row in slots):
                     rows.extend(slots)
         except (HomeAssistantError, TimeoutError, ValueError, TypeError, KeyError):
             # Tomorrow may be unpublished; keep today's validated curve.
             continue
+    if native_nordpool_selection(hass, source)[0] != selected:
+        return (), "NORDPOOL_SELECTION_CHANGED"
     rows.sort(key=lambda row: row.start)
     if not rows or any(a.end > b.start for a, b in zip(rows, rows[1:])):
         return (), "NORDPOOL_FORECAST_UNAVAILABLE"
