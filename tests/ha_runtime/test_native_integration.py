@@ -241,6 +241,63 @@ async def test_native_resident_actions_reuse_exact_charger_and_admin_executor(bu
 
 
 @pytest.mark.asyncio
+async def test_resident_native_action_requires_exact_enabled_entity_and_current_policy(monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.robotix_multicharge import command_query as query
+    from custom_components.robotix_multicharge import plan_query
+    from custom_components.robotix_multicharge.configuration import configuration_revision
+    cfg = validate_configuration({
+        "controller": {"id": "home", "name": "Home"},
+        "chargers": [{"id": "a", "name": "A", "kind": "on_off",
+                      "rated_power_kw": 2, "resident_access": "ha_permissions"},
+                     {"id": "b", "name": "B", "kind": "on_off", "rated_power_kw": 2}],
+    })
+    entry = SimpleNamespace(entry_id="entry", data={"configuration": cfg}, options={})
+    runtime = SimpleNamespace(active=True, configuration=cfg)
+    permitted = {"button.a_start", "button.a_stop"}
+    user = SimpleNamespace(is_admin=False, is_active=True,
+        permissions=SimpleNamespace(check_entity=lambda entity, policy: policy == "control" and entity in permitted))
+    hass = SimpleNamespace(data={DOMAIN: {"entry": runtime}},
+        config_entries=SimpleNamespace(async_get_entry=lambda _: entry),
+        auth=SimpleNamespace(async_get_user=AsyncMock(return_value=user)))
+    monkeypatch.setattr(query.er, "async_get", lambda _: object())
+    monkeypatch.setattr(query.dr, "async_get", lambda _: object())
+    monkeypatch.setattr(query, "effective_configuration", lambda _: cfg)
+    desired = deepcopy(cfg)
+    monkeypatch.setattr(query, "saved_configuration", lambda _: desired)
+    monkeypatch.setattr(plan_query, "registered_owner_entity",
+        lambda registry, devices, eid, platform, kind, uid, field: {
+            ("a", "start"): "button.a_start", ("a", "manual_stop"): "button.a_stop",
+            ("b", "start"): "button.b_start", ("a", "auto"): "button.a_auto",
+        }.get((uid, field)))
+    context = SimpleNamespace(user_id="resident")
+    async def authorize(uid, field, entity):
+        return await query.require_native_actor(hass, context, runtime, "charger", uid,
+                                                 "button", field, entity)
+    assert await authorize("a", "start", "button.a_start") == configuration_revision(cfg)
+    assert await authorize("a", "manual_stop", "button.a_stop") == configuration_revision(cfg)
+    for uid, field, entity in (("a", "start", "button.foreign"),
+                               ("b", "start", "button.b_start"),
+                               ("a", "auto", "button.a_auto"),
+                               ("a", "confirm_connection", "button.a_confirm")):
+        with pytest.raises(RuntimeError):
+            await authorize(uid, field, entity)
+    permitted.clear()
+    with pytest.raises(RuntimeError, match="permission"):
+        await authorize("a", "start", "button.a_start")
+    permitted.add("button.a_start")
+    desired["chargers"][0]["resident_access"] = "admin_only"
+    with pytest.raises(RuntimeError):
+        await authorize("a", "start", "button.a_start")
+    desired["chargers"][0]["resident_access"] = "ha_permissions"
+    user.is_active = False
+    with pytest.raises(RuntimeError):
+        await authorize("a", "start", "button.a_start")
+
+
+@pytest.mark.asyncio
 async def test_all_native_owner_settings_deny_resident_service_bypass():
     """Backend enforces HA admin regardless of a browser's hidden controls."""
     from types import SimpleNamespace
