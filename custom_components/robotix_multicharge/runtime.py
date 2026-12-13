@@ -1965,6 +1965,30 @@ class MultiChargeRuntime:
             return result
         return status("applied", "OK")
 
+    def current_goal_evidence(self, charger_id, asset_id, at):
+        """Bounded provenance of the existing compact native goal assessment."""
+        goal = self.goal_assessments.get(charger_id)
+        plan = self.assessment.plan if self.assessment else None
+        revision = configuration_revision(self.configuration)
+        captured = self._plan_binding
+        if (not goal or goal.get("asset_id") != asset_id or plan is None
+                or not captured or captured[1] != revision or captured[5] is not plan):
+            return None
+        generated = plan.generated_at
+        expires = generated + timedelta(minutes=2)
+        meta = self.forecast_assumptions.get(charger_id, {})
+        if "soc_estimate_valid_until" in meta:
+            evidence = self.session_soc_evidence(charger_id, asset_id, at)
+            if not evidence or evidence["valid_until"] != meta["soc_estimate_valid_until"]:
+                return None
+            expires = min(expires, datetime.fromisoformat(evidence["valid_until"]))
+        if not generated <= at < expires:
+            return None
+        return {"controller_id": self.configuration["controller"]["id"],
+                "charger_id": charger_id, "asset_id": asset_id,
+                "configuration_revision": revision, "revision": plan.revision,
+                "generated_at": generated.isoformat(), "valid_until": expires.isoformat()}
+
     def session_soc_evidence(self, charger_id, asset_id, at):
         """Read the current owner observation only; never refresh or issue a command."""
         if not charger_id or not asset_id:
