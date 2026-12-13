@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 from runpy import run_path
 import subprocess
 import sys
@@ -34,6 +35,37 @@ def identity() -> dict:
     if not set(manifest.get("after_dependencies", ())) <= {"energy", "frontend", "http", "recorder"}:
         raise ValueError("Only supported native Home Assistant ordering is permitted")
     return manifest
+
+
+def validate_test_request(manifest, request):
+    """Cheap version, distribution and rollback preflight before native QA."""
+    if (request.get("status") != "AUTHORIZED_FOR_TEST"
+            or request.get("distribution") != "open_source_community"
+            or request.get("qualification_level") != "FULLY_QUALIFIED_TEST"
+            or request.get("precompile") is not False):
+        raise ValueError("Invalid standalone FULLY_QUALIFIED_TEST authorization")
+    if request.get("expected_tag") != "v" + manifest["version"]:
+        raise ValueError("TEST candidate tag disagrees with manifest")
+    rollback = request.get("rollback_evidence")
+    if not isinstance(rollback, dict):
+        raise ValueError("Missing rollback identity")
+    tag = rollback.get("tag")
+    if (not isinstance(tag, str) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag)
+            or tag == request["expected_tag"]
+            or rollback.get("artifact") != "robotix_multicharge-" + tag[1:] + ".zip"
+            or not re.fullmatch(r"[a-f0-9]{40}", str(rollback.get("source_sha", "")))
+            or not re.fullmatch(r"[a-f0-9]{64}", str(rollback.get("sha256", "")))):
+        raise ValueError("Invalid or self-referential rollback identity")
+    for value in (request.get("qualification_scope"), request.get("limitations"),
+                  rollback.get("scope")):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Missing TEST scope or limitations")
+    return request
+
+
+def test_request():
+    request = json.loads((ROOT / "release" / "TEST_REQUEST.json").read_text(encoding="utf-8"))
+    return validate_test_request(identity(), request)
 
 
 def frontend_bytes(component=COMPONENT, *, predecessor=False):
@@ -63,7 +95,7 @@ def test() -> None:
 
 
 def check() -> None:
-    identity()
+    test_request()
     frontend_bytes()
     run(sys.executable, "-m", "compileall", "-q", "custom_components", "tests", "scripts")
     # Select correctness and syntax checks first; layout formatting is available
@@ -137,6 +169,7 @@ def archive_bytes() -> bytes:
 
 
 def package() -> None:
+    test_request()
     manifest = identity()
     data = archive_bytes()
     if data != archive_bytes():

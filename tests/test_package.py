@@ -181,6 +181,26 @@ class PackageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exactly one"):
                 frontend_bytes(component)
 
+    def test_test_request_preflight_rejects_version_and_rollback_drift(self):
+        from copy import deepcopy
+        from scripts.dev import identity, test_request, validate_test_request
+
+        manifest = identity()
+        request = test_request()
+        for change in (
+                {"expected_tag": "v0.0.0"}, {"qualification_level": "BASIC_TEST"},
+                {"distribution": "private"}, {"status": "HOLD"}, {"precompile": True},
+                {"rollback_evidence": {**request["rollback_evidence"], "sha256": "unknown"}},
+                {"rollback_evidence": {**request["rollback_evidence"], "source_sha": "unknown"}},
+                {"rollback_evidence": {**request["rollback_evidence"], "artifact": "other.zip"}},
+                {"rollback_evidence": {**request["rollback_evidence"],
+                    "tag": request["expected_tag"],
+                    "artifact": "robotix_multicharge-" + manifest["version"] + ".zip"}},
+        ):
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    validate_test_request(manifest, {**deepcopy(request), **change})
+
     def test_manifest_is_standalone(self):
         from unittest.mock import patch
         from tempfile import TemporaryDirectory
