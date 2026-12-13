@@ -135,12 +135,15 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 number(rt.hass, charger["power_entity"], "power", at),
                 connection(rt.hass, charger["connected_entity"], at))
             return rt.executor.finance_window("evse", at)
-        self.assertIsNone(observe(now, 5))
+        # Explicit source outage clears any observation made by START's own refresh.
+        self.assertIsNone(observe(now, "unavailable"))
+        first = now + timedelta(seconds=1)
+        self.assertIsNone(observe(first, 5))
         later = now + timedelta(seconds=30)
         window = observe(later, 5.1)
         self.assertEqual(window["asset_id"], "car")
         self.assertEqual(window["meter_registry_id"], "registry-meter-a")
-        self.assertEqual(window["start_at"], now.isoformat())
+        self.assertEqual(window["start_at"], first.isoformat())
         self.assertEqual(window["end_at"], later.isoformat())
         self.assertEqual(window["phase"], "active")
         self.assertNotIn("_finance_window", rt.executor.session_snapshot()["evse"])
