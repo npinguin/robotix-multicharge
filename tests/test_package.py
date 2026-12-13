@@ -245,6 +245,7 @@ class PackageTest(unittest.TestCase):
     def test_canonical_charging_product_vocabulary(self):
         """Keep obsolete product vocabulary out of owned docs and shipped text."""
         files = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+        files += sorted((ROOT / "scripts").glob("*.py"))
         files += [
             p for p in COMPONENT.rglob("*")
             if p.is_file() and p.suffix in {".py", ".json", ".yaml", ".js"}
@@ -253,7 +254,7 @@ class PackageTest(unittest.TestCase):
         for path in files:
             with self.subTest(path=path.relative_to(ROOT)):
                 self.assertIsNone(
-                    re.search(r"(?i)\\b(?:EVSE|EVSC)\\b|\\b(?:evse|evsc)_",
+                    re.search(r"(?i)\b(?:EVSE|EVSC)\b|\b(?:evse|evsc)_",
                               path.read_text(encoding="utf8")),
                     "Use the canonical charging product terminology",
                 )
