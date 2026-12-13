@@ -90,3 +90,7 @@ charging_action:
     request_id:
       selector:
         text:
+
+get_resident_controls:
+  name: Read own native charging permissions
+  description: Return only the authenticated caller's currently permitted native charging fields and exact logical entities. No charging history, user list or physical writes.
