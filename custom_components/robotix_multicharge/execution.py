@@ -891,7 +891,7 @@ class NativeSwitchExecutor:
         return {
             uid: {
                 key: value.isoformat() if isinstance(value, datetime) else value
-                for key, value in record.items()
+                for key, value in record.items() if key != "_planning_soc_anchor"
             }
             for uid, record in self._sessions.items()
         }
@@ -2599,6 +2599,86 @@ class NativeSwitchExecutor:
             {field: asset.get(field) for field in asset_fields},
             epochs[-1] if epochs else None,
         ], sort_keys=True).encode()).hexdigest()
+
+    def observe_session_soc(self, charger, asset, at, soc):
+        """One volatile advisory anchor on the existing physically owned session."""
+        uid = charger["id"]
+        session = self._sessions.get(uid)
+        if session is None:
+            return None
+
+        def clear():
+            session.pop("_planning_soc_anchor", None)
+            return None
+
+        capacity, efficiency = asset.get("capacity_kwh"), asset.get("charge_efficiency")
+        if (session.get("asset_id") != asset["id"] or charger.get("asset") != asset["id"]
+                or not charger_is_active(charger) or uid in self._quarantine
+                or uid in self._start_pending or uid in self._stop_pending
+                or not session.get("connection_epoch") or session.get("starting_energy_kwh") is None
+                or not session["confirmed_at"] <= at < session["hard_stop_at"]
+                or type(capacity) not in (int, float) or not isfinite(capacity) or capacity <= 0
+                or type(efficiency) not in (int, float) or not isfinite(efficiency) or not 0 < efficiency <= 1
+                or not asset.get("soc_entity") or not charger.get("energy_entity")):
+            return clear()
+        identity = self.connection_confirmation(charger, at)
+        switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+        if (not identity or identity["connected_at"] != session["connection_epoch"]
+                or switch is None or switch.state != "on"):
+            return clear()
+        meter = number(self.runtime.hass, charger["energy_entity"], "energy", at)
+        if (meter.quality != "ok" or meter.observed_at is None
+                or not session["started_at"] <= meter.observed_at <= at
+                or at-meter.observed_at > timedelta(minutes=2)
+                or meter.value < session["starting_energy_kwh"] - 0.00001):
+            return clear()
+        epochs = self.runtime.energy_bindings.get(uid, [])
+        if not epochs:
+            return clear()
+        binding = sha256(dumps([self._draw_binding(charger, asset), charger["energy_entity"],
+                               epochs[-1]], sort_keys=True).encode()).hexdigest()
+        anchor = session.get("_planning_soc_anchor")
+        if anchor and (anchor["binding"] != binding or meter.value < anchor["last_meter"] - 0.00001
+                       or meter.observed_at < anchor["last_at"]
+                       or meter.observed_at-anchor["last_at"] > timedelta(minutes=2)):
+            clear()
+            anchor = None
+        if anchor:
+            anchor["last_meter"] = meter.value
+            anchor["last_at"] = meter.observed_at
+        if soc.quality == "ok":
+            # Never refresh an old SoC anchor from a newly reported meter.
+            # Both reports must belong to this session and be contemporaneous.
+            source = self.runtime.hass.states.get(asset["soc_entity"])
+            attrs = getattr(source, "attributes", {})
+            if (soc.observed_at is not None and session["started_at"] <= soc.observed_at <= at
+                    and at-soc.observed_at <= timedelta(minutes=2)
+                    and abs(soc.observed_at-meter.observed_at) <= timedelta(seconds=60)
+                    and not attrs.get("restored") and not attrs.get("estimated")
+                    and (not anchor or soc.observed_at > anchor["soc_at"])):
+                session["_planning_soc_anchor"] = {
+                    "binding": binding, "soc": soc.value, "soc_at": soc.observed_at,
+                    "meter": meter.value, "last_meter": meter.value, "last_at": meter.observed_at,
+                }
+            return None
+        if soc.quality not in ("unknown", "unavailable", "stale") or anchor is None:
+            return clear()
+        delivered = max(0.0, meter.value-anchor["meter"])
+        estimate = anchor["soc"] + delivered*efficiency/capacity*100
+        if not 0 <= estimate <= 100:
+            return clear()
+        valid_until = min(session["hard_stop_at"], meter.observed_at + timedelta(minutes=2))
+        if valid_until <= at:
+            return clear()
+        return {
+            "asset_id": asset["id"], "charger_id": uid,
+            "configuration_revision": configuration_revision(self.runtime.configuration),
+            "session_started_at": session["started_at"].isoformat(),
+            "anchor_soc_pct": anchor["soc"], "anchor_at": anchor["soc_at"].isoformat(),
+            "estimated_soc_pct": round(estimate, 3), "delivered_grid_kwh": round(delivered, 6),
+            "observed_at": meter.observed_at.isoformat(), "valid_until": valid_until.isoformat(),
+            "basis": "same_session_meter_estimate", "execution_authorized": False,
+        }
 
     def prior_session_draw(self, charger, asset, at, soc):
         """Reuse a bounded observation, not a learned vehicle maximum.
