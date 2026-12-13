@@ -1350,6 +1350,7 @@ class MultiChargeRuntime:
             self.observations["chargers"][uid] = {
                 "connected": cable, "power_kw": power, "session": session,
             }
+            self.executor.observe_finance_window(raw, at, power, cable)
             asset = assets.get(raw.get("asset"))
             if asset is not None:
                 observed_asset = self.observations["assets"][asset["id"]]
@@ -1965,6 +1966,27 @@ class MultiChargeRuntime:
             return result
         return status("applied", "OK")
 
+    @staticmethod
+    def _proposed_energy_kwh(slot):
+        return round(slot.expected_power_kw * (slot.end-slot.start).total_seconds() / 3600, 6)
+
+    def current_forecast_intervals(self, charger_id, asset_id, at):
+        """Read the primary native plan only, without admitted or historical lanes."""
+        evidence = self.current_goal_evidence(charger_id, asset_id, at)
+        if evidence is None:
+            return None
+        charger = next((row for row in self.configuration["chargers"] if row["id"] == charger_id), None)
+        if not charger or not charger_is_active(charger) or charger.get("asset") != asset_id:
+            return None
+        if self.binding_receipt(at)["status"] not in ("applied", "not_required"):
+            return None
+        intervals = [{"start_at": slot.start.isoformat(), "end_at": slot.end.isoformat(),
+                      "quantity": self._proposed_energy_kwh(slot)}
+                     for slot in self.assessment.plan.slots
+                     if slot.charger_uid == charger_id and slot.asset_uid == asset_id
+                     and at <= slot.start < slot.end <= at + timedelta(hours=49)]
+        return {**evidence, "intervals": intervals}
+
     def current_goal_evidence(self, charger_id, asset_id, at):
         """Bounded provenance of the existing compact native goal assessment."""
         goal = self.goal_assessments.get(charger_id)
@@ -2066,9 +2088,7 @@ class MultiChargeRuntime:
                     "proposed_power_kw": slot.expected_power_kw,
                     "reserved_power_kw": slot.power_kw,
                     "proposed_current_a": slot.current_a,
-                    "proposed_energy_kwh": round(
-                        slot.expected_power_kw * (slot.end - slot.start).total_seconds() / 3600, 6
-                    ),
+                    "proposed_energy_kwh": self._proposed_energy_kwh(slot),
                     "accepted_power_kw": None,
                     "actual_power_kw": None,
                     "actual_energy_kwh": None,
