@@ -157,6 +157,34 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len([c for c in services.calls if c[1] == "turn_on"]), 1)
 
 
+    async def test_session_soc_fallback_enters_only_indicative_planner(self):
+        rt, sources, _ = rig()
+        asset = rt.configuration["assets"][0]
+        asset.pop("requested_kwh")
+        asset.update(soc_entity="sensor.car_soc", target_soc=80.0,
+                     capacity_kwh=50.0, charge_efficiency=0.9)
+        sources["sensor.car_soc"] = state(40, "%")
+        # A real confirmed session supplies the anchor; no physical action
+        # can be derived from the later advisory fallback.
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        now = datetime.now(timezone.utc)
+        sources["sensor.car_soc"].last_updated = now
+        sources["sensor.meter"].last_updated = now
+        rt.refresh(now)
+        later = now + timedelta(minutes=1)
+        sources["sensor.car_soc"].state = "unavailable"
+        sources["sensor.car_soc"].last_updated = later
+        sources["sensor.meter"].state = "6"
+        sources["sensor.meter"].last_updated = later
+        rt.refresh(later)
+        self.assertFalse(rt.assessment.plan.slots)
+        self.assertEqual(rt.forecast_assumptions["evse"]["assumption"],
+                         "IF_SESSION_SOC_ESTIMATE_CONFIRMED")
+        self.assertIs(rt.forecast_assumptions["evse"]["may_execute"], False)
+        self.assertIs(rt.forecast_assumptions["evse"]["reserves_capacity"], False)
+        self.assertIs(rt.goal_assessments["evse"]["conditional"], True)
+        self.assertNotEqual(rt.goal_assessments["evse"]["status"], "target_met")
+
     async def test_unapplied_file_source_keeps_original_protective_stop_owner(self):
         rt, states, services = rig()
         rt.file_source_verified = False
