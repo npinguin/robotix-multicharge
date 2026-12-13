@@ -291,9 +291,11 @@ async def websocket_get_plan(
                                       "max_charging_power_kw",
                                       "set_charging_power_kw")
                     },
-                    "confirm_connection": native_entity(
-                        "button", "charger", row["id"], "confirm_connection"
-                    ),
+                    **{
+                        field: native_entity("button", "charger", row["id"], field)
+                        for field in ("confirm_connection", "start", "manual_stop",
+                                      "auto", "stop", "pause", "resume")
+                    },
                 }
                 for row in cfg["chargers"]
             },

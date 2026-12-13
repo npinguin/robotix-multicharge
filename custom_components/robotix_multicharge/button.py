@@ -24,7 +24,8 @@ async def async_setup_entry(
     ] + [
         action(charger, runtime)
         for charger in runtime.configuration["chargers"]
-        for action in (_StartButton, _SafeStopButton, _PauseButton, _ResumeButton)
+        for action in (_StartButton, _ResidentStopButton, _AutoButton,
+                       _SafeStopButton, _PauseButton, _ResumeButton)
     ])
     runtime._record_performance("setup_button_submit", started)
 
@@ -112,6 +113,50 @@ class _StartButton(_AdminChargeActionButton):
         if outcome["status"] != "confirmed":
             raise RuntimeError(
                 "MultiCharge START not physically confirmed: " + outcome["reason"]
+            )
+
+
+class _ResidentStopButton(_AdminChargeActionButton):
+    """Resident STOP retains a durable hold and independently verifies STOP."""
+    _attr_icon = "mdi:stop-circle-outline"
+
+    def __init__(self, charger, runtime):
+        super().__init__(charger, runtime)
+        self._attr_name = "Stop charging"
+        self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:manual_stop"
+
+    async def async_press(self) -> None:
+        await self._require_admin_context()
+        if not self.available:
+            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
+        outcome = await self.runtime.executor.execute(
+            self._charger_id, "manual_stop", context=self._context
+        )
+        if outcome["status"] != "confirmed":
+            raise RuntimeError(
+                "MultiCharge resident STOP not confirmed: " + outcome["reason"]
+            )
+
+
+class _AutoButton(_AdminChargeActionButton):
+    """Return to automatic planning using the existing resident transition."""
+    _attr_icon = "mdi:autorenew"
+
+    def __init__(self, charger, runtime):
+        super().__init__(charger, runtime)
+        self._attr_name = "Return to automatic charging"
+        self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:auto"
+
+    async def async_press(self) -> None:
+        await self._require_admin_context()
+        if not self.available:
+            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
+        outcome = await self.runtime.executor.execute(
+            self._charger_id, "auto", context=self._context
+        )
+        if outcome["status"] != "confirmed":
+            raise RuntimeError(
+                "MultiCharge Auto not confirmed: " + outcome["reason"]
             )
 
 
