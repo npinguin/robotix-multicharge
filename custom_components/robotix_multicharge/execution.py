@@ -1210,6 +1210,9 @@ class NativeSwitchExecutor:
                  recovered_session=None, completion=None, stop_decision=None):
         result = {
             "charger_id": uid,
+            "controller_id": self.runtime.configuration["controller"]["id"],
+            "configuration_revision": configuration_revision(self.runtime.configuration),
+            "outcome_at": datetime.now(timezone.utc).isoformat(),
             "request_id": request_id,
             "action": action,
             "status": status,
