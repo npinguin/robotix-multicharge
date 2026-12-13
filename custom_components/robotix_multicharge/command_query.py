@@ -175,7 +175,7 @@ async def require_native_actor(hass, context, runtime, kind, uid, platform, fiel
     actor = getattr(context, "user_id", None)
     user = await hass.auth.async_get_user(actor) if actor else None
     if user is None or not getattr(user, "is_active", True):
-        raise RuntimeError("MultiCharge requires an active Home Assistant user")
+        raise RuntimeError("MultiCharge requires an active Home Assistant administrator or permitted resident")
     if user.is_admin:
         return None
     ordinary = (kind == "charger" and platform == "button" and
@@ -183,7 +183,7 @@ async def require_native_actor(hass, context, runtime, kind, uid, platform, fiel
                 kind == "asset" and (field in RESIDENT_ASSET_FIELDS or
                     (platform == "select" and field.startswith("ready_day_")) or
                     (platform == "text" and field.startswith("charging_window_"))))
-    if not ordinary or not runtime.active:
+    if not ordinary or not getattr(runtime, "active", False):
         raise RuntimeError("MultiCharge action requires a Home Assistant administrator")
     from .plan_query import registered_owner_entity
     matches = [(entry_id, owner) for entry_id, owner in hass.data.get(DOMAIN, {}).items()
@@ -199,7 +199,7 @@ async def require_native_actor(hass, context, runtime, kind, uid, platform, fiel
     desired = next((row for row in saved_configuration(entry)[collection] if row["id"] == uid), None)
     if (current is None or desired is None or current.get("resident_access") != "ha_permissions"
             or desired.get("resident_access") != "ha_permissions"):
-        raise RuntimeError("MultiCharge resident access is not enabled for this object")
+        raise RuntimeError("MultiCharge administrator required: resident access is not enabled for this object")
     native = registered_owner_entity(er.async_get(hass), dr.async_get(hass),
                                      entry_id, platform, kind, uid, field)
     if not native or native != entity_id or not user.permissions.check_entity(native, "control"):
@@ -276,13 +276,13 @@ async def require_native_admin(hass, context):
     """
     actor = getattr(context, "user_id", None)
     user = await hass.auth.async_get_user(actor) if actor else None
-    if user is None or not user.is_admin:
+    if user is None or not getattr(user, "is_active", True) or not user.is_admin:
         raise RuntimeError("MultiCharge settings require a Home Assistant administrator")
 
 
 async def commit_ui_configuration_locked(hass, entry, runtime, updated, *,
                                          expected_revision, scope, target_id,
-                                         action, changes, retry=False):
+                                         action, changes, retry=False, authorize=None):
     """Save valid preferences once; physical guards constrain application.
 
     One native Config Entry, one existing physical executor, no extra Store.
@@ -351,6 +351,10 @@ async def commit_ui_configuration_locked(hass, entry, runtime, updated, *,
     if (not runtime.active or effective_configuration(entry) != committed
             or saved_configuration(entry) != desired or runtime.configuration != committed):
         raise ValueError("stale_settings")
+    if authorize is not None:
+        admitted = await authorize()
+        if admitted != expected_revision or saved_configuration(entry) != desired:
+            raise ValueError("stale_settings")
     if not persisted:
         return defer()
     try:
@@ -451,6 +455,7 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
             hass, entry, runtime, updated,
             expected_revision=configuration_revision(desired),
             scope=scope, target_id=target_id, action=action, changes=changes,
+            **({"authorize": authorize} if authorize is not None else {}),
         )
 
 
