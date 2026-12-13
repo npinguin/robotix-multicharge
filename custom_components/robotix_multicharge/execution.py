@@ -891,7 +891,7 @@ class NativeSwitchExecutor:
         return {
             uid: {
                 key: value.isoformat() if isinstance(value, datetime) else value
-                for key, value in record.items() if key != "_planning_soc_anchor"
+                for key, value in record.items() if key not in ("_planning_soc_anchor", "_finance_window")
             }
             for uid, record in self._sessions.items()
         }
@@ -964,7 +964,9 @@ class NativeSwitchExecutor:
             if len(matching) == 1 and matching[0].basis == "effective":
                 cost = round(delivered * matching[0].effective_price_per_kwh, 6)
                 currency = matching[0].currency
+        finance_window = self.finance_window(charger_id, end) if recovered_session is None and reason != "NATIVE_SWITCH_STATE" else None
         self._session_history.append({
+            **({"finance_window": dict(finance_window, phase="completed")} if finance_window else {}),
             "charger_id": charger_id, "asset_id": session["asset_id"],
             "intent_key": session.get("intent_key"),
             "started_at": begun.isoformat(), "ended_at": end.isoformat(),
@@ -2605,6 +2607,92 @@ class NativeSwitchExecutor:
             {field: asset.get(field) for field in asset_fields},
             epochs[-1] if epochs else None,
         ], sort_keys=True).encode()).hexdigest()
+
+    def _finance_meter_identity(self, entity_id):
+        """Exact live native meter registry identity, not a mutable HA address."""
+        if not entity_id:
+            return None
+        try:
+            from homeassistant.helpers import entity_registry as er
+            row = er.async_get(self.runtime.hass).async_get(entity_id)
+        except (ImportError, AttributeError):
+            return None
+        return row.id if row and row.domain == "sensor" and row.disabled_by is None else None
+
+    def observe_finance_window(self, charger, at, power, cable):
+        """Extend only a consecutive observed identity window on the owned session."""
+        uid = charger["id"]
+        session = self._sessions.get(uid)
+        if session is None:
+            return
+        def discard():
+            session.pop("_finance_window", None)
+        source = charger.get("energy_entity")
+        registry_id = self._finance_meter_identity(source)
+        meter = number(self.runtime.hass, source, "energy", at)
+        switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+        if (not charger_is_active(charger) or not registry_id or not session.get("asset_id")
+                or session["asset_id"] != charger.get("asset")
+                or not session.get("connection_epoch") or session.get("switch_only")
+                or session.get("starting_energy_kwh") is None
+                or uid in self._quarantine or uid in self._start_pending or uid in self._stop_pending
+                or not session["confirmed_at"] <= at < session["hard_stop_at"]
+                or cable.quality != "ok" or cable.value is not True
+                or switch is None or switch.state != "on"
+                or self._switch_epoch_changed(charger, session, switch)
+                or power.quality != "ok" or power.value <= 0.1
+                or meter.quality != "ok" or meter.value < session["starting_energy_kwh"] - 0.00001
+                or any(read.observed_at is None or not timedelta(0) <= at-read.observed_at <= timedelta(minutes=2)
+                       for read in (meter, power, cable))):
+            return discard()
+        identity = self.connection_confirmation(charger, at)
+        if not identity or identity["connected_at"] != session["connection_epoch"]:
+            return discard()
+        rev = configuration_revision(self.runtime.configuration)
+        epochs = self.runtime.energy_bindings.get(uid, [])
+        if not epochs:
+            return discard()
+        binding = sha256(dumps([registry_id, epochs[-1], rev], sort_keys=True).encode()).hexdigest()
+        previous = session.get("_finance_window")
+        if previous is not None and (previous["binding"] != binding or
+                meter.value < previous["last_meter"] - 0.00001 or
+                meter.observed_at < previous["last_meter_at"] or
+                not timedelta(0) <= at-previous["end"] <= timedelta(minutes=2)):
+            return discard()
+        start = previous["start"] if previous else at
+        session["_finance_window"] = {
+            "binding": binding, "start": start, "end": at,
+            "last_meter": meter.value, "last_meter_at": meter.observed_at,
+            "meter_registry_id": registry_id, "meter_entity": source,
+            "configuration_revision": rev,
+        }
+
+    def finance_window(self, charger_id, at):
+        """No current observation is synthesized when a consumer reads."""
+        session = self._sessions.get(charger_id)
+        window = session.get("_finance_window") if session else None
+        if not window or not window["start"] < window["end"] <= at:
+            return None
+        expires = min(window["end"] + timedelta(minutes=2), session["hard_stop_at"])
+        if at >= expires or window["configuration_revision"] != configuration_revision(self.runtime.configuration):
+            return None
+        charger = next((row for row in self.runtime.configuration["chargers"] if row["id"] == charger_id), None)
+        if (not charger or not charger_is_active(charger)
+                or charger.get("asset") != session["asset_id"]
+                or charger.get("energy_entity") != window["meter_entity"]
+                or self._finance_meter_identity(window["meter_entity"]) != window["meter_registry_id"]):
+            return None
+        controller_id = self.runtime.configuration["controller"]["id"]
+        activity_id = sha256(dumps([controller_id, charger_id, session["asset_id"],
+                                    session["started_at"].isoformat()]).encode()).hexdigest()
+        return {
+            "controller_id": controller_id, "charger_id": charger_id,
+            "asset_id": session["asset_id"], "configuration_revision": window["configuration_revision"],
+            "meter_entity": window["meter_entity"], "meter_registry_id": window["meter_registry_id"],
+            "activity_id": activity_id, "phase": "active",
+            "start_at": window["start"].isoformat(), "end_at": window["end"].isoformat(),
+            "valid_until": expires.isoformat(),
+        }
 
     def observe_session_soc(self, charger, asset, at, soc):
         """One volatile advisory anchor on the existing physically owned session."""
