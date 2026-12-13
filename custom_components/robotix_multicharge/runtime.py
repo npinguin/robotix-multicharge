@@ -58,11 +58,16 @@ def _soc_grid_requirement(asset, reading):
             "requested_kwh", "requested_duration_minutes", "requested_budget_amount"))
             or reading.quality != "ok" or asset.get("target_soc") is None):
         return None
-    if reading.value >= asset["target_soc"]:
+    return _grid_requirement_from_soc(asset, reading.value)
+
+
+def _grid_requirement_from_soc(asset, percentage):
+    """Same quantity calculation for measured demand and explicitly advisory estimates."""
+    if percentage >= asset["target_soc"]:
         return 0.0
     if asset.get("capacity_kwh") is None or asset.get("charge_efficiency") is None:
         return None
-    return max(0.0, (asset["target_soc"] - reading.value)
+    return max(0.0, (asset["target_soc"] - percentage)
                * asset["capacity_kwh"] / 100 / asset["charge_efficiency"])
 
 
@@ -1385,9 +1390,17 @@ class MultiChargeRuntime:
             minimum_priority = 0.0
             low_soc_priority = 0.0
             budget_minutes = 24 * 60 if budget is not None else None
+            estimated_only = False
             if soc_based:
                 amount = _soc_grid_requirement(asset, reading)
-            if soc_based and amount != 0 and (
+                estimate = self.observations["assets"][asset["id"]].get("session_soc_estimate")
+                if amount is None and estimate and asset.get("target_soc") is not None:
+                    advisory_amount = _grid_requirement_from_soc(asset, estimate["estimated_soc_pct"])
+                    # An estimated zero must never imply target reached.
+                    if advisory_amount is not None and advisory_amount > 0:
+                        amount = advisory_amount
+                        estimated_only = True
+            if soc_based and not estimated_only and amount != 0 and (
                     asset.get("minimum_soc_pct") is not None
                     or asset.get("low_soc_trigger_pct") is not None):
                 if (reading.quality != "ok"
@@ -1515,10 +1528,11 @@ class MultiChargeRuntime:
                 and not raw.get("_current_capability_reason")
                 else raw.get("_current_capability_reason") or "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED"
             )
-            if disconnected or inactive or identity_unconfirmed or capability_unverified:
+            if estimated_only or disconnected or inactive or identity_unconfirmed or capability_unverified:
                 if disconnected:
                     self.executor.connection_confirmation(raw, at)
                 self.excluded[uid] = (
+                    "SOC_SOURCE_UNAVAILABLE" if estimated_only else
                     "DISCONNECTED" if disconnected else "CHARGER_INACTIVE" if inactive
                     else "CURRENT_PLUG_ASSET_UNCONFIRMED" if identity_unconfirmed
                     else capability_reason
@@ -1527,6 +1541,7 @@ class MultiChargeRuntime:
                 self.forecast_assumptions[uid] = {
                     "asset_id": asset["id"], "charger_id": uid,
                     "assumption": (
+                        "IF_SESSION_SOC_ESTIMATE_CONFIRMED" if estimated_only else
                         "USER_EXPECTED_CONNECTION_TIME" if assumed_arrival
                         else "IF_CONNECTED_NOW" if disconnected else "IF_ACTIVATED" if inactive
                         else "IF_SELECTED_VEHICLE_CONFIRMED" if identity_unconfirmed
@@ -1541,6 +1556,8 @@ class MultiChargeRuntime:
                     "may_execute": False,
                     "reserves_capacity": False,
                 }
+                if estimated_only:
+                    self.forecast_assumptions[uid]["soc_estimate_valid_until"] = estimate["valid_until"]
             else:
                 demands.append(request)
         self._project_asset_power(cfg)
