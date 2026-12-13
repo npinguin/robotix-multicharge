@@ -62,7 +62,7 @@ async def websocket_charge_command(
     connection.send_result(msg["id"], result)
 
 
-async def execute_charging_request(runtime, charger_id, data, context):
+async def execute_charging_request(runtime, charger_id, data, context, *, authorize=None):
     """One validation/dispatch path for native structured and compatibility calls."""
     action = data["action"]
     manual_request = {
@@ -82,6 +82,7 @@ async def execute_charging_request(runtime, charger_id, data, context):
         charger_id, action, request_id=data.get("request_id"), context=context,
         current_a=data.get("current_a"), manual_request=manual_request or None,
         expected_configuration_revision=data.get("expected_revision"),
+        **({"authorize": authorize} if authorize is not None else {}),
     )
 
 
@@ -125,7 +126,9 @@ async def native_structured_charge(hass, call: ServiceCall):
                         "button", "charger", charger["id"], "start") == entity_id), None)
     if charger is None:
         raise ServiceValidationError("Select exactly one MultiCharge START entity")
-    revision = await require_native_actor(hass, call.context, runtime, "charger", charger["id"], "button", "start", entity_id)
+    async def authorize():
+        return await require_native_actor(hass, call.context, runtime, "charger", charger["id"], "button", "start", entity_id)
+    revision = await authorize()
     if revision is not None and revision != call.data["expected_revision"]:
         raise ServiceValidationError("STALE_SETTINGS_REFRESH")
     state = hass.states.get(entity_id)
@@ -134,6 +137,7 @@ async def native_structured_charge(hass, call: ServiceCall):
     try:
         return await execute_charging_request(
             runtime, charger["id"], call.data, call.context,
+            **({"authorize": authorize} if revision is not None else {}),
         )
     except ValueError as exc:
         raise ServiceValidationError(str(exc)) from exc
@@ -327,7 +331,7 @@ async def apply_pending_configuration(hass, entry, runtime):
 
 async def apply_native_preference(hass, entry, runtime, scope, target_id, changes,
                                   *, expected_revision=None, action="save",
-                                  structural=False):
+                                  structural=False, authorize=None):
     """Single native settings writer for HA entities and dashboard.
 
     Under the physical executor lock, validate the one Config Entry source and
@@ -337,6 +341,10 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
             or entry.data.get("source") in ("yaml", "json")):
         raise ValueError("readonly_import_configuration")
     async with runtime.executor._lock:
+        if authorize is not None:
+            admitted = await authorize()
+            if admitted != expected_revision:
+                raise ValueError("stale_settings")
         committed = effective_configuration(entry)
         desired = saved_configuration(entry)
         if (not runtime.active or committed != runtime.configuration
