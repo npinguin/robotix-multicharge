@@ -69,9 +69,9 @@ def _phases(raw):
 
 
 def _native_status_labels(raw):
-    """Parse user-supplied native EVSE states, never infer provider semantics."""
+    """Parse user-supplied native Charger states, never infer provider semantics."""
     if not isinstance(raw, str):
-        raise ValueError("Expected comma-separated native EVSE states")
+        raise ValueError("Expected comma-separated native Charger states")
     return [item.strip() for item in raw.split(",") if item.strip()]
 
 
@@ -629,7 +629,7 @@ class RobotixMultiChargeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             elif entry.data.get("configuration") != cfg or (
                     entry.data.get("source") != expert_format):
                 # An unloaded Config Entry cannot prove that any formerly or
-                # newly owned commissioned EVSE is physically idle. Refuse a
+                # newly owned commissioned Charger is physically idle. Refuse a
                 # structural import rather than mutating its command owner.
                 old_chargers = entry.data.get("configuration", {}).get(
                     "chargers", []

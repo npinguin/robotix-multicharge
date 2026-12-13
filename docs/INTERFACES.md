@@ -79,7 +79,7 @@ The existing `domain.py` and `contracts.py` are internal types. Extend the exist
 | Accepted charging-source binding and normalized charging meaning | MultiCharge charging specialization | Explicit source selection, timestamp, units, quality, capability and provenance; never guess by friendly name |
 | Demand and policy | Exactly one selected authority per asset | Target or explicit kWh/duration, deadline, priority, revision and status; no duplicate target setters |
 | Quarter-hour plan | One `ChargeController` | Per-Charger/Asset plan revision and coverage; signed grid/PV constraints and verified circuit/phase ceilings; explain infeasible targets |
-| Physical EVSE commands | One MultiCharge executor for its configured Charger commands | Authentication/permission, unique request/owner, capability, serialized execution, protected STOP and correlated observed readback |
+| Physical Charger commands | MultiCharge Charging Control for its configured Charger commands | Authentication/permission, unique request/owner, capability, serialized execution, protected STOP and correlated observed readback |
 | UI and outside consumers | Read-only canonical plan/observations plus guarded actions | No UI-owned facts/price math/plan engine, no raw service bypass and no mandatory external product |
 
 ### Required contract invariants
@@ -128,7 +128,7 @@ The [canonical functional specification](FUNCTIONAL_SPECIFICATION.md) owns the u
 | Charger | `budget_accrued_cost`, `budget_cost_quality`, `budget_currency` on durable closed session receipt | Independent physical STOP/readback is required; `qualified_effective_meter_increments`, `conservative_effective_upper_bound`, or unknown, with original asset/Charger ID at time; no duplicate Finance ledger |
 | ChargeController | One plan/revision, source quality, effective tariff coverage, proposed/accepted/measured slots | Weekday windows and money constraints use the *existing* executor/admission, not an HA automation or parallel price engine |
 
-**Failure/permission:** invalid/non-effective budget tariff, source gap/stale meter, missing native connected/readback, unavailable applicable limit or inactive Charger, expiry, unavailable price, unrelated EVSE STOP blocked behind another START, single-EVSE competing commands and corrupted persisted evidence all retain explicit outcomes. The physically qualified STOP fast-path for a different already-active Charger still uses the one executor, no physical success until verified independent readback.
+**Failure/permission:** invalid/non-effective budget tariff, source gap/stale meter, missing native connected/readback, unavailable applicable limit or inactive Charger, expiry, unavailable price, unrelated Charger STOP blocked behind another START, same-Charger competing commands and corrupted persisted evidence all retain explicit outcomes. The physically qualified STOP fast-path for a different already-active Charger still uses the one executor, no physical success until verified independent readback.
 
 Developer and isolated-HA source tests do not establish real browser/provider/field acceptance. See [Issue #1](https://github.com/npinguin/robotix-multicharge/issues/1) and [pull requests](https://github.com/npinguin/robotix-multicharge/pulls?q=is%3Apr) for exact head and remaining gates.
 

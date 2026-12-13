@@ -2385,11 +2385,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       const state=this._hass?.states?.[entity]?.state;
       const confirmed=state!==undefined&&state!=="unknown"&&
         state!=="unavailable"&&Math.abs(Number(state)-value)<0.00001;
-      // An EVSE may quantize a requested kW into real physical Amp steps:
+      // A Charger may quantize a requested kW into real physical Amp steps:
       // never claim a requested setpoint equals physically measured power.
       this._settingsFeedback={
         status:confirmed?"confirmed":"accepted_unconfirmed",
-        message:confirmed?"Saved":"Awaiting native HA/EVSE readback"
+        message:confirmed?"Saved":"Awaiting native Charger readback"
       };
       if(!confirmed&&field!=="set_charging_power_kw")
         this._pendingNative={entity,expected:String(value)};

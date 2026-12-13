@@ -27,7 +27,7 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
 def _valid_wall_utc(local_day: date, clock: str, zone: ZoneInfo) -> datetime:
-    """Reuse EVSC V2's real local-minute/DST semantics without its runtime.
+    """Resolve local-minute/DST semantics for the configured charging schedule.
 
     A spring gap moves to the first actual minute; a repeated autumn minute
     picks the later occurrence. Never compare naive local time as UTC.
