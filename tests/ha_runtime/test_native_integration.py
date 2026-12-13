@@ -192,6 +192,40 @@ async def test_native_pause_resume_never_bypass_admin_authorization():
 
 
 @pytest.mark.asyncio
+async def test_native_start_reuses_exact_charger_and_admin_executor():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.robotix_multicharge.button import _StartButton
+
+    charger = {"id": "charger-a", "name": "Charger A", "active": True}
+    execute = AsyncMock(return_value={"status": "confirmed", "reason": "READBACK"})
+    runtime = SimpleNamespace(configuration={"chargers": [charger]}, executor=SimpleNamespace(execute=execute))
+    button = _StartButton(charger, runtime)
+    button.hass = SimpleNamespace(auth=SimpleNamespace(async_get_user=AsyncMock(
+        return_value=SimpleNamespace(is_admin=False))))
+    button._context = SimpleNamespace(user_id="resident")
+    assert button.unique_id == "robotix_multicharge:charger:charger-a:start"
+    with pytest.raises(RuntimeError, match="administrator"):
+        await button.async_press()
+    button._context.user_id = None
+    with pytest.raises(RuntimeError, match="administrator"):
+        await button.async_press()
+    execute.assert_not_awaited()
+    button._context.user_id = "admin"
+    button.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
+    runtime.configuration["chargers"] = []
+    with pytest.raises(RuntimeError, match="NOT_COMMISSIONED"):
+        await button.async_press()
+    execute.assert_not_awaited()
+    runtime.configuration["chargers"] = [charger]
+    await button.async_press()
+    execute.assert_awaited_once_with("charger-a", "manual_start", context=button._context)
+    execute.return_value = {"status": "execution_unknown", "reason": "PHYSICAL_READBACK_TIMEOUT"}
+    with pytest.raises(RuntimeError, match="PHYSICAL_READBACK_TIMEOUT"):
+        await button.async_press()
+
+
+@pytest.mark.asyncio
 async def test_all_native_owner_settings_deny_resident_service_bypass():
     """Backend enforces HA admin regardless of a browser's hidden controls."""
     from types import SimpleNamespace
@@ -1221,14 +1255,14 @@ async def test_every_logical_device_auto_creates_own_native_inputs(hass: HomeAss
         ("charger", "socket"): {
             "select": ("plan_color", "asset", "control_owner"),
             "text": ("name",),
-            "button": ("confirm_connection", "stop", "pause", "resume"),
+            "button": ("confirm_connection", "start", "stop", "pause", "resume"),
         },
         ("charger", "smart"): {
             "number": ("min_charging_power_kw", "max_charging_power_kw",
                        "set_charging_power_kw"),
             "select": ("plan_color", "asset", "control_owner"),
             "text": ("name",),
-            "button": ("confirm_connection", "stop", "pause", "resume"),
+            "button": ("confirm_connection", "start", "stop", "pause", "resume"),
         },
     }
     for (kind, uid), platforms in expected.items():
