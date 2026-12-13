@@ -1956,7 +1956,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
   }
   nativeCommandEntity(charger,action){
-    const field=({manual_start:"start",manual_stop:"manual_stop",auto:"auto",stop:"stop",pause:"pause",resume:"resume"})[action];
+    const field=({manual_start:"start",manual_adjust:"start",manual_stop:"manual_stop",auto:"auto",stop:"stop",pause:"pause",resume:"resume"})[action];
     const entity=field&&this.ownerEntity("charger",charger,field);
     return typeof entity==="string"&&entity.startsWith("button.")?entity:null;
   }
@@ -1965,8 +1965,12 @@ class RobotixMultiChargeCard extends HTMLElement {
     // Ordinary controls use the exact native owning Charger device.
     // A structured one-off request remains a single authorized transaction.
     const native=manualRequest===null&&["manual_start","manual_stop","auto","stop","pause","resume"].includes(action);
-    const entity=native?this.nativeCommandEntity(charger,action):null;
-    if(native&&(!entity||typeof this._hass.callService!=="function")){
+    const structured=manualRequest!==null&&["manual_start","manual_adjust"].includes(action);
+    const entity=this.nativeCommandEntity(charger,action);
+    const revision=this._data?.configuration_revision;
+    const controller=this._data?.controller_id;
+    if(!entity||(!native&&!structured)||(native&&typeof this._hass.callService!=="function")||
+       (structured&&(!revision||typeof this._hass.callWS!=="function"))){
       this._commandFeedback[charger]={status:"rejected",reason:"SOURCE_NOT_SELECTED"};
       this.passiveRender();return;
     }
@@ -1987,12 +1991,19 @@ class RobotixMultiChargeCard extends HTMLElement {
           {status:"accepted_unconfirmed",reason:"Pending",ha_context_id,requestedAt:Date.now()}:
           {status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
       }else{
-        const request={type:"robotix_multicharge/command",charger_id:charger,action};
-        if(manualRequest)Object.assign(request,manualRequest);
+        // HA's native response-bearing entity action retains the full atomic
+        // one-off intent and exact session identity, without a custom WS route.
+        const service_data={...manualRequest,action,expected_revision:revision};
         const epoch=this._data?.command_request_epoch;
-        if(!["stop","manual_stop","pause"].includes(action)&&typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
-          request.request_id=epoch?"mc1:"+epoch+":"+crypto.randomUUID():crypto.randomUUID();
-        outcome=await this._hass.callWS(request);
+        if(typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
+          service_data.request_id=epoch?"mc1:"+epoch+":"+crypto.randomUUID():crypto.randomUUID();
+        const reply=await this._hass.callWS({type:"call_service",domain:"robotix_multicharge",
+          service:"charging_action",target:{entity_id:entity},service_data,return_response:true});
+        const receipt=reply?.response;
+        outcome=receipt&&reply?.context?.id&&receipt.ha_context_id===reply.context.id&&
+          receipt.charger_id===charger&&receipt.controller_id===controller&&
+          receipt.configuration_revision===revision&&["confirmed","rejected","execution_unknown"].includes(receipt.status)?
+          receipt:{status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
       }
       // A late response from the preempted action cannot overwrite STOP.
       if(this._latestCommand[charger]===token){
@@ -2002,7 +2013,7 @@ class RobotixMultiChargeCard extends HTMLElement {
           delete this._manualDrafts[charger];
         }
       }
-      if(native||outcome.status==="confirmed"){
+      if(native||structured||outcome.status==="confirmed"){
         if(native)this.reconcileNativeCommandFeedback(this._data);
         this._last=0;
         if(this._loading)this._refreshPending=true;else await this.load();
@@ -2010,10 +2021,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     }catch(error){
       const retryBoundary=/REQUEST_EPOCH_EXPIRED|REQUEST_RETRY_CAPACITY/.test(String(error?.message||error));
       if(this._latestCommand[charger]===token)this._commandFeedback[charger]={
-        status:native?"execution_unknown":"rejected",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
+        status:retryBoundary?"rejected":"execution_unknown",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
       };
       // Refresh evidence only. Never automatically dispatch a new identity.
-      if(native||retryBoundary){this._last=0;if(this._loading)this._refreshPending=true;else await this.load();}
+      if(native||structured||retryBoundary){this._last=0;if(this._loading)this._refreshPending=true;else await this.load();}
     }finally{
       const index=pending.indexOf(token);if(index>=0)pending.splice(index,1);
       if(!pending.length){delete this._commandPending[charger];delete this._latestCommand[charger];}
@@ -4130,7 +4141,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const sameOwner=()=>this._data?.configuration?.chargers?.some(c=>c.id===charger.id&&c.asset===charger.asset&&c.control_owner!=="external");
     const action=adjusting?"manual_adjust":"manual_start";
     const sameSession=()=>!adjusting||this._data?.active_sessions?.[charger.id]?.started_at===draft.sessionStartedAt;
-    const allowed=()=>this.canManage()&&sameOwner()&&sameSession()&&(adjusting?live().resident_adjust_allowed===true:live().resident_start_allowed===true)&&reason()==="READY"&&!this.commandBusy(charger.id,action);
+    const allowed=()=>this.canManage()&&Boolean(this.nativeCommandEntity(charger.id,action)&&this._data?.configuration_revision)&&sameOwner()&&sameSession()&&(adjusting?live().resident_adjust_allowed===true:live().resident_start_allowed===true)&&reason()==="READY"&&!this.commandBusy(charger.id,action);
     const submit=mcButton(adjusting?"Apply charging adjustment":"Start manual charging",()=>{const req=payload();if(req&&allowed())this.command(charger.id,action,req);});
     const feedback=mcEl("p","muted small");
     const update=()=>{submit.disabled=!allowed()||payload()===null;feedback.textContent=!sameOwner()||!sameSession()?mcTr("Configuration changed; reopen manual charging"):reason()==="READY"?"":mcReason(reason());};

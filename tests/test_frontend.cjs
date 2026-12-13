@@ -316,7 +316,7 @@ async function main(){
   // its own START too; duplicate STOP and late START feedback are guarded.
   const concurrent=new Card(), pendingCommands=[];
   concurrent.render=()=>{};concurrent.load=async()=>{};
-  concurrent._data={preference_entities:{chargers:{a:{manual_stop:"button.registered_a_stop"},b:{manual_stop:"button.registered_b_stop"}}}};
+  concurrent._data={controller_id:"site",configuration_revision:"concurrent-revision",preference_entities:{chargers:{a:{start:"button.registered_a_start",manual_stop:"button.registered_a_stop"},b:{manual_stop:"button.registered_b_stop"}}}};
   concurrent._hass={user:{is_admin:true},
     callWS:req=>new Promise(resolve=>pendingCommands.push({req,resolve})),
     callService:(domain,service,args)=>new Promise(resolve=>pendingCommands.push({req:{domain,service,...args},resolve}))};
@@ -325,12 +325,15 @@ async function main(){
   const ownStop=concurrent.command("a","manual_stop");
   await concurrent.command("a","manual_stop");
   await concurrent.command("a","manual_start",{duration_minutes:30});
-  assert.deepEqual(pendingCommands.map(x=>x.req.entity_id||x.req.action),["manual_start","button.registered_b_stop","button.registered_a_stop"]);
+  assert.deepEqual(pendingCommands.map(x=>x.req.entity_id||x.req.target?.entity_id),["button.registered_a_start","button.registered_b_stop","button.registered_a_stop"]);
+  assert.equal(pendingCommands[0].req.type,"call_service");
+  assert.equal(pendingCommands[0].req.service,"charging_action");
+  assert.equal(pendingCommands[0].req.service_data.expected_revision,"concurrent-revision");
   assert.deepEqual(pendingCommands[2].req,{domain:"button",service:"press",entity_id:"button.registered_a_stop"});
-  concurrent._data.command_outcomes={a:{charger_id:"a",ha_context_id:"ctx-a-stop",status:"confirmed",reason:"STOP_CONFIRMED"}};
+  concurrent._data.command_outcomes={a:{charger_id:"a",controller_id:"site",configuration_revision:"concurrent-revision",ha_context_id:"ctx-a-stop",status:"confirmed",reason:"STOP_CONFIRMED"}};
   pendingCommands[2].resolve({context:{id:"ctx-a-stop"}});await ownStop;
   assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED");
-  pendingCommands[0].resolve({status:"rejected",reason:"START_PREEMPTED"});await starting;
+  pendingCommands[0].resolve({context:{id:"ctx-start"},response:{charger_id:"a",controller_id:"site",configuration_revision:"concurrent-revision",ha_context_id:"ctx-start",status:"rejected",reason:"START_PREEMPTED"}});await starting;
   assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED","late START must not overwrite newer STOP");
   pendingCommands[1].resolve({context:{id:"ctx-b-stop"}});await otherStop;
   assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Service acknowledgement without exact receipt is not physical proof");
@@ -1001,6 +1004,7 @@ async function main(){
   // qualified native sources exist; no fake smart-plug cable evidence.
   const minimalData=JSON.parse(JSON.stringify(fixture));
   minimalData.configuration_revision="minimal-rev-a";
+  minimalData.preference_entities.chargers.plug={start:"button.registered_plug_start"};
   minimalData.configuration.assets=[];
   minimalData.configuration.chargers=[{
     id:"plug",name:"Simple charger",kind:"on_off",rated_power_kw:1.8,
@@ -1019,8 +1023,13 @@ async function main(){
     user:{is_admin:true},states:{},
     callWS:async request=>{
       manualWS.push(request);
-      return request.type==="robotix_multicharge/command"?
-        {status:"confirmed",action:"start"}:JSON.parse(JSON.stringify(minimalData));
+      if(request.type==="robotix_multicharge/command")throw Error("Legacy physical route is forbidden");
+      if(request.type==="call_service"&&request.service==="charging_action"){
+        const id="ctx-plug-"+manualWS.length;
+        return {context:{id},response:{status:"confirmed",action:"start",charger_id:"plug",
+          controller_id:minimalData.controller_id,configuration_revision:minimalData.configuration_revision,ha_context_id:id}};
+      }
+      return JSON.parse(JSON.stringify(minimalData));
     }
   };
   await new Promise(resolve=>setImmediate(resolve));
@@ -1029,10 +1038,10 @@ async function main(){
   assert.ok(standaloneCard,"Basic Overview includes a charger without an asset");
   assert.ok(find(standaloneCard,"button","Start charging").disabled,"Unknown connection remains a real admission blocker");
   assert.ok(content(standaloneCard).includes("Connection not verified"));
-  const writesBeforeOverview=manualWS.filter(r=>r.type==="robotix_multicharge/command").length;
+  const writesBeforeOverview=manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length;
   find(standaloneCard,"button","Charging options").click();
   assert.ok(find(minimalCard.shadowRoot,"button","Start manual charging").disabled);
-  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,writesBeforeOverview,"Opening a local goal editor never writes");
+  assert.equal(manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length,writesBeforeOverview,"Opening a local goal editor never writes");
   find(minimalCard.shadowRoot,"button","Cancel").click();
   find(minimalCard.shadowRoot,"button","Chargers").click();
   find(minimalCard.shadowRoot,"button","Charging options").click();
@@ -1056,7 +1065,7 @@ async function main(){
   minimalCard.render();
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)").value,"15",
     "Non-executed user draft survives a normal source repaint");
-  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,0,
+  assert.equal(manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length,0,
     "No physical command may originate from a disabled manual setup");
 
   minimalData.command_capabilities.plug.manual_one_off_allowed=true;
@@ -1070,8 +1079,8 @@ async function main(){
     "Existing safe executor remains reachable once qualification succeeds");
   enabledStart.click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(manualWS.some(r=>r.type==="robotix_multicharge/command"&&
-    r.charger_id==="plug"&&r.action==="manual_start"&&r.duration_minutes===15),
+  assert.ok(manualWS.some(r=>r.type==="call_service"&&r.service==="charging_action"&&
+    r.target.entity_id==="button.registered_plug_start"&&r.service_data.action==="manual_start"&&r.service_data.duration_minutes===15&&r.service_data.expected_revision==="minimal-rev-a"),
     "Only a bounded real executor request can start an eligible manual session");
 
   // GUEST-UX-02: the selected objective alone determines readiness and request.
@@ -1088,15 +1097,15 @@ async function main(){
   assert.ok(moneyDraft);
   moneyDraft.value="10";moneyDraft.events.input();
   assert.equal(find(minimalCard.shadowRoot,"button","Start manual charging").disabled,true);
-  const beforeMoney=manualWS.filter(r=>r.type==="robotix_multicharge/command").length;
-  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,beforeMoney);
+  const beforeMoney=manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length;
+  assert.equal(manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length,beforeMoney);
   minimalData.command_capabilities.plug.resident_goal_reasons.budget="READY";
   await minimalCard.load();
   assert.equal(finiteInput(minimalCard,"Budget limit (€)").value,"10");
   find(minimalCard.shadowRoot,"button","Start manual charging").click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(manualWS.some(r=>r.type==="robotix_multicharge/command"&&
-    r.action==="manual_start"&&r.cost_amount===10&&r.currency==="EUR"&&r.duration_minutes===undefined),
+  assert.ok(manualWS.some(r=>r.type==="call_service"&&r.service==="charging_action"&&
+    r.service_data.action==="manual_start"&&r.service_data.cost_amount===10&&r.service_data.currency==="EUR"&&r.service_data.duration_minutes===undefined),
     "Only the selected €10 objective reaches the owner-protected executor");
 
   // GUEST-UX-01: an ordinary Guest is created with an amount and relative
@@ -2410,14 +2419,16 @@ async function main(){
   const staleRequests=[];
   card._hass.callWS=async req=>{
     staleRequests.push(req);
-    if(req.type==="robotix_multicharge/command"){
+    if(req.type==="call_service"&&req.service==="charging_action"){
       fixture.command_request_epoch="new-runtime-epoch";
       throw Error("REQUEST_EPOCH_EXPIRED: refresh before a new explicit command");
     }
     return fixture;
   };
+  fixture.configuration_revision=fixture.configuration_revision||"source-fixture-revision";
+  card._data.configuration_revision=fixture.configuration_revision;
   await card.command("drive","manual_start",{duration_minutes:30});
-  assert.equal(staleRequests.filter(req=>req.type==="robotix_multicharge/command").length,1,"Expired identity never automatically replays");
+  assert.equal(staleRequests.filter(req=>req.type==="call_service"&&req.service==="charging_action").length,1,"Expired identity never automatically replays");
   assert.ok(staleRequests.some(req=>req.type==="robotix_multicharge/get_plan"));
   assert.equal(card._data.command_request_epoch,"new-runtime-epoch");
   // UC14/21/22: a dirty owner form must not suppress native live

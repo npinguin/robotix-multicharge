@@ -430,18 +430,36 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert issued == ["turn_on", "turn_off", "turn_on"]
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Manual"
     original_session = runtime.executor.session_snapshot()["plug"]
-    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug",
-                            "action": "manual_adjust", "session_started_at": original_session["started_at"],
-                            "duration_minutes": 20})
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    start_entity = registry.async_get_entity_id("button", DOMAIN, f"{DOMAIN}:charger:plug:start")
+    stop_entity = registry.async_get_entity_id("button", DOMAIN, f"{DOMAIN}:charger:plug:manual_stop")
+    revision = projection["result"]["configuration_revision"]
+    native = {"type": "call_service", "domain": DOMAIN, "service": "charging_action",
+              "target": {"entity_id": start_entity}, "return_response": True,
+              "service_data": {"action": "manual_adjust", "expected_revision": revision,
+                               "session_started_at": original_session["started_at"], "duration_minutes": 20}}
+    await client.send_json({"id": 120, **native, "target": {"entity_id": [start_entity, stop_entity]}})
+    rejected = await client.receive_json()
+    assert not rejected["success"], rejected
+    await client.send_json({"id": 121, **native, "service_data": {**native["service_data"], "expected_revision": "stale"}})
+    stale = await client.receive_json()
+    assert stale["success"] and stale["result"]["response"]["reason"] == "STALE_SETTINGS_REFRESH", stale
+    assert runtime.executor.session_snapshot()["plug"]["requested_duration_minutes"] == original_session["requested_duration_minutes"]
+    await client.send_json({"id": 104, **native})
     reply = await client.receive_json()
-    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    assert reply["success"] and reply["result"]["response"]["status"] == "confirmed", reply
+    assert reply["result"]["response"]["ha_context_id"] == reply["result"]["context"]["id"]
     amended = runtime.executor.session_snapshot()["plug"]
     assert amended["started_at"] == original_session["started_at"]
     assert amended["requested_duration_minutes"] == 20
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 105, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
+    await client.send_json({"id": 105, "type": "call_service", "domain": "button",
+                            "service": "press", "target": {"entity_id": stop_entity}})
     reply = await client.receive_json()
-    assert reply["success"] and reply["result"]["status"] == "confirmed"
+    assert reply["success"], reply
+    stopped = runtime.executor.snapshot()["plug"]
+    assert stopped["status"] == "confirmed" and stopped["ha_context_id"] == reply["result"]["context"]["id"]
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Stopped"
     await client.send_json({"id": 106, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
     reply = await client.receive_json()
