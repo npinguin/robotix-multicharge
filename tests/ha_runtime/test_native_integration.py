@@ -197,7 +197,7 @@ async def test_native_start_reuses_exact_charger_and_admin_executor():
     from unittest.mock import AsyncMock
     from custom_components.robotix_multicharge.button import _StartButton
 
-    charger = {"id": "charger-a", "name": "Charger A", "active": True}
+    charger = {"id": "charger-a", "name": "Charger A", "control_owner": "multicharge", "physical_commissioned": True}
     execute = AsyncMock(return_value={"status": "confirmed", "reason": "READBACK"})
     runtime = SimpleNamespace(configuration={"chargers": [charger]}, executor=SimpleNamespace(execute=execute))
     button = _StartButton(charger, runtime)
