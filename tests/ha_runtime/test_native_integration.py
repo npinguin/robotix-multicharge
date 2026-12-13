@@ -4754,6 +4754,21 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     assert response["actual_history_quality"] == "NOT_REQUESTED"
     assert response["actual_slots"] == []
     assert "configuration" not in response and "command_capabilities" not in response
+    # Tomorrow-only consumers do not request or imply earlier measured history.
+    from unittest.mock import patch
+
+    future = first + timedelta(days=1)
+    with patch.object(runtime, "read_history", side_effect=AssertionError("unrelated Recorder query")):
+        future_response = await hass.services.async_call(
+            DOMAIN, "get_plan", {**scope, "include_history": True,
+                                  "start": future.isoformat(),
+                                  "end": (future + timedelta(hours=1)).isoformat()},
+            blocking=True, return_response=True,
+        )
+    assert future_response["actual_history_quality"] == "FUTURE_ONLY"
+    for key in ("actual_slots", "observed_sessions", "completed_sessions"):
+        assert future_response[key] == [], key
+    assert future_response["active_sessions"] == {}
     assert runtime.executor.snapshot() == before
     assert hass.states.get("switch.example").state == "off"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
@@ -4810,6 +4825,16 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
         await hass.services.async_call(
             DOMAIN, "get_plan", scope, blocking=True, return_response=True,
         )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    recovered = await hass.services.async_call(
+        DOMAIN, "get_plan", scope, blocking=True, return_response=True,
+    )
+    assert recovered["controller_id"] == response["controller_id"]
+    assert recovered["configuration_revision"] == response["configuration_revision"]
+    assert recovered["actual_history_quality"] == "NOT_REQUESTED"
+    assert hass.states.get("switch.example").state == "off"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
 
 @pytest.mark.asyncio

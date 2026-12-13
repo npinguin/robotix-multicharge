@@ -52,7 +52,8 @@ class PowerLimitSlot:
 
     def __post_init__(self) -> None:
         _interval(self.start, self.end)
-        if not isfinite(self.max_charging_kw) or self.max_charging_kw < 0:
+        if (type(self.max_charging_kw) not in (int, float)
+                or not isfinite(self.max_charging_kw) or self.max_charging_kw < 0):
             raise ValueError("limit must be nonnegative and finite")
 
 
@@ -69,7 +70,8 @@ class PowerEnvelope:
 
     def __post_init__(self) -> None:
         _interval(self.issued_at, self.valid_until)
-        if not self.provider_id.strip() or not self.revision.strip():
+        if (not isinstance(self.provider_id, str) or not self.provider_id.strip()
+                or not isinstance(self.revision, str) or not self.revision.strip()):
             raise ValueError("provider identity and revision required")
         if self.authority not in ("advisory", "binding"):
             raise ValueError("invalid envelope authority")

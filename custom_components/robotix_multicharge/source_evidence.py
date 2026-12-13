@@ -687,9 +687,11 @@ def binding(hass, entity_id: str | None, now: datetime):
             return None, "ENVELOPE_PAYLOAD_INVALID"
         slots = []
         for item in raw:
+            limit = item["max_charging_kw"]
+            if isinstance(limit, bool):
+                raise ValueError("boolean is not a power limit")
             slots.append(PowerLimitSlot(
-                _date(item["start"]), _date(item["end"]),
-                float(item["max_charging_kw"]),
+                _date(item["start"]), _date(item["end"]), float(limit),
             ))
         slots.sort(key=lambda s: s.start)
         envelope = PowerEnvelope(

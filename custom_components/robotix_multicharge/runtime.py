@@ -1901,7 +1901,7 @@ class MultiChargeRuntime:
         slots.sort(key=lambda row: (row["start"], row["charger_id"]))
         forecast_slots = []
         if (self.forecast_assessment is not None
-                and self.configuration["controller"].get("show_indicative_forecast", True)):
+                and (technical or self.configuration["controller"].get("show_indicative_forecast", True))):
             for forecast in self.forecast_assessment.plan.slots:
                 if forecast.start >= last or forecast.end <= first:
                     continue

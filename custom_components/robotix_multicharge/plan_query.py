@@ -432,15 +432,19 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             technical=True,
         ))
         snapshot_at = datetime.now(timezone.utc)
-        if data.get("include_history", True):
+        if not data.get("include_history", True):
+            actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
+        elif start >= snapshot_at:
+            # A future-only technical query has no overlapping actual interval.
+            # Do not fetch unrelated past sessions merely to discard them.
+            actual, quality, observed, metrics = [], "FUTURE_ONLY", [], {}
+        else:
             history = await _read_interval_history(
                 runtime, result, start, end, snapshot_at,
                 charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
                 include_valuations=False, include_retired_chargers=True,
             )
             actual, quality, _, observed, metrics = history[:5]
-        else:
-            actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
         entry = hass.config_entries.async_get_entry(entry_id)
         if (not runtime.active or hass.data.get(DOMAIN, {}).get(entry_id) is not runtime
                 or entry is None or effective_configuration(entry) != result["configuration"]):

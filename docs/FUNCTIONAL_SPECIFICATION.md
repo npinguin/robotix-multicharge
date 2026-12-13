@@ -1,5 +1,9 @@
 # Robotix MultiCharge — functionele productspecificatie en use-casecontract
 
+## Native consumer and available-power evidence
+
+UC04/12/14/17/23/26 and FORECAST: native response-only plan consumers use the same Charging Planning and original receipt projection independently of the dashboard display preference. Hiding indicative forecasts in the dashboard does not remove conditional technical forecast slots or change goal feasibility, reservations or physical control. A wholly future technical read with history enabled must return explicit `FUTURE_ONLY` and no measured intervals or unrelated Recorder scan. The same native consumer must recover after Config Entry unload/setup with the same configured identities; no physical action or replay. An external binding-power source with malformed provider identity/revision or boolean/nonfinite/negative power is unavailable, not an electrical grant or an exception that breaks the existing runtime. A numeric zero remains a real binding hold. Preserve the existing single planner, control path, native identities, permissions and explicit unknown state.
+
 ## Canonical product terminology
 
 MultiCharge is generic intelligent charging management for any compatible rechargeable asset. Use **Chargeable Asset**, **Charger** and **Charge Controller** for the three existing logical objects, **Charging Planning** for the proposed charging schedule and **Charging Control** for authorized start, stop, power adjustment and independently observed outcomes. These are the product terms in functional/architecture/interface documentation, user messages and examples. Native provider identifiers, existing API/schema identifiers and actual electrical-standard references retain their original meaning; internal implementation names such as `execution.py` are not new product concepts. No alternative legacy charging product, planner or control path. Use existing stable identities and contracts unchanged.

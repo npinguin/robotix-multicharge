@@ -723,6 +723,18 @@ class EvidenceTests(unittest.TestCase):
         )})
         self.assertIsNone(binding(bad, "sensor.binding", NOW)[0])
         self.assertIsNone(binding(obj, "sensor.binding", NOW + timedelta(hours=2))[0])
+        # A malformed producer must produce an explicit unavailable envelope,
+        # never raise out of refresh or interpret a boolean as electrical power.
+        for invalid in (
+            {"provider_id": None}, {"provider_id": 12}, {"provider_id": " "},
+            {"revision": []}, {"revision": False}, {"revision": ""},
+            *({"intervals": [{**attrs["intervals"][0], "max_charging_kw": value}]}
+              for value in (True, False, None, "unknown", float("nan"), -1)),
+        ):
+            with self.subTest(invalid=invalid):
+                source = hass({"sensor.binding": state("active", **{**attrs, **invalid})})
+                self.assertEqual(binding(source, "sensor.binding", NOW),
+                                 (None, "ENVELOPE_PAYLOAD_INVALID"))
 
     def test_price_without_currency_is_not_qualified(self):
         row = {

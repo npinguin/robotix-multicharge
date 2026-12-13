@@ -240,6 +240,16 @@ class RuntimeTests(unittest.TestCase):
         result = rt.read_plan(NOW, NOW+timedelta(minutes=15))
         self.assertEqual(result["slots"], [])
         self.assertEqual(result["forecast_slots"], [])
+        # Visual suppression must never alter the native technical plan.
+        technical = rt.read_plan(NOW, NOW+timedelta(hours=2), technical=True)
+        self.assertTrue(technical["forecast_slots"])
+        self.assertTrue(all(not row["may_execute"] and not row["reserves_capacity"]
+                            for row in technical["forecast_slots"]))
+        cfg["controller"]["show_indicative_forecast"] = True
+        visible = rt.read_plan(NOW, NOW+timedelta(hours=2))
+        self.assertEqual(technical["forecast_slots"], visible["forecast_slots"])
+        self.assertEqual(technical["goal_assessments"], visible["goal_assessments"])
+        cfg["controller"]["show_indicative_forecast"] = False
         goal = result["goal_assessments"]["drive"]
         self.assertEqual(goal["status"], "achievable")
         self.assertTrue(goal["conditional"])
