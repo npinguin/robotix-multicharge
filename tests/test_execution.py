@@ -120,6 +120,41 @@ def rig(*, owner="multicharge", commissioned=True, group_kw=4.0,
 
 class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
 
+    async def test_finance_attribution_window_tracks_observed_session_only(self):
+        rt, sources, _ = rig()
+        rt.executor._finance_meter_identity = lambda source: "registry-meter-a"
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        now = datetime.now(timezone.utc)
+        from multicharge_physical_execution_test.source_evidence import number, connection
+        def observe(at, value):
+            sources["sensor.meter"].state = str(value)
+            for key in ("sensor.meter", "sensor.actual_power", "binary_sensor.cable"):
+                sources[key].last_updated = at
+            rt.executor.observe_finance_window(charger, at,
+                number(rt.hass, charger["power_entity"], "power", at),
+                connection(rt.hass, charger["connected_entity"], at))
+            return rt.executor.finance_window("evse", at)
+        self.assertIsNone(observe(now, 5))
+        later = now + timedelta(seconds=30)
+        window = observe(later, 5.1)
+        self.assertEqual(window["asset_id"], "car")
+        self.assertEqual(window["meter_registry_id"], "registry-meter-a")
+        self.assertEqual(window["start_at"], now.isoformat())
+        self.assertEqual(window["end_at"], later.isoformat())
+        self.assertEqual(window["phase"], "active")
+        self.assertNotIn("_finance_window", rt.executor.session_snapshot()["evse"])
+        self.assertIsNone(rt.executor.finance_window("evse", later+timedelta(minutes=2)))
+        self.assertIsNone(observe(later+timedelta(seconds=1), 5.05))
+        self.assertIsNone(observe(later+timedelta(seconds=2), 5.2))
+        resumed = observe(later+timedelta(seconds=3), 5.3)
+        self.assertEqual(resumed["start_at"], (later+timedelta(seconds=2)).isoformat())
+        self.assertEqual(resumed["activity_id"], window["activity_id"])
+        sources["binary_sensor.cable"].state = "off"
+        self.assertIsNone(observe(later+timedelta(seconds=4), 5.4))
+
+
+
     async def test_same_session_soc_advice_does_not_replace_actual_soc(self):
         rt, sources, services = rig()
         asset = rt.configuration["assets"][0]
