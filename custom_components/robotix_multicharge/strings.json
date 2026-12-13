@@ -384,6 +384,13 @@
       "grid_power_direction": {
         "name": "Grid meter direction"
       },
+      "resident_access": {
+        "name": "Resident access",
+        "state": {
+          "admin_only": "Administrators only",
+          "ha_permissions": "Allowed by Home Assistant permissions"
+        }
+      },
       "control_owner": {
         "name": "Activation",
         "state": {
