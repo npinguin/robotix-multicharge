@@ -1223,7 +1223,7 @@ const MC_OWNER_GROUPS = {
   ],
   asset: [
     ["Vehicle identity & lifetime",[
-      "id","name","kind","temporary","expires_at","plan_color"
+      "id","name","kind","temporary","expires_at","plan_color","resident_access"
     ]],
     ["Goal & timing",[
       "target_soc","requested_kwh","requested_duration_minutes",
@@ -1245,7 +1245,7 @@ const MC_OWNER_GROUPS = {
   charger: [
     ["Identity & ownership",[
       "id","name","kind","asset","plan_color",
-      "control_owner"
+      "control_owner","resident_access"
     ]],
     ["Connection & meter sources",[
       "control_entity","connected_entity","connected_states",
@@ -1307,7 +1307,7 @@ const MC_OWNER_NAMES = {
   capacity_kwh:"Usable battery capacity",
   max_charge_kw:"Vehicle charging limit",
   charge_efficiency:"Charging efficiency",
-  control_owner:"Activation",
+  control_owner:"Activation",resident_access:"Resident access",
   physical_commissioned:"Physical commissioning",
   control_entity:"Native Charger control switch",
   connected_entity:"Cable/connection sensor",
@@ -1354,6 +1354,7 @@ const MC_EDIT_BOOLEAN=new Set(["temporary","continuous_charging","maintain_soc_u
 const MC_EDIT_DATES=new Set(["ready_by","expires_at","earliest_start_at","expected_connection_at"]);
 const MC_EDIT_ENUM={
   control_owner:["external","multicharge"],
+  resident_access:["admin_only","ha_permissions"],
   mode:["Automatic","Solar","Economy","Ready By","Force Charge","Off"],
   plan_label_mode:["vehicle","charger","both"],
   plan_color_by:["vehicle","charger"],
@@ -1463,8 +1464,18 @@ for(const [locale,labels] of Object.entries({
   de:["Geplante Ladekosten","Indikative Ladekosten"],
   es:["Coste de carga previsto","Coste de carga indicativo"]
 }))for(const [i,key] of ["Planned charging cost","Indicative charging cost"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Toegang bewoners","Alleen beheerders","Toegestaan via Home Assistant-rechten"],
+  fr:["Accès des résidents","Administrateurs uniquement","Autorisé par les permissions Home Assistant"],
+  da:["Beboeradgang","Kun administratorer","Tilladt via Home Assistant-rettigheder"],
+  nb:["Beboertilgang","Bare administratorer","Tillatt via Home Assistant-rettigheter"],
+  sv:["Boendeåtkomst","Endast administratörer","Tillåtet via Home Assistant-behörigheter"],
+  de:["Bewohnerzugriff","Nur Administratoren","Über Home Assistant-Berechtigungen erlaubt"],
+  es:["Acceso de residentes","Solo administradores","Permitido por permisos de Home Assistant"]
+}))for(const [i,key] of ["Resident access","Administrators only","Allowed by Home Assistant permissions"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
+  if(field==="resident_access")return mcTr(value==="ha_permissions"?"Allowed by Home Assistant permissions":"Administrators only");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
   if(field==="plan_label_mode")return mcTr(({vehicle:"Vehicle",charger:"Charger",both:"Vehicle + Charger"})[value]||value);
   if(field==="plan_color_by")return mcTr(({vehicle:"Vehicle",charger:"Charger"})[value]||value);
@@ -1558,6 +1569,33 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   canManage(){return this._hass?.user?.is_admin===true&&!this._error;}
   canEditSettings(){return this.canManage()&&Boolean(this._data)&&!this._data.configuration_managed_by_yaml;}
+  residentField(scope,id,field){
+    return !this._error&&Boolean(this._hass?.user?.id)&&
+      this._dataActor===this._hass.user.id&&
+      (this._data?.resident_controls?.[scope==="charger"?"chargers":"assets"]?.[id]||[]).includes(field);
+  }
+  canCharge(id,action){
+    if(this.canManage())return true;
+    const field=({manual_start:"start",manual_adjust:"start",manual_stop:"manual_stop",auto:"auto",pause:"pause",resume:"resume"})[action];
+    return !!field&&this.residentField("charger",id,field);
+  }
+  canEditDailyAsset(id,group){
+    if(this.canEditSettings())return true;
+    if(!this._data||this._data.configuration_managed_by_yaml)return false;
+    const fields=group==="goal"?["target_soc","requested_kwh","requested_duration_minutes","requested_budget_amount"]:
+      ["ready_by","ready_by_repeat",...MC_DAYS.map(day=>"ready_day_"+day)];
+    return fields.every(field=>this.residentField("asset",id,field));
+  }
+  canSaveDailyAsset(id,changes){
+    const map={target_soc:["target_soc"],requested_kwh:["requested_kwh"],
+      requested_duration_minutes:["requested_duration_minutes"],requested_budget_amount:["requested_budget_amount"],
+      requested_budget_currency:["requested_budget_amount"],ready_by:["ready_by"],ready_by_local:["ready_by"],
+      ready_by_repeat:["ready_by_repeat"],ready_by_weekdays:MC_DAYS.map(day=>"ready_day_"+day),
+      charging_windows:MC_DAYS.map(day=>"charging_window_"+day),earliest_start_at:["earliest_start_at"],
+      expected_connection_at:["expected_connection_at"]};
+    return !this._data?.configuration_managed_by_yaml&&Object.keys(changes).length>0&&
+      Object.keys(changes).every(key=>map[key]?.every(field=>this.residentField("asset",id,field)));
+  }
   restoreViewPreferences(hass){
     // Browser-only display choices: never persist commands, goals or sources.
     const id=hass?.user?.id;
@@ -1821,8 +1859,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       const cmd={type:"robotix_multicharge/get_plan",day:requestedDay,include_history:false};
       if(queryFilter.startsWith("charger:"))cmd.charger_id=queryFilter.slice(8);
       if(queryFilter.startsWith("asset:"))cmd.asset_id=queryFilter.slice(6);
+      const actor=this._hass?.user?.id;
       const nextData=await this._hass.callWS(cmd);
-      if(epoch!==this._viewEpoch)return;
+      if(epoch!==this._viewEpoch||actor!==this._hass?.user?.id)return;
       if(requestedDay!==this._day||
           queryFilter!==(this._tab==="Charging Plan"?this._filter:"")){
         this._refreshPending=true;return;
@@ -1860,6 +1899,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const assetIds=new Set((nextData.configuration?.assets||[]).map(a=>a.id));
       for(const [drafts,ids] of [[this._manualDrafts,chargerIds],[this._goalDrafts,assetIds],[this._calendarDrafts,assetIds],[this._batteryDrafts,assetIds]])
         for(const id of Object.keys(drafts))if(!ids.has(id))delete drafts[id];
+      this._dataActor=actor;
       this._data=nextData;
       this.reconcileNativeCommandFeedback(nextData);
       this._queryScope=queryFilter;
@@ -1961,7 +2001,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     return typeof entity==="string"&&entity.startsWith("button.")?entity:null;
   }
   async command(charger,action,manualRequest=null){
-    if(this.commandBusy(charger,action)||!this._hass||!this.canManage())return;
+    if(this.commandBusy(charger,action)||!this._hass||!this.canCharge(charger,action))return;
     // Ordinary controls use the exact native owning Charger device.
     // A structured one-off request remains a single authorized transaction.
     const native=manualRequest===null&&["manual_start","manual_stop","auto","stop","pause","resume"].includes(action);
@@ -2036,7 +2076,8 @@ class RobotixMultiChargeCard extends HTMLElement {
   settingsRevision(){return this._data?.saved_configuration_revision||this._data?.configuration_revision;}
   savedConfig(){return this._data?.saved_configuration||this._data?.configuration;}
   async saveSettings(scope,targetId,changes,action,structural=false,expectedRevision=this.settingsRevision(),errorTarget=null){
-    if(this._settingsBusy||this._pendingSettings||!this._hass||!this._data||!this.canEditSettings())return;
+    if(this._settingsBusy||this._pendingSettings||!this._hass||!this._data||
+       !(this.canEditSettings()||scope==="asset"&&(action||"save")==="save"&&!structural&&this.canSaveDailyAsset(targetId,changes)))return;
     const preserveDraft=this.editingInProgress();
     if(expectedRevision!==this.settingsRevision()){
       this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
@@ -2113,7 +2154,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     // a JSON document, separate settings store or native HA Options detour.
     // Optional Asset policy fields use the authoritative effective defaults
     // already published by the runtime; opening a form never persists them.
-    const prior=record[field]??(scope==="asset"?this._data?.asset_policy_defaults?.[field]:undefined);
+    const prior=record[field]??(field==="resident_access"?"admin_only":scope==="asset"?this._data?.asset_policy_defaults?.[field]:undefined);
     if(field==="phase_limits_a"||field==="ready_by_weekdays"||
        field==="charging_windows"){
       const inputs={};
@@ -2228,7 +2269,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     else options=MC_EDIT_ENUM[field]||null;
     if(MC_EDIT_BOOLEAN.has(field))options=prior===undefined?["","true","false"]:["true","false"];
     if(options){
-      const captions={plan_label_mode:{vehicle:"Vehicle",charger:"Charger",both:"Vehicle + Charger"},plan_color_by:{vehicle:"Vehicle",charger:"Charger"},show_indicative_forecast:{true:"Show (not reserved)",false:"Hide"},solar_source_kind:{none:"Not configured",intervals:"Qualified Solar intervals",grid_export:"Measured grid export",direct_surplus:"Measured solar surplus"},grid_power_direction:{import_positive:"Import is positive",export_positive:"Export is positive"}};
+      const captions={resident_access:{admin_only:"Administrators only",ha_permissions:"Allowed by Home Assistant permissions"},plan_label_mode:{vehicle:"Vehicle",charger:"Charger",both:"Vehicle + Charger"},plan_color_by:{vehicle:"Vehicle",charger:"Charger"},show_indicative_forecast:{true:"Show (not reserved)",false:"Hide"},solar_source_kind:{none:"Not configured",intervals:"Qualified Solar intervals",grid_export:"Measured grid export",direct_surplus:"Measured solar surplus"},grid_power_direction:{import_positive:"Import is positive",export_positive:"Export is positive"}};
       const pairs=options.map(key=>[key,field==="control_owner"?(key==="multicharge"?mcTr("Active"):mcTr("Inactive")):
         MC_EDIT_BOOLEAN.has(field)&&field!=="show_indicative_forecast"?mcTr(key==="true"?"Yes":key==="false"?"No":"Not configured"):
         field==="asset"||field==="dedicated_asset_id"?((this._data?.configuration?.assets||[]).find(row=>row.id===key)?.name||key||mcTr("No vehicle")):
@@ -2381,7 +2422,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   async nativeText(scope,uid,field,value){
     const entity=this.ownerEntity(scope,uid,field);
-    if(!this.canEditSettings()||!entity||!this._hass?.callService||this._settingsBusy)
+    if(!(this.canEditSettings()||scope==="asset"&&field.startsWith("charging_window_")&&this.residentField(scope,uid,field))||!entity||!this._hass?.callService||this._settingsBusy)
       return;
     const preserveDraft=this._unsavedInput;
     this._settingsBusy=true;
@@ -2501,7 +2542,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     container.append(row);
   }
   nativeRepeatEditor(container,asset){
-    if(!this.canEditSettings())return;
+    if(!this.canEditDailyAsset(asset.id,"schedule"))return;
     const zone=this._data?.timezone||"UTC";
     const parts=instant=>Object.fromEntries(new Intl.DateTimeFormat("en-CA",{
       timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",
@@ -2626,7 +2667,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const panel=mcEl("div","details");
     for(const [day,label] of Object.entries(MC_DAY_NAMES)){
       const field="charging_window_"+day;
-      if(!this.ownerEntity("asset",asset.id,field))continue;
+      if(!this.ownerEntity("asset",asset.id,field)||!(this.canEditSettings()||this.residentField("asset",asset.id,field)))continue;
       const window=asset.charging_windows?.[day];
       const enabled=this.field(panel,mcTr(label),
         window?"on":"off",null,[
@@ -3751,8 +3792,14 @@ class RobotixMultiChargeCard extends HTMLElement {
       const planning=mcEl("div","topic-actions planning-controls");
       this.assetPlanControls(planning,controls,asset);result.append(planning);
       if(controls.children.length)foldBody.append(controls);
-    }else if(missingSoc&&sourceAsset.soc_entity)
-      mcPair(foldBody,mcTr(MC_OWNER_NAMES.soc_entity),mcEntityReference(sourceAsset.soc_entity));
+    }else{
+      const controls=mcEl("div","configuration-rows"),planning=mcEl("div","topic-actions planning-controls");
+      this.assetPlanControls(planning,controls,asset);
+      if(planning.children.length)result.append(planning);
+      if(controls.children.length)foldBody.append(controls);
+      if(missingSoc&&sourceAsset.soc_entity)
+        mcPair(foldBody,mcTr(MC_OWNER_NAMES.soc_entity),mcEntityReference(sourceAsset.soc_entity));
+    }
     const tariffDetails=mcEl("div");foldBody.append(tariffDetails);
     const socGoal=asset.target_soc!==undefined&&
       ["requested_kwh","requested_duration_minutes","requested_budget_amount"].every(k=>asset[k]==null);
@@ -3894,7 +3941,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       kind==="energy"?asset.requested_kwh:asset.target_soc;
     const stored=this._goalDrafts[asset.id];
     const draft=stored||{mode:kind,value:original===undefined?"":String(original),revision:this.settingsRevision()};
-    if(!this.canEditSettings())return;
+    if(!this.canEditDailyAsset(asset.id,"goal"))return;
     const form=mcEl("section","quick-goal");
     form.append(mcEl("h4","",mcTr("Set charging goal")));
     const controls=mcEl("div","goal-controls");
@@ -3954,7 +4001,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     card.append(form);
   }
   assetPlanControls(actions,editorTarget,asset){
-    if(!this.canEditSettings())return;
+    const canGoal=this.canEditDailyAsset(asset.id,"goal"),canSchedule=this.canEditDailyAsset(asset.id,"schedule");
+    if(!canGoal&&!canSchedule)return;
     const toggle=kind=>{
       if(this._unsavedInput||this._settingsBusy||this._pendingSettings)return;
       this._goalEditor=kind==="goal"&&this._goalEditor!==asset.id?asset.id:"";
@@ -3965,9 +4013,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     const goal=mcButton("Set charging goal",()=>toggle("goal"));
     const schedule=mcButton(this._scheduleEditor===asset.id?"Hide charging schedule":"Schedule charging",()=>toggle("schedule"));
     goal.disabled=this._settingsBusy;schedule.disabled=this._settingsBusy;
-    actions.append(goal,schedule);
-    if(this._goalEditor===asset.id)this.assetGoalEditor(editorTarget,asset);
-    if(this._scheduleEditor===asset.id){
+    if(canGoal)actions.append(goal);
+    if(canSchedule)actions.append(schedule);
+    if(canGoal&&this._goalEditor===asset.id)this.assetGoalEditor(editorTarget,asset);
+    if(canSchedule&&this._scheduleEditor===asset.id){
       const schedulePanel=mcEl("div","details schedule-editor");
       schedulePanel.append(mcEl("h4","",mcTr("When should the vehicle be ready?")));
       this.nativeRepeatEditor(schedulePanel,asset);editorTarget.append(schedulePanel);
@@ -3976,7 +4025,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   assetDailyActions(card,a,charger,chargers,showPlan,assignment,assessed=false){
     const block=mcEl("div","topic-quick");
     const controls=mcEl("div","topic-actions charge-controls");
-    if(charger&&this.canManage())this.chargingQuickActions(controls,charger,a.id);
+    if(charger)this.chargingQuickActions(controls,charger,a.id);
     if(controls.children.length)block.append(controls);
     const planning=mcEl("div","topic-actions planning-controls");
     const editors=mcEl("div");
@@ -3995,24 +4044,24 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(editors.children.length)card.append(editors);
   }
   chargingQuickActions(controls,charger,assetId=null){
-    if(!this.canManage())return;
+    if(!["manual_start","manual_stop","auto"].some(action=>this.canCharge(charger.id,action)))return;
     const actions=[["Start charging","manual_start"],["Stop charging","manual_stop"],["Auto","auto"]];
     const buttons=actions.map(([label,action])=>{
       const button=mcButton(label,()=>{
-        if(button.disabled||!this.liveCharger(charger,assetId)||!this.canManage())return;
+        if(button.disabled||!this.liveCharger(charger,assetId)||!this.canCharge(charger.id,action))return;
         this.command(charger.id,action);
       });
       button.setAttribute("data-mc-live-command",action);controls.append(button);return button;
     });
     this.liveUpdate(()=>{
       const current=this.liveCharger(charger,assetId),capability=this._data.command_capabilities?.[charger.id]||{};
-      const unavailable=!current||!this.canManage()||current.control_owner==="external";
+      const unavailable=!current||current.control_owner==="external";
       const reason=capability.resident_default_reason||"SOURCE_NOT_SELECTED";
       const [start,stop,auto]=buttons;
-      start.disabled=unavailable||!this.nativeCommandEntity(charger.id,"manual_start")||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
+      start.disabled=unavailable||!this.canCharge(charger.id,"manual_start")||!this.nativeCommandEntity(charger.id,"manual_start")||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
       start.title=reason!=="READY"?mcReason(reason):"";
-      stop.disabled=unavailable||!this.nativeCommandEntity(charger.id,"manual_stop")||this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed;
-      auto.disabled=unavailable||!this.nativeCommandEntity(charger.id,"auto")||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
+      stop.disabled=unavailable||!this.canCharge(charger.id,"manual_stop")||!this.nativeCommandEntity(charger.id,"manual_stop")||this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed;
+      auto.disabled=unavailable||!this.canCharge(charger.id,"auto")||!this.nativeCommandEntity(charger.id,"auto")||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
         (capability.automation_enabled===true&&!capability.resident_manual_active)||capability.control_mode==="Automatic"&&!capability.resident_manual_active;
       const active=Boolean(this._data.active_sessions?.[charger.id])||this._data.charger_states?.[charger.id]?.operational_status?.status==="charging";
       start.setAttribute("data-primary-action",String(!active&&!start.disabled));
@@ -4062,7 +4111,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         mcPair(summary,mcTr("Session power limit (kW)"),Number.isFinite(kw)&&kw>0?kw.toFixed(2)+" kW":freshSession.target_current_a+" A");
       }
     });
-    if((!session||adjusting)&&this.canManage()&&charger.control_owner!=="external"){
+    if((!session||adjusting)&&this.canCharge(charger.id,adjusting?"manual_adjust":"manual_start")&&charger.control_owner!=="external"){
       // Explicit optional pre-start intent remains available; ordinary Start
       // uses the backend-owned default without a form.
       const options=mcButton(adjusting?"Adjust charging":"Charging options",()=>{
@@ -4076,7 +4125,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.liveUpdate(()=>{
         const fresh=this._data.command_capabilities?.[charger.id]||{},active=this._data.active_sessions?.[charger.id];
         const current=this.liveCharger(charger,assetId);
-        options.disabled=!current||!this.canManage()||current.control_owner==="external"||Boolean(active?.resident_override)!==adjusting||Boolean(active&&!active.resident_override)||this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!fresh.resident_adjust_allowed);
+        options.disabled=!current||!this.canCharge(charger.id,adjusting?"manual_adjust":"manual_start")||current.control_owner==="external"||Boolean(active?.resident_override)!==adjusting||Boolean(active&&!active.resident_override)||this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!fresh.resident_adjust_allowed);
         // A qualified alternative is an invitation to choose a goal, not
         // permission to silently replace the backend's default START intent.
         const alternativeReady = !adjusting && !active && !options.disabled &&
@@ -4086,7 +4135,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         note.textContent=note.hidden?"":mcTr("Start unavailable")+" · "+mcReason(fresh.resident_default_reason);
       });
     }
-    if((session&&!adjusting)||this._manualEditor!==charger.id||!this.canManage()||charger.control_owner==="external")return;
+    if((session&&!adjusting)||this._manualEditor!==charger.id||!this.canCharge(charger.id,adjusting?"manual_adjust":"manual_start")||charger.control_owner==="external")return;
     card.className+=" expanded";
     const editor=mcEl("section","manual-editor quick-goal");
     editor.append(mcEl("h4","",mcTr(adjusting?"Adjust charging":"Manual charging")),
@@ -4142,7 +4191,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const sameOwner=()=>this._data?.configuration?.chargers?.some(c=>c.id===charger.id&&c.asset===charger.asset&&c.control_owner!=="external");
     const action=adjusting?"manual_adjust":"manual_start";
     const sameSession=()=>!adjusting||this._data?.active_sessions?.[charger.id]?.started_at===draft.sessionStartedAt;
-    const allowed=()=>this.canManage()&&Boolean(this.nativeCommandEntity(charger.id,action)&&this._data?.configuration_revision)&&sameOwner()&&sameSession()&&(adjusting?live().resident_adjust_allowed===true:live().resident_start_allowed===true)&&reason()==="READY"&&!this.commandBusy(charger.id,action);
+    const allowed=()=>this.canCharge(charger.id,action)&&Boolean(this.nativeCommandEntity(charger.id,action)&&this._data?.configuration_revision)&&sameOwner()&&sameSession()&&(adjusting?live().resident_adjust_allowed===true:live().resident_start_allowed===true)&&reason()==="READY"&&!this.commandBusy(charger.id,action);
     const submit=mcButton(adjusting?"Apply charging adjustment":"Start manual charging",()=>{const req=payload();if(req&&allowed())this.command(charger.id,action,req);});
     const feedback=mcEl("p","muted small");
     const update=()=>{submit.disabled=!allowed()||payload()===null;feedback.textContent=!sameOwner()||!sameSession()?mcTr("Configuration changed; reopen manual charging"):reason()==="READY"?"":mcReason(reason());};
