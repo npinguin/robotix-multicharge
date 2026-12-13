@@ -3133,8 +3133,58 @@ async def test_minimal_native_setup_then_yaml_takes_over_same_entry(hass: HomeAs
 
 
 @pytest.mark.asyncio
+async def test_file_adoption_retains_latest_native_asset_defaults(hass: HomeAssistant):
+    """UC02/06/26: native Options state, not initial setup, owns prior goals."""
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    initial = validate_configuration({
+        "controller": {"id": "home", "name": "Home", "mode": "Off",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "chargers": [],
+        "assets": [{"id": "car", "name": "Car", "kind": "vehicle",
+                    "soc_entity": "sensor.car_soc", "target_soc": 55}],
+    })
+    updated = validate_configuration({
+        **initial, "assets": [{**initial["assets"][0], "target_soc": 85,
+                              "maintain_soc_until_ready_by": False}],
+    })
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=DOMAIN, source=config_entries.SOURCE_USER,
+        version=1, minor_version=2,
+        data={"source": "ui", "configuration": initial},
+        options={"configuration": updated, "enable_ux": True},
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    before = entry.entry_id
+    hass.data[f"{DOMAIN}_source_present"] = True
+    file_asset = {k: v for k, v in updated["assets"][0].items()
+                  if k not in ("target_soc", "maintain_soc_until_ready_by")}
+    candidate = validate_configuration({**updated, "assets": [file_asset]})
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_IMPORT}, data=candidate,
+    )
+    await hass.async_block_till_done()
+    assert result["reason"] == "configuration_updated"
+    assert entry.entry_id == before
+    assert entry.data["source"] == "yaml"
+    assert entry.data["configuration"]["assets"][0]["target_soc"] == 85
+    assert entry.data["configuration"]["assets"][0]["maintain_soc_until_ready_by"] is False
+    assert entry.options["enable_ux"] is True
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
+    assert entry.state.value == "loaded"
+
+
+@pytest.mark.asyncio
 async def test_unloaded_file_adoption_uses_applied_and_pending_ownership(hass: HomeAssistant):
     """UC02/21/26/29: never infer idle from the original setup snapshot."""
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
     initial = validate_configuration({
         "controller": {"id": "home", "name": "Home", "mode": "Off",
                        "max_parallel": 1, "max_power_kw": 3.6},
