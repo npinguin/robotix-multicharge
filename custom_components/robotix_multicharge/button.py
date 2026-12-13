@@ -1,4 +1,4 @@
-"""Native guarded charging STOP, Pause/Resume and plug identity controls."""
+"""Native guarded charging START, STOP, Pause/Resume and plug identity controls."""
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
@@ -24,7 +24,7 @@ async def async_setup_entry(
     ] + [
         action(charger, runtime)
         for charger in runtime.configuration["chargers"]
-        for action in (_SafeStopButton, _PauseButton, _ResumeButton)
+        for action in (_StartButton, _SafeStopButton, _PauseButton, _ResumeButton)
     ])
     runtime._record_performance("setup_button_submit", started)
 
@@ -91,6 +91,28 @@ class _AdminChargeActionButton(_SafeStopButton):
         user = await self.hass.auth.async_get_user(actor) if actor else None
         if user is None or not user.is_admin:
             raise RuntimeError("This charging action requires an HA administrator")
+
+
+class _StartButton(_AdminChargeActionButton):
+    """Start the configured charging goal through the native resident executor."""
+    _attr_icon = "mdi:play-circle-outline"
+
+    def __init__(self, charger, runtime):
+        super().__init__(charger, runtime)
+        self._attr_name = "Start charging"
+        self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:start"
+
+    async def async_press(self) -> None:
+        await self._require_admin_context()
+        if not self.available:
+            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
+        outcome = await self.runtime.executor.execute(
+            self._charger_id, "manual_start", context=self._context
+        )
+        if outcome["status"] != "confirmed":
+            raise RuntimeError(
+                "MultiCharge START not physically confirmed: " + outcome["reason"]
+            )
 
 
 class _PauseButton(_AdminChargeActionButton):
