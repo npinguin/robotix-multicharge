@@ -3244,6 +3244,70 @@ async def test_refused_file_adoption_reload_restores_previous_native_authority(h
 
 
 @pytest.mark.asyncio
+async def test_failed_file_binding_checkpoint_preserves_original_owner(hass: HomeAssistant):
+    """UC15/26/29: file meter rebind cannot invent a new history epoch."""
+    from copy import deepcopy
+    from unittest.mock import patch, AsyncMock
+
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+    original = validate_configuration({
+        "controller": {"id": "home", "name": "Home", "mode": "Off",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "chargers": [{
+            "id": "point", "name": "Point", "kind": "on_off",
+            "rated_power_kw": 3.6, "control_entity": "switch.point",
+            "control_owner": "external", "energy_entity": "sensor.original_energy",
+        }], "assets": [],
+    })
+    entry = MockConfigEntry(
+        domain=DOMAIN, unique_id=DOMAIN, source=config_entries.SOURCE_USER,
+        version=1, minor_version=2,
+        data={"source": "ui", "configuration": original},
+        options={"enable_ux": True},
+    )
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    runtime = hass.data[DOMAIN][entry.entry_id]
+    previous_bindings = deepcopy(runtime.energy_bindings)
+    hass.data[f"{DOMAIN}_source_present"] = True
+    candidate = validate_configuration({
+        **original, "chargers": [{
+            **original["chargers"][0], "energy_entity": "sensor.new_energy",
+        }],
+    })
+    async def adopt():
+        return await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": config_entries.SOURCE_IMPORT}, data=candidate,
+        )
+    with patch.object(runtime, "persist_control_state", new_callable=AsyncMock) as persist:
+        persist.return_value = False
+        result = await adopt()
+        assert result["reason"] == "configuration_updated"
+        await hass.async_block_till_done()
+        assert persist.await_count >= 1
+        assert entry.data == {"source": "ui", "configuration": original}
+        assert entry.options["enable_ux"] is True
+        assert "pending_configuration" not in entry.options
+        assert runtime.configuration == original
+        assert runtime.energy_bindings == previous_bindings
+        assert runtime._file_adoption is None
+    result = await adopt()
+    await hass.async_block_till_done()
+    assert result["reason"] == "configuration_updated"
+    assert entry.data["source"] == "yaml"
+    assert entry.data["configuration"] == candidate
+    assert runtime.configuration == candidate
+    assert runtime.energy_bindings != previous_bindings
+    assert hass.data[DOMAIN][entry.entry_id] is runtime
+    assert runtime._file_adoption is None
+    assert "pending_configuration" not in entry.options
+
+
+@pytest.mark.asyncio
 async def test_unloaded_file_adoption_uses_applied_and_pending_ownership(hass: HomeAssistant):
     """UC02/21/26/29: never infer idle from the original setup snapshot."""
     source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN

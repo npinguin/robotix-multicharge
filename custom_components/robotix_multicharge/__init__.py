@@ -522,6 +522,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await runtime.executor.supervise()
     runtime._record_performance("setup_supervision", supervisor_started)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+    if runtime._file_adoption is not None:
+        # A startup file adoption may have committed while platform setup
+        # awaited native HA. Reuse the ordinary listener once after setup.
+        hass.async_create_task(_async_options_updated(hass, entry))
     if price_source or entry.options.get("pending_configuration") is not None:
         on_source_change()
     refresh_finance()
