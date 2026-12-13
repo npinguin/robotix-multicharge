@@ -10,18 +10,17 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import voluptuous as vol
-import probatio as ha_schema
 
 from .configuration import (
     apply_settings_change, apply_dashboard_structure, configuration_revision,
     assert_expert_authority_change, validate_configuration, effective_configuration,
-    apply_new_import_defaults, saved_configuration,
+    apply_new_import_defaults, saved_configuration, charger_is_active,
 )
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant, SupportsResponse
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.service import async_register_batched_platform_entity_service
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .const import DOMAIN
 from .execution import _assert_safe_yaml_ui_commit
@@ -86,55 +85,70 @@ async def execute_charging_request(runtime, charger_id, data, context):
     )
 
 
-async def native_structured_charge(entities, call):
-    """Exactly one owning START entity; never execute a batch or guessed ID."""
-    from .button import _StartButton
+def exact_charger_target(value):
+    """Native action accepts exactly one explicit entity, never an area or batch."""
+    ids = [value] if isinstance(value, str) else value
+    if (not isinstance(ids, list) or len(ids) != 1
+            or not isinstance(ids[0], str) or not ids[0].startswith("button.")):
+        raise vol.Invalid("Select exactly one explicit MultiCharge START entity")
+    return cv.entity_id(ids[0])
 
-    if len(entities) != 1 or not isinstance(entities[0], _StartButton):
+
+STRUCTURED_CHARGE_SCHEMA = vol.Schema({
+    vol.Required("entity_id"): exact_charger_target,
+    vol.Required("action"): vol.In(("manual_start", "manual_adjust")),
+    vol.Required("expected_revision"): str,
+    vol.Optional("current_a"): vol.Coerce(float),
+    vol.Optional("energy_kwh"): vol.Coerce(float),
+    vol.Optional("duration_minutes"): vol.Coerce(int),
+    vol.Optional("cost_amount"): vol.Coerce(float),
+    vol.Optional("currency"): str,
+    vol.Optional("request_id"): str,
+    vol.Optional("session_started_at"): str,
+    vol.Optional("use_asset_goal"): bool,
+})
+
+
+async def native_structured_charge(hass, call: ServiceCall):
+    """Resolve the actual owning Charger START entity, not a logical ID from the caller."""
+    from .plan_query import registered_owner_entity
+
+    await require_native_admin(hass, call.context)
+    entity_id = call.data["entity_id"]
+    registry, devices = er.async_get(hass), dr.async_get(hass)
+    row = registry.async_get(entity_id)
+    runtime = (hass.data.get(DOMAIN, {}).get(row.config_entry_id)
+               if row is not None and row.platform == DOMAIN else None)
+    if runtime is None or not runtime.active:
+        raise ServiceValidationError("Select exactly one loaded MultiCharge START entity")
+    charger = next((charger for charger in runtime.configuration["chargers"]
+                    if registered_owner_entity(registry, devices, row.config_entry_id,
+                        "button", "charger", charger["id"], "start") == entity_id), None)
+    if charger is None:
         raise ServiceValidationError("Select exactly one MultiCharge START entity")
-    entity = entities[0]
-    await require_native_admin(entity.hass, call.context)
-    if not entity.available or not entity.runtime.active:
+    state = hass.states.get(entity_id)
+    if not charger_is_active(charger) or state is None or state.state == "unavailable":
         raise ServiceValidationError("CHARGER_NOT_COMMISSIONED")
     try:
         return await execute_charging_request(
-            entity.runtime, entity._charger_id, call.data, call.context,
+            runtime, charger["id"], call.data, call.context,
         )
     except ValueError as exc:
         raise ServiceValidationError(str(exc)) from exc
 
 
-def exact_charger_target(data):
-    """Reject broad or mixed targets before native entity resolution filters them."""
-    ids = data.get("entity_id")
-    if (not isinstance(ids, list) or len(ids) != 1
-            or not ids[0].startswith("button.")
-            or any(key in data for key in ("device_id", "area_id", "floor_id", "label_id", "exclude"))):
-        raise ha_schema.Invalid("Select exactly one explicit MultiCharge START entity")
-    return data
-
-
 def register_command_query(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, websocket_charge_command)
-    # Native target resolution and entity permissions belong to Home Assistant.
-    # Batch resolution is used only to reject anything other than one START.
-    async_register_batched_platform_entity_service(
-        hass, DOMAIN, "charging_action", entity_domain="button",
-        func=native_structured_charge, supports_response=SupportsResponse.ONLY,
-        schema=ha_schema.All(cv.make_entity_service_schema({
-            ha_schema.Required("action"): ha_schema.In(("manual_start", "manual_adjust")),
-            ha_schema.Required("expected_revision"): str,
-            ha_schema.Optional("current_a"): ha_schema.Coerce(float),
-            ha_schema.Optional("energy_kwh"): ha_schema.Coerce(float),
-            ha_schema.Optional("duration_minutes"): ha_schema.Coerce(int),
-            ha_schema.Optional("cost_amount"): ha_schema.Coerce(float),
-            ha_schema.Optional("currency"): str,
-            ha_schema.Optional("request_id"): str,
-            ha_schema.Optional("session_started_at"): str,
-            ha_schema.Optional("use_asset_goal"): bool,
-        }), exact_charger_target),
-    )
 
+    async def charging_action(call: ServiceCall) -> dict:
+        return await native_structured_charge(hass, call)
+
+    # Reuse the native service registry and strict target schema. The same
+    # native administrator check guards both ordinary buttons and this action.
+    hass.services.async_register(
+        DOMAIN, "charging_action", charging_action, schema=STRUCTURED_CHARGE_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
 
 async def require_native_admin(hass, context):
     """Only actual HA administrators may edit domain-owned native settings.

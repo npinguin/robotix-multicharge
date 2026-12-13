@@ -16,6 +16,21 @@ from .history import receipt_overlaps, session_financial_evidence
 from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration, saved_configuration, configuration_revision
 
 
+def registered_owner_entity(registry, devices, entry_id, platform, kind, uid, field):
+    """Resolve the exact logical device's registered and enabled native entity."""
+    entity_id = registry.async_get_entity_id(
+        platform, DOMAIN, f"{DOMAIN}:{kind}:{uid}:{field}"
+    )
+    row = registry.async_get(entity_id) if entity_id else None
+    device = devices.async_get_device_by_identifier(
+        (DOMAIN, f"{kind}/{uid}"), entry_id,
+    )
+    if (row is None or row.config_entry_id != entry_id or row.disabled_by
+            or device is None or row.device_id != device.id):
+        return None
+    return entity_id
+
+
 def charger_setup_projection(hass, registry, runtime, charger):
     """Propose same-device native roles and expose effective current bounds.
 
@@ -198,17 +213,9 @@ async def websocket_get_plan(
         devices = dr.async_get(hass)
 
         def native_entity(platform, kind, uid, field):
-            entity_id = registry.async_get_entity_id(
-                platform, DOMAIN, f"{DOMAIN}:{kind}:{uid}:{field}"
+            return registered_owner_entity(
+                registry, devices, entry_id, platform, kind, uid, field,
             )
-            row = registry.async_get(entity_id) if entity_id else None
-            device = devices.async_get_device_by_identifier(
-                (DOMAIN, f"{kind}/{uid}"), entry_id,
-            )
-            if (row is None or row.config_entry_id != entry_id or row.disabled_by
-                    or device is None or row.device_id != device.id):
-                return None
-            return entity_id
         def native_select(kind, uid, field):
             return native_entity("select", kind, uid, field)
         # Use the same configuration snapshot as the response, even if an
