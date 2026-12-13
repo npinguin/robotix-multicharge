@@ -185,6 +185,33 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(rt.goal_assessments["evse"]["conditional"], True)
         self.assertNotEqual(rt.goal_assessments["evse"]["status"], "target_met")
 
+    async def test_native_terminal_outcome_preserves_actual_timestamp_and_scope(self):
+        rt, sources, services = rig()
+        before = datetime.now(timezone.utc)
+        outcome = await rt.executor.execute("evse", "start")
+        after = datetime.now(timezone.utc)
+        self.assertEqual(outcome["status"], "confirmed")
+        self.assertEqual(outcome["controller_id"], "site")
+        self.assertEqual(outcome["charger_id"], "evse")
+        self.assertEqual(outcome["action"], "start")
+        self.assertTrue(before <= datetime.fromisoformat(outcome["outcome_at"]) <= after)
+        self.assertEqual(outcome["request_id"], rt.executor.snapshot()["evse"]["request_id"])
+        self.assertEqual(outcome["outcome_at"], rt.executor.snapshot()["evse"]["outcome_at"])
+
+    async def test_native_goal_evidence_bounded_to_current_plan_and_configuration(self):
+        rt, sources, services = rig()
+        now = datetime.now(timezone.utc)
+        rt.refresh(now)
+        evidence = rt.current_goal_evidence("evse", "car", now)
+        self.assertEqual(evidence["asset_id"], "car")
+        self.assertEqual(evidence["charger_id"], "evse")
+        self.assertEqual(evidence["revision"], rt.assessment.plan.revision)
+        self.assertEqual(datetime.fromisoformat(evidence["valid_until"]), now+timedelta(minutes=2))
+        self.assertIsNone(rt.current_goal_evidence("evse", "other", now))
+        self.assertIsNone(rt.current_goal_evidence("evse", "car", now+timedelta(minutes=2)))
+        rt.configuration["controller"]["name"] = "Changed configuration"
+        self.assertIsNone(rt.current_goal_evidence("evse", "car", now))
+
     async def test_unapplied_file_source_keeps_original_protective_stop_owner(self):
         rt, states, services = rig()
         rt.file_source_verified = False
