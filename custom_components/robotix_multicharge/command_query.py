@@ -209,7 +209,7 @@ async def apply_native_preference(hass, entry, runtime, scope, target_id, change
     """Single native settings writer for HA entities and dashboard.
 
     Under the physical executor lock, validate the one Config Entry source and
-    never reload a working EVSE for a visual-only preference.
+    never reload a working Charger for a visual-only preference.
     """
     if (entry is None or entry.source == "import"
             or entry.data.get("source") in ("yaml", "json")):

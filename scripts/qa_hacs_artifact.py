@@ -394,7 +394,7 @@ print(json.dumps(report,sort_keys=True))
 
 
 # Same synthetic dense native Recorder samples against both immutable
-# artifacts. This measures projection work, not live database or EVSE latency.
+# artifacts. This measures projection work, not live database or Charger latency.
 HISTORY_BENCHMARK = r"""
 import asyncio
 import hashlib
@@ -586,7 +586,7 @@ def verify_rollback_checkpoint(candidate, manifest, work):
     run(candidate, "forward", restored, manifest["version"])
     assert before.is_file() and after.is_file()
     print("Exact predecessor/candidate native Core backup/restore and Store checkpoint PASS")
-    print("Actual site backup UI, EVSE STOP and physical acceptance are separate gates")
+    print("Actual site backup UI, Charger STOP and physical acceptance are separate gates")
 
 
 def main() -> None:
@@ -618,7 +618,7 @@ def main() -> None:
         with tempfile.TemporaryDirectory(prefix="multicharge-ha-artifact-") as tmp:
             archive.extractall(tmp)
             # Import the *shipped extracted files* under the pinned actual HA
-            # API, not the development checkout. Not a live EVSE qualification.
+            # API, not the development checkout. Not a live Charger qualification.
             checks = """
 import json
 import pathlib

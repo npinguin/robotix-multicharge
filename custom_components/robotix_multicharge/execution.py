@@ -57,7 +57,7 @@ def _assert_safe_expert_import(runtime, updated, *, source_changed=False):
     """Refuse structural import while any affected writer cannot prove idle.
 
     Inspect BOTH the currently installed writer and proposed owner/wiring.
-    A new MultiCharge owner cannot take control of an externally active EVSE.
+    A new MultiCharge owner cannot take control of an externally active Charger.
     No import may consume unresolved stored commands as if they were idle.
     """
     current = runtime.configuration
@@ -292,7 +292,7 @@ class NativeSwitchExecutor:
     def observe_connection_event(self, charger, old_state, new_state):
         """Track ordered native HA state transitions before refresh coalescing.
 
-        A positive-to-positive mapped EVSE substate transition can keep an
+        A positive-to-positive mapped Charger substate transition can keep an
         already confirmed plug only when the prior raw state/timestamp exactly
         matches the epoch we actually witnessed. Any gap, unavailable state,
         disconnect, rebind or unexpected transition immediately drops identity.
@@ -337,7 +337,7 @@ class NativeSwitchExecutor:
         self._plug_confirmations.pop(uid, None)
 
     def observe_connection(self, charger, observed):
-        """Observe continuity of a physical plug, not arbitrary EVSE substates.
+        """Observe continuity of a physical plug, not arbitrary Charger substates.
 
         A native provider may change Preparing -> Charging while the same
         connector remains occupied. Disconnect, unknown, stale, rebind and
@@ -471,7 +471,7 @@ class NativeSwitchExecutor:
         return sha256(dumps(data, sort_keys=True).encode()).hexdigest()
 
     def measured_intent_usage(self, asset, charger, occurrence, at=None):
-        """Measured progress follows the Asset's intent, never its former EVSE."""
+        """Measured progress follows the Asset's intent, never its former Charger."""
         now = at or datetime.now(timezone.utc)
         key = self._intent_key(asset, charger, occurrence)
         energy, duration, budget_amount = 0.0, 0.0, 0.0
@@ -2075,7 +2075,7 @@ class NativeSwitchExecutor:
                        datetime.now(timezone.utc))
         target_kw = current * charger["voltage_v"] * charger["phase_count"] / 1000
         tolerance = max(0.25, (charger.get("current_step_a") or 1) / 2)
-        # A native EVSE current setting is a ceiling, not a promise that
+        # A native Charger current setting is a ceiling, not a promise that
         # the vehicle will consume exactly that current. Confirm the setpoint
         # separately from actual draw; tapering or lower vehicle acceptance is valid.
         setting = number(self.runtime.hass, charger.get("current_control_entity"),
@@ -3389,8 +3389,8 @@ class NativeSwitchExecutor:
     def schedule_pending_protection(self, create_task, source_entity=None):
         """Use existing source events to dispatch STOP while reconcile awaits a command.
 
-        No extra periodic job or writer. Do not race a same-EVSE native write.
-        A peer safety violation cannot wait for a different EVSE's readback.
+        No extra periodic job or writer. Do not race a same-Charger native write.
+        A peer safety violation cannot wait for a different Charger's readback.
         Normal supervision still owns modulations and confirmation.
         """
         pending = self._start_pending | self._current_pending | self._stop_pending

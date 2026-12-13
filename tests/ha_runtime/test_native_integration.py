@@ -1,7 +1,7 @@
 """Installed Home Assistant integration lifecycle, devices and diagnostics.
 
 This uses the actual pinned HA engine and its official pytest fixtures.
-Provider states are omitted here; physical EVSE evidence is a separate field
+Provider states are omitted here; physical Charger evidence is a separate field
 acceptance, not faked in this test.
 """
 from __future__ import annotations
@@ -1108,7 +1108,7 @@ async def test_every_logical_device_auto_creates_own_native_inputs(hass: HomeAss
         "chargers": [
             {"id": "socket", "name": "Fixed outlet",
              "kind": "on_off", "rated_power_kw": 2.0},
-            {"id": "smart", "name": "Adjustable EVSE",
+            {"id": "smart", "name": "Adjustable Charger",
              "kind": "variable_current", "rated_power_kw": 3.6,
              "min_current_a": 6, "max_current_a": 16},
         ],
@@ -1363,7 +1363,7 @@ async def test_dashboard_created_charger_auto_registers_device_owned_controls(
     runtime = hass.data[DOMAIN][entry.entry_id]
     revision = await apply_native_preference(
         hass, entry, runtime, "charger", "wallbox",
-        {"name": "Standalone EVSE", "kind": "variable_current",
+        {"name": "Standalone Charger", "kind": "variable_current",
          "rated_power_kw": 3.6, "min_current_a": 6,
          "max_current_a": 16},
         action="create", structural=True,
@@ -2272,7 +2272,7 @@ async def test_installed_automatic_soc_recovers_external_stop_and_source_return(
 async def test_installed_scheduled_soc_maintenance_target_stop_reload_and_deadline(
     hass: HomeAssistant, freezer, maintain,
 ):
-    """PARITY05/11: the approved replacement on installed HA, not an EVSE field test."""
+    """PARITY05/11: the approved replacement on installed HA, not a Charger field test."""
     from datetime import datetime, timezone
     from pytest_homeassistant.common import async_fire_time_changed
 
@@ -2842,7 +2842,7 @@ async def test_installed_adjustable_consecutive_quarters_keep_one_physical_sessi
 @pytest.mark.parametrize("count", [0, 1, 4, 10])
 @pytest.mark.asyncio
 async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant, count):
-    """Measured HA owner/aggregate publication and lifecycle; not EVSE or soak proof."""
+    """Measured HA owner/aggregate publication and lifecycle; not Charger or soak proof."""
     from time import perf_counter, process_time
     from homeassistant.helpers import entity_registry as er
 
@@ -3175,7 +3175,7 @@ async def test_expert_json_include_skips_wizard_and_reuses_entry(hass: HomeAssis
     assert entry.data["configuration"]["controller"]["max_power_kw"] == 7.2
     assert entry.data["configuration"]["assets"][0]["requested_kwh"] == 3.5
     # Reimport preserves one Config Entry without silently commissioning
-    # an EVSE or changing the existing external writer.
+    # a Charger or changing the existing external writer.
     assert entry.data["configuration"]["chargers"][0]["control_owner"] == "external"
     assert entry.data["configuration"]["chargers"][0]["physical_commissioned"] is False
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
@@ -3401,7 +3401,7 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
             "requested_kwh": 1.0,
         }],
         "chargers": [{
-            "id": "evse", "name": "Native EVSE", "kind": "on_off",
+            "id": "evse", "name": "Native Charger", "kind": "on_off",
             "rated_power_kw": 3.6, "control_owner": "external",
             "physical_commissioned": False,
             "asset": "car", "control_entity": "switch.real_control",
@@ -3793,7 +3793,7 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
         "controller": {"id": "home", "name": "Existing site",
                        "mode": "Off", "max_parallel": 1},
         "assets": [], "chargers": [{
-            "id": "plug", "name": "External EVSE",
+            "id": "plug", "name": "External Charger",
             "kind": "on_off", "rated_power_kw": 3.6,
             "control_entity": "switch.test_plug",
             "power_entity": "sensor.unverified_plug_power",
@@ -4016,7 +4016,7 @@ async def test_native_discovery_activation_and_reload_through_websocket(
 ):
     """Installed HA registry, typed Save, busy refusal and persistent readback.
 
-    Native HA states here are controlled test inputs, not EVSE field evidence.
+    Native HA states here are controlled test inputs, not Charger field evidence.
     """
     from homeassistant.helpers import entity_registry as er
 
@@ -4053,7 +4053,7 @@ async def test_native_discovery_activation_and_reload_through_websocket(
     cfg = validate_configuration({
         "controller": {"id": "home", "name": "Home", "mode": "Off", "max_parallel": 1},
         "assets": [],
-        "chargers": [{"id": "native", "name": "Native EVSE", "kind": "variable_current",
+        "chargers": [{"id": "native", "name": "Native Charger", "kind": "variable_current",
                       "rated_power_kw": 7.4, "control_entity": switch,
                       "control_owner": "external", "physical_commissioned": False}],
     })
@@ -4208,7 +4208,7 @@ async def test_native_control_store_failed_restore_keeps_original_receipts(hass:
 async def test_native_store_pending_and_confirmed_start_reconcile_without_replay(
     hass: HomeAssistant, goal,
 ):
-    """Actual HA Store, services and state recreation; not live EVSE hardware."""
+    """Actual HA Store, services and state recreation; not live Charger hardware."""
     from copy import deepcopy
     from datetime import datetime, timedelta, timezone
     from homeassistant.helpers.storage import Store
@@ -4818,7 +4818,7 @@ async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
 ):
     """Native WebSocket readback of the exact applied cap, not a UI estimate.
 
-    Keep an external EVSE read-only. Controlled HA state inputs verify the
+    Keep an external Charger read-only. Controlled HA state inputs verify the
     installed planner and Config Entry writer, not physical charging.
     """
     from datetime import datetime, timedelta, timezone

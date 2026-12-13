@@ -666,7 +666,7 @@ def _validate_owner_relationships(assets, chargers):
             if not entity:
                 continue
             previous = physical_sources.setdefault(entity, (charger["id"], role))
-            # One native EVSE status may describe both connection and session
+            # One native Charger status may describe both connection and session
             # for the SAME charger; it is never shared between physical owners.
             shared_status = (previous[0] == charger["id"] and
                              {previous[1], role} == {"connected_entity", "session_entity"})
@@ -675,7 +675,7 @@ def _validate_owner_relationships(assets, chargers):
                     f"charger.{role}: entity also bound as {previous[0]}.{previous[1]}"
                 )
     # Each vehicle command endpoint names exactly one logical asset.
-    # These are source bindings only: the single EVSE executor still controls
+    # These are source bindings only: the single Charging Control implementation still controls
     # physical charging; no second vehicle command path is added here.
     vehicle_controls = {}
     for asset in assets:

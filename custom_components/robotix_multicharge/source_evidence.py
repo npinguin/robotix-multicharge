@@ -287,7 +287,7 @@ def session_status(hass, entity_id: str | None, now: datetime) -> Evidence:
     """Read independent source session state without treating it as charging power.
 
     A native session flag is informational: active does not prove cable,
-    identity, meter delivery or authority to issue an EVSE command.
+    identity, meter delivery or authority to issue a Charger command.
     """
     obj, evidence = _state(hass, entity_id, now, timedelta(minutes=30))
     if obj is None:

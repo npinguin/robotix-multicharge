@@ -242,6 +242,23 @@ class PackageTest(unittest.TestCase):
         for name in ("legacy_", "evsc_", "vehicle_bridge"):
             self.assertNotIn(name, source)
 
+    def test_canonical_charging_product_vocabulary(self):
+        """Keep obsolete product vocabulary out of owned docs and shipped text."""
+        files = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+        files += sorted((ROOT / "scripts").glob("*.py"))
+        files += [
+            p for p in COMPONENT.rglob("*")
+            if p.is_file() and p.suffix in {".py", ".json", ".yaml", ".js"}
+            and "vendor" not in p.relative_to(COMPONENT).parts
+        ]
+        for path in files:
+            with self.subTest(path=path.relative_to(ROOT)):
+                self.assertIsNone(
+                    re.search(r"(?i)\b(?:EVSE|EVSC)\b|\b(?:evse|evsc)_",
+                              path.read_text(encoding="utf8")),
+                    "Use the canonical charging product terminology",
+                )
+
     def test_no_legacy_runtime_import(self):
         for path in COMPONENT.glob("*.py"):
             self.assertNotIn("ev_" + "smart_charging", path.read_text(encoding="utf8"))
