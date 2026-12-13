@@ -119,6 +119,44 @@ def rig(*, owner="multicharge", commissioned=True, group_kw=4.0,
 
 
 class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
+
+    async def test_same_session_soc_advice_does_not_replace_actual_soc(self):
+        rt, sources, services = rig()
+        asset = rt.configuration["assets"][0]
+        asset.update(soc_entity="sensor.car_soc", capacity_kwh=50.0, charge_efficiency=0.9)
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        now = datetime.now(timezone.utc)
+        sources["sensor.car_soc"] = state(40, "%")
+        sources["sensor.car_soc"].last_updated = now
+        sources["sensor.meter"].last_updated = now
+        from multicharge_physical_execution_test.source_evidence import soc_with_health
+        reading = soc_with_health(rt.hass, asset["soc_entity"], None, now)
+        self.assertIsNone(rt.executor.observe_session_soc(charger, asset, now, reading))
+        later = now + timedelta(minutes=1)
+        sources["sensor.car_soc"].state = "unavailable"
+        sources["sensor.car_soc"].last_updated = later
+        sources["sensor.meter"].state = "6"
+        sources["sensor.meter"].last_updated = later
+        reading = soc_with_health(rt.hass, asset["soc_entity"], None, later)
+        advice = rt.executor.observe_session_soc(charger, asset, later, reading)
+        self.assertEqual(advice["estimated_soc_pct"], 41.8)
+        self.assertEqual(advice["delivered_grid_kwh"], 1)
+        self.assertIs(advice["execution_authorized"], False)
+        self.assertEqual(reading.quality, "unavailable")
+        self.assertNotIn("_planning_soc_anchor", rt.executor.session_snapshot()["evse"])
+        # A meter reset above its original baseline must still invalidate the anchor.
+        sources["sensor.meter"].state = "5.5"
+        sources["sensor.meter"].last_updated = later + timedelta(seconds=1)
+        self.assertIsNone(rt.executor.observe_session_soc(
+            charger, asset, later + timedelta(seconds=1), reading))
+        sources["sensor.meter"].state = "7"
+        sources["sensor.meter"].last_updated = later + timedelta(seconds=2)
+        self.assertIsNone(rt.executor.observe_session_soc(
+            charger, asset, later + timedelta(seconds=2), reading))
+        self.assertEqual(len([c for c in services.calls if c[1] == "turn_on"]), 1)
+
+
     async def test_unapplied_file_source_keeps_original_protective_stop_owner(self):
         rt, states, services = rig()
         rt.file_source_verified = False
