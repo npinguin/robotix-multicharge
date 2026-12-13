@@ -270,7 +270,7 @@ class PackageTest(unittest.TestCase):
         for path in files:
             with self.subTest(path=path.relative_to(ROOT)):
                 self.assertIsNone(
-                    re.search(r"(?i)\b(?:EVSE|EVSC)\b|\b(?:evse|evsc)_",
+                    re.search(r"(?i)\b(?:EVSEs?|EVSCs?)\b|\b(?:evse|evsc)_",
                               path.read_text(encoding="utf8")),
                     "Use the canonical charging product terminology",
                 )

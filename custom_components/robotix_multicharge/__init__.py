@@ -74,7 +74,7 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                     except ValueError:
                         hass.config_entries.async_update_entry(entry, options={
                             **entry.options, "configuration": original,
-                            "pending_configuration": changed,
+                            "pending_configuration": entry.options.get("pending_configuration") or changed,
                         })
                         return
                 # New source epochs are applied at their real boundary. The
@@ -88,10 +88,11 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
                     existing.energy_bindings = bindings
                     if not await existing.persist_control_state():
                         existing.energy_bindings = prior
-                        hass.config_entries.async_update_entry(entry, options={
-                            **entry.options, "configuration": original,
-                            "pending_configuration": changed,
-                        })
+                        if effective_configuration(entry) == changed:
+                            hass.config_entries.async_update_entry(entry, options={
+                                **entry.options, "configuration": original,
+                                "pending_configuration": entry.options.get("pending_configuration") or changed,
+                            })
                         return
                     superseded = effective_configuration(entry) != changed
                     unsafe = False

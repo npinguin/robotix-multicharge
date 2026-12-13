@@ -1067,7 +1067,7 @@ def is_plan_presentation_only_change(before, after):
 
 
 def is_in_place_runtime_preference_change(before, after):
-    """Reconcile edits to existing native preferences without stopping other EVSEs.
+    """Reconcile edits to existing native preferences without stopping other Chargers.
 
     Physical topology, source subscriptions, object registration and writer
     identity are structural and continue through the normal guarded reload.
