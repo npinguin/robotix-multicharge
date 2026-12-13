@@ -159,7 +159,7 @@ class _ResumeButton(_AdminChargeActionButton):
             )
 
 
-class _ConfirmCurrentAssetButton(_ChargerButton):
+class _ConfirmCurrentAssetButton(_AdminChargeActionButton):
     """Native per-Charger current-plug identity acknowledgement."""
     _attr_has_entity_name = True
     _attr_icon = "mdi:car-connected"
@@ -186,6 +186,7 @@ class _ConfirmCurrentAssetButton(_ChargerButton):
         return bool(charger and charger.get("connected_entity"))
 
     async def async_press(self) -> None:
+        await self._require_admin_context()
         if not self.available:
             raise RuntimeError("CHARGER_CONNECTION_SOURCE_NOT_CONFIGURED")
         async with self.runtime.executor._lock:
