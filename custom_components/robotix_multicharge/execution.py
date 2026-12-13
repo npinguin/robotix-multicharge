@@ -3822,7 +3822,7 @@ class NativeSwitchExecutor:
                       request_id=None, readback_seconds=READBACK_SECONDS,
                       current_a=None, plan_slot=None, manual_request=None,
                       active_regulation=False, completion=None, stop_decision=None,
-                      expected_configuration_revision=None):
+                      expected_configuration_revision=None, authorize=None):
         """Deduplicate caller-supplied identities before any physical side effect."""
         if action not in ("start", "stop", "set_current", "pause", "resume", "manual_start", "manual_stop", "manual_adjust", "auto"):
             raise ValueError("unsupported physical action")
@@ -3835,11 +3835,11 @@ class NativeSwitchExecutor:
                       current_a=current_a, plan_slot=plan_slot,
                       manual_request=deepcopy(manual_request),
                       active_regulation=active_regulation, completion=completion, stop_decision=stop_decision,
-                      expected_configuration_revision=expected_configuration_revision)
+                      expected_configuration_revision=expected_configuration_revision, authorize=authorize)
         if request_id is None:
             return await self._execute_once(charger_id, action, uuid4().hex, **kwargs)
         identity = (charger_id, action, current_a, kwargs["manual_request"],
-                    expected_configuration_revision)
+                    expected_configuration_revision, getattr(context, "user_id", None))
         scoped = request_id.startswith(REQUEST_EPOCH_PREFIX)
         if scoped:
             parts = request_id.split(":")
@@ -4074,7 +4074,7 @@ class NativeSwitchExecutor:
     async def _execute_once(self, charger_id, action, request_id, *, context,
                             readback_seconds, current_a, plan_slot, manual_request,
                             active_regulation, completion, stop_decision,
-                            expected_configuration_revision=None):
+                            expected_configuration_revision=None, authorize=None):
         """Perform one native action; success requires fresh independent readback."""
         started = perf_counter()
         readback_started = None
@@ -4099,6 +4099,8 @@ class NativeSwitchExecutor:
         elif resident_stop:
             action = "stop"
         if action in ("stop", "pause") and not self._stopped:
+            if authorize is not None:
+                await authorize()
             await self._prepare_stop_preemption(charger_id, request_id, stop_decision, context)
         lock_started = perf_counter()
         async with self._lock:
@@ -4131,6 +4133,13 @@ class NativeSwitchExecutor:
                     self.runtime.refresh()
                 return outcome
 
+            if authorize is not None:
+                try:
+                    admitted = await authorize()
+                except RuntimeError:
+                    return result("rejected", "NATIVE_RESIDENT_ACCESS_REVOKED")
+                if admitted != expected_configuration_revision or cfg != self.runtime.configuration:
+                    return result("rejected", "STALE_SETTINGS_REFRESH")
             if (expected_configuration_revision is not None
                     and expected_configuration_revision != configuration_revision(cfg)):
                 return result("rejected", "STALE_SETTINGS_REFRESH")
