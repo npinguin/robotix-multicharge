@@ -408,8 +408,10 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert receipt["physical_stop_confirmed"] is False
     assert receipt["actual_energy_kwh"] is None
     # Actual installed HA websocket dispatch uses the same native writer.
+    from itertools import count
+    request_ids = count(100)
     client = await hass_ws_client(hass)
-    await client.send_json({"id": 100, "type": "robotix_multicharge/get_plan",
+    await client.send_json({"id": next(request_ids), "type": "robotix_multicharge/get_plan",
                             "day": "today", "include_history": False})
     projection = await client.receive_json()
     assert projection["success"], projection
@@ -417,14 +419,14 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     command = {"type": "robotix_multicharge/command", "charger_id": "plug",
                "action": "manual_start", "duration_minutes": 10,
                "request_id": f"mc1:{epoch}:native-start"}
-    await client.send_json({"id": 101, **command})
+    await client.send_json({"id": next(request_ids), **command})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
-    await client.send_json({"id": 102, **command})
+    await client.send_json({"id": next(request_ids), **command})
     duplicate = await client.receive_json()
     assert duplicate["success"] and duplicate["result"] == reply["result"]
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 103, **command, "duration_minutes": 11})
+    await client.send_json({"id": next(request_ids), **command, "duration_minutes": 11})
     conflict = await client.receive_json()
     assert not conflict["success"] and "different command" in conflict["error"]["message"]
     assert issued == ["turn_on", "turn_off", "turn_on"]
@@ -439,20 +441,20 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
               "target": {"entity_id": start_entity}, "return_response": True,
               "service_data": {"action": "manual_adjust", "expected_revision": revision,
                                "session_started_at": original_session["started_at"], "duration_minutes": 20}}
-    await client.send_json({"id": 120, **native, "target": {"entity_id": [start_entity, stop_entity]}})
+    await client.send_json({"id": next(request_ids), **native, "target": {"entity_id": [start_entity, stop_entity]}})
     rejected = await client.receive_json()
-    assert not rejected["success"], rejected
-    await client.send_json({"id": 122, **native, "target": {"entity_id": [start_entity, "button.missing_foreign"]}})
+    assert not rejected["success"] and "Select exactly one" in rejected["error"]["message"], rejected
+    await client.send_json({"id": next(request_ids), **native, "target": {"entity_id": [start_entity, "button.missing_foreign"]}})
     mixed = await client.receive_json()
-    assert not mixed["success"], mixed
-    await client.send_json({"id": 123, **native, "target": {"entity_id": stop_entity}})
+    assert not mixed["success"] and "Select exactly one" in mixed["error"]["message"], mixed
+    await client.send_json({"id": next(request_ids), **native, "target": {"entity_id": stop_entity}})
     wrong = await client.receive_json()
-    assert not wrong["success"], wrong
-    await client.send_json({"id": 121, **native, "service_data": {**native["service_data"], "expected_revision": "stale"}})
+    assert not wrong["success"] and "Select exactly one" in wrong["error"]["message"], wrong
+    await client.send_json({"id": next(request_ids), **native, "service_data": {**native["service_data"], "expected_revision": "stale"}})
     stale = await client.receive_json()
     assert stale["success"] and stale["result"]["response"]["reason"] == "STALE_SETTINGS_REFRESH", stale
     assert runtime.executor.session_snapshot()["plug"]["requested_duration_minutes"] == original_session["requested_duration_minutes"]
-    await client.send_json({"id": 104, **native})
+    await client.send_json({"id": next(request_ids), **native})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["response"]["status"] == "confirmed", reply
     assert reply["result"]["response"]["ha_context_id"] == reply["result"]["context"]["id"]
@@ -460,14 +462,14 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert amended["started_at"] == original_session["started_at"]
     assert amended["requested_duration_minutes"] == 20
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 105, "type": "call_service", "domain": "button",
+    await client.send_json({"id": next(request_ids), "type": "call_service", "domain": "button",
                             "service": "press", "target": {"entity_id": stop_entity}})
     reply = await client.receive_json()
     assert reply["success"], reply
     stopped = runtime.executor.snapshot()["plug"]
     assert stopped["status"] == "confirmed" and stopped["ha_context_id"] == reply["result"]["context"]["id"]
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Stopped"
-    await client.send_json({"id": 106, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
+    await client.send_json({"id": next(request_ids), "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Automatic"
@@ -486,7 +488,7 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     # An idle owner rebind deliberately updates the existing runtime in place.
     # Its retry identity must still deduplicate, without any fresh actuation.
     assert runtime.executor.request_epoch == epoch
-    await client.send_json({"id": 107, **command})
+    await client.send_json({"id": next(request_ids), **command})
     rebound = await client.receive_json()
     assert rebound["success"] and rebound["result"] == duplicate["result"]
     assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
@@ -497,7 +499,7 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert runtime is not previous and not previous.active
     assert runtime.executor.request_epoch != epoch
     assert runtime.configuration["chargers"][0]["control_owner"] == "external"
-    await client.send_json({"id": 108, **command})
+    await client.send_json({"id": next(request_ids), **command})
     expired = await client.receive_json()
     assert not expired["success"] and "REQUEST_EPOCH_EXPIRED" in expired["error"]["message"]
     assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
