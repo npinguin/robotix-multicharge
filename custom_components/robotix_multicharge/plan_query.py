@@ -173,6 +173,7 @@ async def websocket_get_plan(
             raise ValueError("day or start/end required")
         entry_id, runtime = selected
         history_identity = runtime._current_session_cost_identity()
+        binding_snapshot = runtime._plan_binding
         result = deepcopy(runtime.read_plan(
             start, end,
             charger_id=msg.get("charger_id"), asset_id=msg.get("asset_id"),
@@ -323,6 +324,8 @@ async def websocket_get_plan(
             connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
                                   "History changed while reading plan; refresh")
             return
+        if binding_snapshot is not None:
+            result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
         if admin and entry.options.get("pending_configuration") is not None:
             desired = saved_configuration(entry)
             result["saved_configuration"] = desired
@@ -434,6 +437,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
         start = datetime.fromisoformat(data["start"].replace("Z", "+00:00"))
         end = datetime.fromisoformat(data["end"].replace("Z", "+00:00"))
         history_identity = runtime._current_session_cost_identity()
+        binding_snapshot = runtime._plan_binding
         result = deepcopy(runtime.read_plan(
             start, end, charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
             technical=True,
@@ -458,6 +462,8 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             raise ServiceValidationError("Configuration changed while reading plan; retry")
         if history_identity != runtime._current_session_cost_identity():
             raise ServiceValidationError("History changed while reading plan; retry")
+        if binding_snapshot is not None:
+            result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
     except (ValueError, TypeError, KeyError, OverflowError) as exc:
         raise ServiceValidationError("Invalid plan scope, filter or interval") from exc
 

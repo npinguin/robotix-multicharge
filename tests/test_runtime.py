@@ -59,6 +59,71 @@ def sample():
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_exact_binding_receipt_never_relabels_an_existing_plan(self):
+        from multicharge_runtime_test.configuration import configuration_revision
+
+        cfg = sample()
+        cfg["controller"]["binding_entity"] = "sensor.capacity"
+        cfg = validate_configuration(cfg)
+        provider = state("ready")
+        provider.attributes.update({
+            "kind": "binding_power_envelope", "authority": "binding",
+            "provider_id": "site-energy", "revision": "A",
+            "controller_id": cfg["controller"]["id"],
+            "configuration_revision": configuration_revision(cfg),
+            "issued_at": NOW.isoformat(),
+            "valid_until": (NOW + timedelta(hours=2)).isoformat(),
+            "intervals": [{"start": NOW.isoformat(),
+                           "end": (NOW + timedelta(hours=2)).isoformat(),
+                           "max_charging_kw": 2.0}],
+        })
+        states = {"sensor.capacity": provider}
+        runtime = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=states.get)), cfg)
+        runtime.refresh(NOW)
+        first = runtime.binding_receipt(NOW)
+        self.assertEqual(first["status"], "applied")
+        self.assertEqual(first["provider_revision"], "A")
+        self.assertTrue(first["scope"]["attested"])
+        self.assertEqual(first["plan_revision"], runtime.assessment.plan.revision)
+        snapshot = runtime._plan_binding
+        provider.attributes["revision"] = "B"
+        changed = runtime.binding_receipt(NOW)
+        self.assertEqual((changed["status"], changed["provider_revision"]), ("changed", "A"))
+        runtime.refresh(NOW)
+        second = runtime.binding_receipt(NOW)
+        self.assertEqual((second["status"], second["provider_revision"]), ("applied", "B"))
+        self.assertNotEqual(second["plan_revision"], first["plan_revision"])
+        old = runtime.binding_receipt(NOW, snapshot=snapshot)
+        self.assertEqual((old["status"], old["provider_revision"]), ("changed", "A"))
+        provider.attributes["intervals"][0]["max_charging_kw"] = 1.0
+        self.assertEqual(runtime.binding_receipt(NOW)["status"], "changed")
+        runtime.refresh(NOW)
+        self.assertEqual(runtime.binding_receipt(NOW)["intervals"][0]["max_charging_kw"], 1.0)
+        self.assertEqual(runtime.binding_receipt(NOW + timedelta(minutes=3))["status"], "stale_plan")
+        self.assertEqual(runtime.binding_receipt(NOW + timedelta(hours=2))["status"], "expired")
+        provider.attributes["controller_id"] = "other"
+        self.assertEqual(runtime.binding_receipt(NOW)["status"], "invalid")
+        runtime.refresh(NOW)
+        invalid = runtime.binding_receipt(NOW)
+        self.assertEqual(invalid["reason"], "ENVELOPE_SCOPE_MISMATCH")
+        self.assertIsNone(invalid["provider_revision"])
+        provider.attributes["controller_id"] = cfg["controller"]["id"]
+        provider.attributes["configuration_revision"] = "old-config"
+        self.assertEqual(runtime.binding_receipt(NOW)["reason"], "ENVELOPE_SCOPE_MISMATCH")
+        del provider.attributes["controller_id"]
+        del provider.attributes["configuration_revision"]
+        runtime.refresh(NOW)
+        self.assertFalse(runtime.binding_receipt(NOW)["scope"]["attested"])
+        self.assertEqual(runtime.binding_receipt(NOW)["status"], "applied")
+        states.pop("sensor.capacity")
+        self.assertEqual(runtime.binding_receipt(NOW)["status"], "missing")
+        runtime.configuration["controller"].pop("binding_entity")
+        self.assertEqual(runtime.binding_receipt(NOW)["status"], "changed")
+        runtime.refresh(NOW)
+        self.assertEqual(runtime.binding_receipt(NOW)["status"], "not_required")
+        restarted = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=states.get)), cfg)
+        self.assertNotEqual(restarted.binding_receipt(NOW)["status"], "applied")
+
     def test_native_action_cache_respects_current_registry_identity_and_explicit_source_loss(self):
         from multicharge_runtime_test import runtime as module
         from multicharge_runtime_test.contracts import PriceSlot

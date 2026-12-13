@@ -3110,7 +3110,6 @@ async def test_minimal_native_setup_then_yaml_takes_over_same_entry(hass: HomeAs
     })
     # Reproduce the next boot after Home Assistant has loaded the YAML
     # package: the imported source must be present before an entry can run.
-    hass.data[f"{DOMAIN}_source_present"] = True
     hass.config_entries.async_update_entry(
         entry, options={"configuration": entry.data["configuration"],
                         "enable_ux": True}
@@ -3160,7 +3159,6 @@ async def test_file_adoption_retains_latest_native_asset_defaults(hass: HomeAssi
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
     before = entry.entry_id
-    hass.data[f"{DOMAIN}_source_present"] = True
     file_asset = {k: v for k, v in updated["assets"][0].items()
                   if k not in ("target_soc", "maintain_soc_until_ready_by")}
     candidate = validate_configuration({**updated, "assets": [file_asset]})
@@ -3205,7 +3203,6 @@ async def test_refused_file_adoption_reload_restores_previous_native_authority(h
     assert await async_setup_component(hass, DOMAIN, {})
     await hass.async_block_till_done()
     runtime = hass.data[DOMAIN][entry.entry_id]
-    hass.data[f"{DOMAIN}_source_present"] = True
     candidate = validate_configuration({
         **updated, "chargers": [{
             "id": "point", "name": "Point", "kind": "on_off",
@@ -3273,7 +3270,6 @@ async def test_failed_file_binding_checkpoint_preserves_original_owner(hass: Hom
     await hass.async_block_till_done()
     runtime = hass.data[DOMAIN][entry.entry_id]
     previous_bindings = deepcopy(runtime.energy_bindings)
-    hass.data[f"{DOMAIN}_source_present"] = True
     candidate = validate_configuration({
         **original, "chargers": [{
             **original["chargers"][0], "energy_entity": "sensor.new_energy",
@@ -5081,8 +5077,9 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     )
     canonical = runtime.read_plan(first, last, charger_id="point", asset_id="asset")
     for key in ("controller_id", "configuration_revision", "revision",
-                "start", "end", "slots", "goal_assessments"):
+                "start", "end", "slots", "goal_assessments", "binding_receipt"):
         assert response[key] == canonical[key], key
+    assert response["binding_receipt"]["status"] == "not_required"
     assert canonical["forecast_slots"] == []
     assert response["slots"] == []
     assert response["forecast_slots"]

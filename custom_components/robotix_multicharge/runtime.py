@@ -1872,14 +1872,14 @@ class MultiChargeRuntime:
             } for row in self.executor.accepted_slots().values()],
         }
 
-    def binding_receipt(self, at=None):
+    def binding_receipt(self, at=None, *, snapshot=None):
         """Project the captured planner input; a live read can only invalidate it."""
         at = at or datetime.now(timezone.utc)
         setting = self.configuration["controller"]
         revision = configuration_revision(self.configuration)
         selected = setting.get("binding_entity") or setting.get("site_power_entity")
         plan = self.assessment.plan if self.assessment else None
-        captured = self._plan_binding
+        captured = snapshot if snapshot is not None else self._plan_binding
         envelope = captured[3] if captured else None
         result = {
             "status": "stale_plan", "reason": "PLAN_BINDING_NOT_CURRENT",
@@ -1925,8 +1925,10 @@ class MultiChargeRuntime:
             return status("invalid", reason)
         if fresh != envelope:
             return status("changed", "ENVELOPE_CHANGED_REPLAN_REQUIRED")
-        if (not self.file_source_verified or plan is None or captured[5] is not plan
-                or at >= plan.generated_at + timedelta(minutes=2)):
+        original_plan = captured[5]
+        if (not self.file_source_verified or plan is None or original_plan is None
+                or original_plan.revision != plan.revision
+                or not original_plan.generated_at <= at < original_plan.generated_at + timedelta(minutes=2)):
             return result
         return status("applied", "OK")
 

@@ -2833,6 +2833,18 @@ class NativeSwitchExecutor:
         if not (assessment and assessment.plan.revision == self._grant_plan_revision
                 and plan_authority_unchanged(self._grant_configuration, current)):
             return False
+        selected = current["controller"].get("binding_entity") or current["controller"].get("site_power_entity")
+        if selected:
+            captured = self.runtime._plan_binding
+            if (captured is None or captured[2] != selected or captured[3] is None
+                    or captured[5] is not assessment.plan):
+                return False
+            envelope, _ = binding(
+                self.runtime.hass, selected, at, controller_id=current["controller"]["id"],
+                configuration_revision=configuration_revision(current),
+            )
+            if envelope != captured[3]:
+                return False
         return self._slot_tariff_is_current(slot, at, self._grant_prices)
 
     def _slot_tariff_is_current(self, slot, at, prices):
