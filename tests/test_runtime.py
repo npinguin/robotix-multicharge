@@ -1923,6 +1923,7 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_restart_archive_conflict_not_published_and_does_not_starve_other_days(self):
         from copy import deepcopy
+        from unittest.mock import AsyncMock
         from multicharge_runtime_test import runtime as module
         from multicharge_runtime_test.history import _cost_bucket
 
@@ -1961,7 +1962,7 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(module, "read_archive", new=AsyncMock(side_effect=[
                 {key: conflict, other_key: original}, {key: conflict}, {other_key: original},
         ])) as reader, patch.object(module, "write_archive") as writer, patch.object(
-                rt, "persist_control_state", new=AsyncMock(return_value=True)):
+                rt, "persist_control_state", new=AsyncMock(return_value=True)) as persist:
             await rt._recover_cost_archive(days, today, rt.configuration, [], identity)
             self.assertEqual(rt._archive_partial[day], {})
             self.assertEqual(rt._daily_costs[day]["controller"]["site"]["observed_seconds"], 0)
@@ -1971,10 +1972,12 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
             await rt._retry_cost_archive(days, rt.configuration, [], identity)
             self.assertEqual(reader.call_args.args[2], {later: days[later]})
             writer.assert_not_called()
+            persist.assert_awaited_once()
         self.assertEqual(rt._archive_pending[day]["projections"], {key: original})
         self.assertNotIn(later, rt._archive_pending)
 
     async def test_archive_recovery_bounds_sparse_dates_to_one_month(self):
+        from unittest.mock import AsyncMock
         from multicharge_runtime_test import runtime as module
 
         rt = _ProductionRuntime(None, sample())

@@ -341,6 +341,7 @@ class MultiChargeRuntime:
             )
         ]
         single_archive = None
+        single_archive_read = False
         while missing:
             # Consecutive date windows bound the native statistic time range
             # even when the missing dates are sparse.
@@ -355,6 +356,7 @@ class MultiChargeRuntime:
                 raise ValueError("financial snapshot changed; retry")
             if len(days) == 1:
                 single_archive = archived
+                single_archive_read = True
             if archived is None:
                 continue
             for day, (a, b) in window.items():
@@ -400,7 +402,7 @@ class MultiChargeRuntime:
                 if quality == "FINANCIAL_DAY":
                     raw = evidence
             elif hours and day != today:
-                if single_archive is None and recorder_loaded:
+                if not single_archive_read and recorder_loaded:
                     window = {day: (first, last)}
                     single_archive = await read_archive(
                         self.hass, self.statistics_namespace, window, cfg, bindings, receipts,
@@ -575,8 +577,10 @@ class MultiChargeRuntime:
                     if len(pieces) == len(keys):
                         self._archive_partial.pop(day, None)
                         self._daily_costs[day] = merge_slices(pieces)
-                        if len([key for key in keys if key in archived]) == len(keys):
+                        if all(key in archived for key in keys):
                             self._closed_cost_days.add(day)
+                        else:
+                            self._closed_cost_days.discard(day)
                     elif pieces or self._pending_day_matches(day, (a, b)):
                         self._archive_partial[day] = pieces
                         self._closed_cost_days.discard(day)
@@ -670,6 +674,10 @@ class MultiChargeRuntime:
             else:
                 self._closed_cost_days.discard(retry_day)
         if not self.executor._persistence_verified:
+            return
+        if not missing and len(conflicts) == len(projections):
+            # Rotation and diagnostics are in-memory only; a conflict-only
+            # retry has no original data to retire and no Recorder write.
             return
         # A failed write or process restart must never trigger revaluation
         # from raw data that may already have been purged. A conflicting
