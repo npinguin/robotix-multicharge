@@ -1907,10 +1907,17 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         await rt.executor.regulate_active_plan()
         self.assertEqual(rt.executor.session_snapshot()["evse"]["target_current_a"], 15)
         self.assertEqual(len([call for call in services.calls if call[1] == "turn_on"]), 1)
-        # A missing mandatory binding is still an immediate safety STOP.
-        envelope.state = "unavailable"
+        # A malformed mandatory binding must fail closed even during an
+        # already owned and independently confirmed charging session.
+        envelope.attributes["revision"] = []
+        envelope.last_updated = datetime.now(timezone.utc)
+        rt.refresh()
+        self.assertEqual(rt.observations["sources"]["binding_quality"],
+                         "ENVELOPE_PAYLOAD_INVALID")
         await rt.executor.supervise()
         self.assertEqual(states["switch.evse_control"].state, "off")
+        self.assertEqual(len([call for call in services.calls if call[1] == "turn_off"]), 1)
+        self.assertEqual(rt.executor.snapshot()["evse"]["status"], "confirmed")
 
     async def test_seven_minute_regulation_keeps_cadence_across_quarter_and_expiry(self):
         for finite in (False, True):
@@ -2171,34 +2178,43 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         provider.attributes["intervals"][0]["value"] = 0.35
         self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_LIMIT_BLOCKED")
         self.assertEqual(rt.executor._qualified_budget_price(at, "EUR").effective_price_per_kwh, 0.35)
+        provider.attributes["intervals"][0]["value"] = False
+        self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_SOURCE_UNAVAILABLE")
+        self.assertIsNone(rt.executor._qualified_budget_price(at, "EUR"))
         provider.state = "unavailable"
         self.assertEqual(rt.executor._asset_price_policy_issue(asset, at), "PRICE_SOURCE_UNAVAILABLE")
         self.assertIsNone(rt.executor._qualified_budget_price(at, "EUR"))
 
     async def test_economy_tariff_loss_stops_between_adjustments(self):
-        rt, states, services = rig(mode="Economy")
-        quarter = datetime.now(timezone.utc).replace(
-            minute=(datetime.now(timezone.utc).minute//15)*15, second=0, microsecond=0)
-        provider = state("ready")
-        provider.attributes.update({
-            "kind": "effective_price_kwh", "currency": "EUR",
-            "valid_until": (quarter+timedelta(hours=2)).isoformat(),
-            "intervals": [{"start": quarter.isoformat(),
-                           "end": (quarter+timedelta(hours=2)).isoformat(), "value": 0.15}],
-        })
-        states["sensor.tariff"] = provider
-        rt.configuration["controller"]["price_entity"] = "sensor.tariff"
-        rt.configuration["controller"]["power_adjustment_interval_minutes"] = 60
-        for source in states.values():
-            source.last_updated = quarter+timedelta(seconds=1)
-        rt.refresh(quarter)
-        await rt.executor.advance_plan(quarter)
-        self.assertEqual(states["switch.evse_control"].state, "on")
-        provider.state = "unavailable"
-        # Do not depend on a prior planner refresh to revoke live authority.
-        await rt.executor.supervise()
-        self.assertEqual(states["switch.evse_control"].state, "off")
-        self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
+        for loss in ("unavailable", "malformed"):
+            with self.subTest(loss=loss):
+                rt, states, services = rig(mode="Economy")
+                at = datetime.now(timezone.utc)
+                quarter = at.replace(minute=(at.minute//15)*15, second=0, microsecond=0)
+                provider = state("ready")
+                provider.attributes.update({
+                    "kind": "effective_price_kwh", "currency": "EUR",
+                    "valid_until": (quarter+timedelta(hours=2)).isoformat(),
+                    "intervals": [{"start": quarter.isoformat(),
+                                   "end": (quarter+timedelta(hours=2)).isoformat(), "value": 0.15}],
+                })
+                states["sensor.tariff"] = provider
+                rt.configuration["controller"]["price_entity"] = "sensor.tariff"
+                rt.configuration["controller"]["power_adjustment_interval_minutes"] = 60
+                for source in states.values():
+                    source.last_updated = quarter+timedelta(seconds=1)
+                rt.refresh(quarter)
+                await rt.executor.advance_plan(quarter)
+                self.assertEqual(states["switch.evse_control"].state, "on")
+                if loss == "unavailable":
+                    provider.state = "unavailable"
+                else:
+                    provider.attributes["intervals"][0]["value"] = False
+                # A malformed tariff is not free energy. Do not depend on a
+                # prior planner refresh to revoke live authority.
+                await rt.executor.supervise()
+                self.assertEqual(states["switch.evse_control"].state, "off")
+                self.assertEqual([call[1] for call in services.calls], ["turn_on", "turn_off"])
 
     async def test_quarter_grant_rechecks_changed_configuration_before_start(self):
         rt, states, services = rig(mode="Automatic")
@@ -4887,6 +4903,47 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result)
         self.assertEqual([x[1] for x in services.calls], ["turn_on", "turn_off"])
         self.assertEqual(rt.executor.snapshot()["evse"]["status"], "confirmed")
+
+    async def test_unload_reconciles_physically_off_open_session_before_detach(self):
+        rt, sources, services = rig()
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        # Provider STOP arrives before the ordinary supervision callback.
+        now = datetime.now(timezone.utc)
+        sources["switch.evse_control"].state = "off"
+        sources["switch.evse_control"].last_updated = now
+        sources["sensor.actual_power"].state = "0"
+        sources["sensor.actual_power"].last_updated = now
+        sources["sensor.meter"].state = "5.4"
+        sources["sensor.meter"].last_updated = now
+        self.assertTrue(rt.executor.session_snapshot())
+        self.assertTrue(await rt.executor.shutdown())
+        self.assertFalse(rt.executor.session_snapshot())
+        self.assertFalse(rt.executor._interrupted_sessions)
+        self.assertFalse(rt.executor._inflight)
+        receipts = rt.executor.completed_sessions()
+        self.assertEqual(len(receipts), 1)
+        self.assertTrue(receipts[0]["physical_stop_confirmed"])
+        self.assertAlmostEqual(receipts[0]["actual_energy_kwh"], .4)
+        self.assertEqual([x[1] for x in services.calls], ["turn_on"])
+
+    async def test_unload_refuses_when_stop_checkpoint_write_fails(self):
+        rt, sources, services = rig()
+        from unittest.mock import AsyncMock
+        store = SimpleNamespace(async_save=AsyncMock())
+        rt.attach_control_store(store, None)
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        store.async_save.side_effect = OSError("checkpoint unavailable")
+        self.assertFalse(await rt.executor.shutdown())
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+        self.assertFalse(rt.executor._draining)
+        self.assertFalse(rt.executor._persistence_verified)
+        self.assertFalse(await rt.executor.shutdown())
+        store.async_save.side_effect = None
+        rt._control_retry_at = 0.0
+        self.assertTrue(await rt.retry_control_persistence())
+        self.assertTrue(await rt.executor.shutdown())
+        self.assertEqual([x[1] for x in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(len(rt.executor.completed_sessions()), 1)
 
     async def test_unload_revokes_admission_until_refused_or_cancelled(self):
         rt, sources, services = rig()

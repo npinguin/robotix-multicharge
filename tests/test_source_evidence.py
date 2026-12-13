@@ -75,6 +75,7 @@ class EvidenceTests(unittest.TestCase):
             ({}, "INTERVAL_PAYLOAD_INVALID"),
             ([*tomorrow[:-1], {"time": "bad", "price": 0.2}], "INTERVAL_PAYLOAD_INVALID"),
             ([*tomorrow[:-1], {**tomorrow[-1], "price": "nan"}], "INTERVAL_PAYLOAD_INVALID"),
+            ([*tomorrow[:-1], {**tomorrow[-1], "price": False}], "INTERVAL_PAYLOAD_INVALID"),
         ):
             with self.subTest(reason=reason, tomorrow=invalid):
                 provider.attributes["prices_tomorrow"] = invalid
@@ -116,6 +117,62 @@ class EvidenceTests(unittest.TestCase):
         invalid, currency = live_price(source, "sensor.price_unknown", NOW)
         self.assertEqual(invalid.quality, "invalid")
         self.assertIsNone(currency)
+
+    def test_invalid_native_numeric_evidence_is_never_zero_or_one(self):
+        for value in (True, False, None, [], {}, "nan", "inf", "unknown"):
+            with self.subTest(value=value):
+                h = hass({"sensor.power": state(value, "kW"),
+                          "sensor.energy": state(value, "kWh"),
+                          "sensor.soc": state(value, "%"),
+                          "sensor.price": state(value, "EUR/kWh")})
+                for entity, kind in (("power", "power"), ("energy", "energy"), ("soc", "soc")):
+                    evidence = number(h, "sensor."+entity, kind, NOW)
+                    self.assertIsNone(evidence.value)
+                    self.assertNotEqual(evidence.quality, "ok")
+                self.assertIsNone(live_power(h, "sensor.power", NOW).value)
+                self.assertIsNone(live_price(h, "sensor.price", NOW)[0].value)
+        for unit in ([], {}, 42):
+            h = hass({"sensor.bad": state("2", unit)})
+            self.assertEqual(number(h, "sensor.bad", "power", NOW).reason,
+                             "UNIT_UNSUPPORTED")
+            self.assertEqual(live_power(h, "sensor.bad", NOW).reason,
+                             "POWER_UNIT_UNVERIFIED")
+        h = hass({"sensor.zero": state("0", "kW"),
+                  "sensor.negative": state("-0.12", "EUR/kWh")})
+        self.assertEqual(number(h, "sensor.zero", "power", NOW).value, 0)
+        self.assertEqual(live_price(h, "sensor.negative", NOW)[0].value, -0.12)
+
+    def test_malformed_interval_values_rejected_across_existing_native_formats(self):
+        from multicharge_source_test.contracts import PriceSlot
+        with self.assertRaises(ValueError):
+            PriceSlot(NOW, NOW+timedelta(minutes=15), False, "EUR")
+        start, end = NOW.isoformat(), (NOW+timedelta(minutes=15)).isoformat()
+        validity = (NOW+timedelta(hours=1)).isoformat()
+        for bad in (True, False, None, [], {}, "nan", "inf"):
+            row = {"start": start, "end": end, "value": bad}
+            fixtures = (
+                ("price", state("ready", kind="effective_price_kwh",
+                                valid_until=validity, currency="EUR", intervals=[row])),
+                ("solar", state("ready", kind="solar_limit_kw",
+                                valid_until=validity, intervals=[row])),
+                ("price", state("0.1", "EUR/kWh", raw_today=[row])),
+                ("price", state("0.1", "EUR/kWh", data=[row])),
+                ("price", state("0.1", "EUR/kWh",
+                                prices=[{"time": start, "price": bad}])),
+            )
+            for kind, source in fixtures:
+                with self.subTest(kind=kind, source=source.attributes, value=bad):
+                    self.assertEqual(intervals(hass({"sensor.source": source}),
+                                               "sensor.source", kind, NOW),
+                                     ((), "INTERVAL_PAYLOAD_INVALID"))
+        for value, expected in (("0", 0), ("-0.1", -0.1)):
+            source = state("ready", kind="effective_price_kwh",
+                           valid_until=validity, currency="EUR",
+                           intervals=[{"start": start, "end": end, "value": value}])
+            slots, quality = intervals(hass({"sensor.source": source}),
+                                       "sensor.source", "price", NOW)
+            self.assertEqual(quality, "OK")
+            self.assertEqual(slots[0].effective_price_per_kwh, expected)
 
     def test_native_oem_soc_rejects_stale_or_unknown_health_without_bridge(self):
         fresh = hass({
@@ -723,6 +780,18 @@ class EvidenceTests(unittest.TestCase):
         )})
         self.assertIsNone(binding(bad, "sensor.binding", NOW)[0])
         self.assertIsNone(binding(obj, "sensor.binding", NOW + timedelta(hours=2))[0])
+        # A malformed producer must produce an explicit unavailable envelope,
+        # never raise out of refresh or interpret a boolean as electrical power.
+        for invalid in (
+            {"provider_id": None}, {"provider_id": 12}, {"provider_id": " "},
+            {"revision": []}, {"revision": False}, {"revision": ""},
+            *({"intervals": [{**attrs["intervals"][0], "max_charging_kw": value}]}
+              for value in (True, False, None, "unknown", float("nan"), -1)),
+        ):
+            with self.subTest(invalid=invalid):
+                source = hass({"sensor.binding": state("active", **{**attrs, **invalid})})
+                self.assertEqual(binding(source, "sensor.binding", NOW),
+                                 (None, "ENVELOPE_PAYLOAD_INVALID"))
 
     def test_price_without_currency_is_not_qualified(self):
         row = {

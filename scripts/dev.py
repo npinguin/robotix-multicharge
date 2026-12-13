@@ -28,8 +28,10 @@ def identity() -> dict:
         raise ValueError("unexpected integration domain")
     if not isinstance(manifest.get("version"), str) or not manifest["version"]:
         raise ValueError("manifest must own a nonempty software version")
-    if manifest.get("dependencies") != []:
+    if manifest.get("dependencies") != [] or manifest.get("requirements") != []:
         raise ValueError("MultiCharge must remain standalone")
+    if not set(manifest.get("after_dependencies", ())) <= {"energy", "frontend", "http", "recorder"}:
+        raise ValueError("Only supported native Home Assistant ordering is permitted")
     return manifest
 
 

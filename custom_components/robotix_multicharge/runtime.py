@@ -26,6 +26,7 @@ from .planner import compile_plan, minimum_planning_power, missing_current_conve
 from .source_evidence import (
     Evidence, binding, connection, intervals, number, session_status,
     live_power, live_price, soc_with_health, native_connection_origin,
+    native_nordpool_selection,
 )
 from .execution import NativeSwitchExecutor
 from .cost_archive import (
@@ -183,7 +184,7 @@ class MultiChargeRuntime:
         """
         key = (first, end, tuple(sorted(set(entities))))
         historical = end <= datetime.now(timezone.utc) - timedelta(minutes=2)
-        identity = (configuration_revision(self.configuration), self.executor.session_history_revision)
+        identity = self._current_session_cost_identity()
         if self._recorder_cache_identity != identity:
             self._recorder_completed.clear()
             self._recorder_cache_identity = identity
@@ -196,7 +197,9 @@ class MultiChargeRuntime:
             rows = self._recorder_completed[key][1]
             self._record_performance("recorder_completed_cache_hit", started)
             return rows
-        task = self._recorder_inflight.get(key)
+        # Do not reuse an older in-flight read for a different identity.
+        flight_key = (identity, key)
+        task = self._recorder_inflight.get(flight_key)
         if task is not None and not task.done():
             self._record_performance("recorder_inflight_cache_hit", perf_counter())
         if task is None or task.done():
@@ -211,7 +214,7 @@ class MultiChargeRuntime:
                         self._recorder_workload["max_rows"] = max(self._recorder_workload["max_rows"], count)
                     if (historical and self.active and isinstance(rows, dict)
                             and identity == self._recorder_cache_identity
-                            and identity == (configuration_revision(self.configuration), self.executor.session_history_revision)
+                            and identity == self._current_session_cost_identity()
                             and count <= 20000):
                         while len(self._recorder_completed) >= 4:
                             self._recorder_completed.pop(next(iter(self._recorder_completed)))
@@ -221,11 +224,11 @@ class MultiChargeRuntime:
                     self._record_performance("recorder_query", started)
 
             task = self.hass.async_create_task(query())
-            self._recorder_inflight[key] = task
+            self._recorder_inflight[flight_key] = task
 
             def remove(finished):
-                if self._recorder_inflight.get(key) is finished:
-                    self._recorder_inflight.pop(key, None)
+                if self._recorder_inflight.get(flight_key) is finished:
+                    self._recorder_inflight.pop(flight_key, None)
                 if not finished.cancelled():
                     finished.exception()  # consume if all waiting readers cancelled
 
@@ -245,7 +248,7 @@ class MultiChargeRuntime:
             self._record_performance("history_projection", started)
 
     def _current_session_cost_identity(self):
-        """Invalidate stale projections on source, ownership or session changes."""
+        """Identify coherent history and finance evidence across awaited reads."""
         return (
             configuration_revision(self.configuration),
             getattr(getattr(self.hass, "config", None), "time_zone", "UTC"),
@@ -267,6 +270,26 @@ class MultiChargeRuntime:
     def _pending_day_matches(self, day, bounds):
         pending = self._archive_pending.get(day)
         return pending is not None and (pending["start"], pending["end"]) == bounds
+
+    def _pending_archive_keys(self, days):
+        return tuple(key for day, bounds in days.items()
+                     if self._pending_day_matches(day, bounds)
+                     for key in self._archive_pending[day]["projections"])
+
+    def _archive_day_evidence(self, day, bounds, restored):
+        """Reconcile original pending evidence before exposing native slices."""
+        slices = hour_slices(*bounds)
+        known = {key: row for key, row in restored.items() if key in slices}
+        if self._pending_day_matches(day, bounds):
+            for key, original in self._archive_pending[day]["projections"].items():
+                if key not in slices:
+                    continue
+                if key in known and not archive_projection_matches(original, known[key]):
+                    # Neither competing amount is qualified until reconciled.
+                    known.pop(key)
+                else:
+                    known[key] = original
+        return known
 
     def _retained_finance_day(self, day, bounds, today):
         """One lifecycle rule for background and on-demand civil-day evidence."""
@@ -319,6 +342,7 @@ class MultiChargeRuntime:
             )
         ]
         single_archive = None
+        single_archive_read = False
         while missing:
             # Consecutive date windows bound the native statistic time range
             # even when the missing dates are sparse.
@@ -327,18 +351,21 @@ class MultiChargeRuntime:
                       if datetime.fromisoformat(day).date() <= limit}
             missing = [day for day in missing if day not in window]
             archived = await read_archive(self.hass, self.statistics_namespace, window,
-                                          cfg, bindings, receipts)
+                                          cfg, bindings, receipts,
+                                          exact_keys=self._pending_archive_keys(window))
             if not self.active or identity != self._current_session_cost_identity():
                 raise ValueError("financial snapshot changed; retry")
             if len(days) == 1:
-                single_archive = archived or {}
+                single_archive = archived
+                single_archive_read = True
             if archived is None:
                 continue
             for day, (a, b) in window.items():
                 slices = hour_slices(a, b)
-                pieces = {key: archived[key] for key in slices if key in archived}
-                if pieces:
-                    available[day] = merge_slices(pieces)
+                pieces = self._archive_day_evidence(day, (a, b), archived)
+                if pieces or self._pending_day_matches(day, (a, b)):
+                    available[day] = merge_slices(pieces) if pieces else daily_costs(
+                        {}, bindings, cfg, a, b, (), energy_bindings=self.energy_bindings)
                     if len(pieces) != len(slices):
                         incomplete_days.add(day)
                     else:
@@ -376,10 +403,11 @@ class MultiChargeRuntime:
                 if quality == "FINANCIAL_DAY":
                     raw = evidence
             elif hours and day != today:
-                if single_archive is None and recorder_loaded:
+                if not single_archive_read and recorder_loaded:
+                    window = {day: (first, last)}
                     single_archive = await read_archive(
-                        self.hass, self.statistics_namespace, {day: (first, last)},
-                        cfg, bindings, receipts)
+                        self.hass, self.statistics_namespace, window, cfg, bindings, receipts,
+                        exact_keys=self._pending_archive_keys(window))
                 if same_zone and day in self._archive_partial:
                     # Backfill/readback already reconciled these pieces.
                     # In particular, a known conflicting slice is absent;
@@ -387,9 +415,8 @@ class MultiChargeRuntime:
                     # be reintroduced by the hourly chart.
                     raw = dict(self._archive_partial[day])
                 else:
-                    raw = dict(single_archive or {})
-                    if self._pending_day_matches(day, (first, last)):
-                        raw.update(self._archive_pending[day]["projections"])
+                    raw = (self._archive_day_evidence(day, (first, last), single_archive)
+                           if single_archive is not None else {})
             if not self.active or identity != self._current_session_cost_identity():
                 raise ValueError("financial snapshot changed; retry")
             raw = {key: value for key, value in raw.items() if key in hours}
@@ -535,26 +562,34 @@ class MultiChargeRuntime:
         unchecked = [day for day in reversed(days)
                      if day != today and day not in self._archive_checked_days]
         if unchecked:
-            window = {day: days[day] for day in unchecked[:31]}
+            limit = datetime.fromisoformat(unchecked[0]).date() - timedelta(days=30)
+            window = {day: days[day] for day in unchecked[:31]
+                      if datetime.fromisoformat(day).date() >= limit}
             archived = await read_archive(self.hass, self.statistics_namespace, window,
-                                          cfg, self.power_bindings, receipts)
+                                          cfg, self.power_bindings, receipts,
+                                          exact_keys=self._pending_archive_keys(window))
             if not self.active or identity != self._current_session_cost_identity():
                 return
             if archived is not None:
                 self._archive_checked_days.update(window)
                 for day, (a, b) in window.items():
                     keys = hour_slices(a, b)
-                    pieces = {key: archived[key] for key in keys if key in archived}
+                    pieces = self._archive_day_evidence(day, (a, b), archived)
                     if len(pieces) == len(keys):
                         self._archive_partial.pop(day, None)
                         self._daily_costs[day] = merge_slices(pieces)
-                        self._closed_cost_days.add(day)
-                    elif pieces:
+                        if all(key in archived for key in keys):
+                            self._closed_cost_days.add(day)
+                        else:
+                            self._closed_cost_days.discard(day)
+                    elif pieces or self._pending_day_matches(day, (a, b)):
                         self._archive_partial[day] = pieces
-                        # Expose known retained totals immediately, with
-                        # explicit missing archive slices; do not hide them
-                        # while waiting for the bounded raw backfill.
-                        self._daily_costs[day] = merge_slices(pieces)
+                        self._closed_cost_days.discard(day)
+                        # Keep missing/conflicting slices explicit, even when
+                        # every pending amount currently conflicts.
+                        self._daily_costs[day] = merge_slices(pieces) if pieces else daily_costs(
+                            {}, self.power_bindings, cfg, a, b, (),
+                            energy_bindings=self.energy_bindings)
 
     async def _backfill_cost_day(self, days, today, cfg, common, identity):
         """Reconstruct at most one older day from exact missing Recorder slices."""
@@ -601,7 +636,10 @@ class MultiChargeRuntime:
         retry_day = next(iter(self._archive_pending), None)
         if retry_day is None:
             return
-        queued = self._archive_pending[retry_day]
+        # Rotate the existing queue before waiting; a persistent conflict or
+        # failed read must not starve other original durable receipts.
+        queued = self._archive_pending.pop(retry_day)
+        self._archive_pending[retry_day] = queued
         bounds = (queued["start"], queued["end"])
         projections = queued["projections"]
         restored = await read_archive(
@@ -621,15 +659,13 @@ class MultiChargeRuntime:
         # is still archived at its exact UTC slice boundaries. Conflicting
         # readback is neither acknowledgement nor a qualified cost total.
         if days.get(retry_day) == bounds:
-            known = {key: row for key, row in {**projections, **restored}.items()
-                     if key not in conflicts}
+            qualified = self._archive_day_evidence(retry_day, bounds, restored)
+            known = dict(qualified)
             for key, (first, last) in slices.items():
                 if key not in known:
                     known[key] = daily_costs({}, self.power_bindings, cfg, first, last, (),
                                              energy_bindings=self.energy_bindings)
             self._daily_costs[retry_day] = merge_slices(known)
-            qualified = {key: row for key, row in {**projections, **restored}.items()
-                         if key not in conflicts}
             if len(qualified) == len(slices):
                 self._archive_partial.pop(retry_day, None)
             else:
@@ -639,6 +675,10 @@ class MultiChargeRuntime:
             else:
                 self._closed_cost_days.discard(retry_day)
         if not self.executor._persistence_verified:
+            return
+        if not missing and len(conflicts) == len(projections):
+            # Rotation and diagnostics are in-memory only; a conflict-only
+            # retry has no original data to retire and no Recorder write.
             return
         # A failed write or process restart must never trigger revaluation
         # from raw data that may already have been purged. A conflicting
@@ -945,13 +985,25 @@ class MultiChargeRuntime:
         tariff, tariff_quality = intervals(
             self.hass, tariff_source, "price", at, coverage_details=tariff_coverage,
         )
-        if (tariff_quality != "OK" and self.nordpool_prices
-                and self.nordpool_prices[0] == tariff_source):
-            _, cached, quality, fetched_at = self.nordpool_prices
-            if at - fetched_at <= timedelta(minutes=45) and any(row.end > at for row in cached):
-                tariff, tariff_quality = cached, quality
-            elif quality != "OK":
-                tariff_quality = quality
+        # A scalar native current-price sensor may have no interval attributes.
+        # Its separately fetched native schedule is not a fallback for explicit
+        # invalid, unavailable or stale interval evidence.
+        if tariff_quality == "INTERVAL_SEMANTICS_UNVERIFIED" and self.nordpool_prices:
+            source, selected, cached, quality, fetched_at = self.nordpool_prices
+            if source == tariff_source:
+                current, selection_quality = native_nordpool_selection(self.hass, source)
+                if current is None or current != selected:
+                    tariff_quality = selection_quality if current is None and selection_quality else "NORDPOOL_SELECTION_CHANGED"
+                elif not self.hass.services.has_service("nordpool", "get_prices_for_date"):
+                    tariff_quality = "NORDPOOL_ACTION_UNAVAILABLE"
+                elif not timedelta(0) <= datetime.now(timezone.utc) - fetched_at <= timedelta(minutes=45):
+                    tariff_quality = "NORDPOOL_FORECAST_EXPIRED"
+                elif quality != "OK":
+                    tariff_quality = quality
+                elif any(row.end > at for row in cached):
+                    tariff, tariff_quality = cached, quality
+                else:
+                    tariff_quality = "NORDPOOL_FORECAST_EXPIRED"
         return tuple(tariff), tariff_quality, tariff_coverage
 
     def _display_power_observations(self, at):
@@ -1901,7 +1953,7 @@ class MultiChargeRuntime:
         slots.sort(key=lambda row: (row["start"], row["charger_id"]))
         forecast_slots = []
         if (self.forecast_assessment is not None
-                and self.configuration["controller"].get("show_indicative_forecast", True)):
+                and (technical or self.configuration["controller"].get("show_indicative_forecast", True))):
             for forecast in self.forecast_assessment.plan.slots:
                 if forecast.start >= last or forecast.end <= first:
                     continue

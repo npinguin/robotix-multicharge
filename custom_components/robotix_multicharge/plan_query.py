@@ -172,6 +172,7 @@ async def websocket_get_plan(
         else:
             raise ValueError("day or start/end required")
         entry_id, runtime = selected
+        history_identity = runtime._current_session_cost_identity()
         result = deepcopy(runtime.read_plan(
             start, end,
             charger_id=msg.get("charger_id"), asset_id=msg.get("asset_id"),
@@ -311,11 +312,16 @@ async def websocket_get_plan(
                 day_partition = history_result[5]
         else:
             actual, quality, estimates, observed_sessions, session_metrics = [], "NOT_REQUESTED", {}, [], {}
+        entry = hass.config_entries.async_get_entry(entry_id)
         if (runtime.configuration != cfg or not runtime.active
                 or hass.data.get(DOMAIN, {}).get(entry_id) is not runtime
                 or entry is None or effective_configuration(entry) != cfg):
             connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
                                   "Configuration changed while reading plan; refresh")
+            return
+        if history_identity != runtime._current_session_cost_identity():
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
+                                  "History changed while reading plan; refresh")
             return
         if admin and entry.options.get("pending_configuration") is not None:
             desired = saved_configuration(entry)
@@ -427,24 +433,31 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
     try:
         start = datetime.fromisoformat(data["start"].replace("Z", "+00:00"))
         end = datetime.fromisoformat(data["end"].replace("Z", "+00:00"))
+        history_identity = runtime._current_session_cost_identity()
         result = deepcopy(runtime.read_plan(
             start, end, charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
             technical=True,
         ))
         snapshot_at = datetime.now(timezone.utc)
-        if data.get("include_history", True):
+        if not data.get("include_history", True):
+            actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
+        elif start >= snapshot_at:
+            # A future-only technical query has no overlapping actual interval.
+            # Do not fetch unrelated past sessions merely to discard them.
+            actual, quality, observed, metrics = [], "FUTURE_ONLY", [], {}
+        else:
             history = await _read_interval_history(
                 runtime, result, start, end, snapshot_at,
                 charger_id=data.get("charger_id"), asset_id=data.get("asset_id"),
                 include_valuations=False, include_retired_chargers=True,
             )
             actual, quality, _, observed, metrics = history[:5]
-        else:
-            actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
         entry = hass.config_entries.async_get_entry(entry_id)
         if (not runtime.active or hass.data.get(DOMAIN, {}).get(entry_id) is not runtime
                 or entry is None or effective_configuration(entry) != result["configuration"]):
             raise ServiceValidationError("Configuration changed while reading plan; retry")
+        if history_identity != runtime._current_session_cost_identity():
+            raise ServiceValidationError("History changed while reading plan; retry")
     except (ValueError, TypeError, KeyError, OverflowError) as exc:
         raise ServiceValidationError("Invalid plan scope, filter or interval") from exc
 
@@ -467,7 +480,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             continue
         if data.get("asset_id") not in (None, receipt.get("asset_id")):
             continue
-        if datetime.fromisoformat(receipt["started_at"]) >= end or snapshot_at < start:
+        if datetime.fromisoformat(receipt["started_at"]) >= end or snapshot_at <= start:
             continue
         active[uid] = {**receipt, **metrics.get((uid, receipt["started_at"], None), {})}
     response["active_sessions"] = active

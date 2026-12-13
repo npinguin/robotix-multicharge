@@ -59,6 +59,50 @@ def sample():
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_native_action_cache_respects_current_registry_identity_and_explicit_source_loss(self):
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.contracts import PriceSlot
+
+        at = datetime.now(timezone.utc)
+        cfg = sample()
+        cfg["controller"]["price_entity"] = "sensor.market"
+        sensor = state("0.12", "EUR/kWh")
+        sensor.last_updated = at
+        services = SimpleNamespace(has_service=lambda *_: True)
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(
+            get={"sensor.market": sensor}.get), services=services), cfg)
+        selected = ("entry", "BE", "EUR")
+        prices = (PriceSlot(at-timedelta(minutes=1), at+timedelta(hours=1),
+                            -0.02, "EUR", basis="spot"),)
+        rt.nordpool_prices = ("sensor.market", selected, prices, "OK", at)
+        with patch.object(module, "native_nordpool_selection", return_value=(selected, "OK")) as selection:
+            self.assertEqual(rt.qualified_tariff(at)[:2], (prices, "OK"))
+            sensor.state = "unavailable"
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "SOURCE_UNAVAILABLE"))
+            sensor.state = "0.12"
+            sensor.attributes["raw_today"] = [{"start": at.isoformat(),
+                "end": (at+timedelta(hours=1)).isoformat(), "value": False}]
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "INTERVAL_PAYLOAD_INVALID"))
+            del sensor.attributes["raw_today"]
+            sensor.attributes["snapshot_stale"] = True
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "INTERVAL_SOURCE_STALE"))
+            del sensor.attributes["snapshot_stale"]
+            for altered in (("other", "BE", "EUR"), ("entry", "NL", "EUR"),
+                            ("entry", "BE", "SEK")):
+                selection.return_value = (altered, "OK")
+                self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_SELECTION_CHANGED"))
+            selection.return_value = (None, None)
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_SELECTION_CHANGED"))
+            selection.return_value = (selected, "OK")
+            services.has_service = lambda *_: False
+            self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_ACTION_UNAVAILABLE"))
+            services.has_service = lambda *_: True
+            for stamp in (at-timedelta(minutes=46), at+timedelta(hours=1)):
+                rt.nordpool_prices = ("sensor.market", selected, prices, "OK", stamp)
+                self.assertEqual(rt.qualified_tariff(at)[:2], ((), "NORDPOOL_FORECAST_EXPIRED"))
+            rt.nordpool_prices = ("sensor.market", selected, prices, "OK", at)
+            self.assertEqual(rt.qualified_tariff(at)[:2], (prices, "OK"))
+
     def test_only_unaliased_display_meter_updates_can_skip_planning(self):
         from multicharge_runtime_test.runtime import display_only_power_sources
         cfg = sample()
@@ -240,6 +284,16 @@ class RuntimeTests(unittest.TestCase):
         result = rt.read_plan(NOW, NOW+timedelta(minutes=15))
         self.assertEqual(result["slots"], [])
         self.assertEqual(result["forecast_slots"], [])
+        # Visual suppression must never alter the native technical plan.
+        technical = rt.read_plan(NOW, NOW+timedelta(hours=2), technical=True)
+        self.assertTrue(technical["forecast_slots"])
+        self.assertTrue(all(not row["may_execute"] and not row["reserves_capacity"]
+                            for row in technical["forecast_slots"]))
+        cfg["controller"]["show_indicative_forecast"] = True
+        visible = rt.read_plan(NOW, NOW+timedelta(hours=2))
+        self.assertEqual(technical["forecast_slots"], visible["forecast_slots"])
+        self.assertEqual(technical["goal_assessments"], visible["goal_assessments"])
+        cfg["controller"]["show_indicative_forecast"] = False
         goal = result["goal_assessments"]["drive"]
         self.assertEqual(goal["status"], "achievable")
         self.assertTrue(goal["conditional"])
@@ -1263,6 +1317,47 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         rt.stop()
         self.assertEqual(rt._recorder_completed, {})
 
+    async def test_recorder_inflight_revision_change_does_not_reuse_old_evidence(self):
+        import asyncio
+        from multicharge_runtime_test import runtime as module
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(async_create_task=asyncio.create_task)
+        end = datetime.now(timezone.utc)-timedelta(days=1)
+        first = end-timedelta(hours=1)
+        entities = ["sensor.power"]
+        entered = [asyncio.Event(), asyncio.Event()]
+        release = [asyncio.Event(), asyncio.Event()]
+        calls = []
+
+        async def read(_hass, *_args):
+            index = len(calls)
+            calls.append(index)
+            entered[index].set()
+            await release[index].wait()
+            return {"sensor.power": [index]}
+
+        with patch.object(module, "read_recorder_samples", side_effect=read):
+            old = asyncio.create_task(rt._read_recorder_samples(first, end, entities))
+            await asyncio.wait_for(entered[0].wait(), timeout=2)
+            rt.executor.session_history_revision += 1
+            new = asyncio.create_task(rt._read_recorder_samples(first, end, entities))
+            try:
+                await asyncio.wait_for(entered[1].wait(), timeout=2)
+                release[1].set()
+                self.assertEqual(await new, {"sensor.power": [1]})
+                release[0].set()
+                self.assertEqual(await old, {"sensor.power": [0]})
+                self.assertEqual(await rt._read_recorder_samples(first, end, entities),
+                                 {"sensor.power": [1]})
+                self.assertEqual(calls, [0, 1])
+                self.assertEqual(rt._recorder_inflight, {})
+            finally:
+                for event in release:
+                    event.set()
+                await asyncio.gather(old, new, return_exceptions=True)
+        rt.stop()
+
     async def test_idle_finance_reuses_exact_snapshot_without_skipping_changed_native_power(self):
         from unittest.mock import AsyncMock
         from multicharge_runtime_test import runtime as module
@@ -1869,6 +1964,77 @@ class CostArchiveRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(module.civil_period_costs(
             days, rt._daily_costs)["controller"]["site"]["today"]["cost"])
         self.assertEqual(rt._daily_costs[day]["controller"]["site"]["observed_seconds"], 0)
+
+    async def test_restart_archive_conflict_not_published_and_does_not_starve_other_days(self):
+        from copy import deepcopy
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+        from multicharge_runtime_test.history import _cost_bucket
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC", components={"recorder"}))
+        first = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+        first -= timedelta(days=2)
+        second = first + timedelta(days=1)
+        today = (second+timedelta(days=1)).date().isoformat()
+        days = {first.date().isoformat(): (first, first+timedelta(days=1)),
+                second.date().isoformat(): (second, second+timedelta(days=1))}
+        day, later = days
+        key = next(iter(module.hour_slices(*days[day])))
+        other_key = next(iter(module.hour_slices(*days[later])))
+        bucket = _cost_bucket()
+        bucket.update(expected_seconds=3600, observed_seconds=3600, observed_energy_kwh=1)
+        bucket["valuations"][("EUR", "effective")] = [0.25, 1]
+        original = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        conflict = deepcopy(original)
+        conflict["controller"]["site"]["valuations"][("EUR", "effective")][0] = 0.50
+        for d, k in ((day, key), (later, other_key)):
+            rt._archive_pending[d] = {"start": days[d][0], "end": days[d][1],
+                                      "projections": {k: original}}
+        identity = rt._current_session_cost_identity()
+        rt._cost_time_zone = "UTC"
+        # Before the first background retry, a direct finance read must
+        # reconcile the original pending evidence, not trust either amount.
+        with patch.object(module, "read_archive", new=AsyncMock(return_value={key: conflict})):
+            result = await rt.read_finance_period(first.date(), first.date())
+        total = result["period_costs"]["controller"]["site"]["selected"]
+        self.assertIsNone(total["cost"])
+        self.assertEqual(total["days_partial"], 1)
+        self.assertEqual(total["observed_energy_kwh"], 0)
+        self.assertIsNone(result["finance_hourly"]["period_costs"]["controller"]["site"][key]["cost"])
+
+        with patch.object(module, "read_archive", new=AsyncMock(side_effect=[
+                {key: conflict, other_key: original}, {key: conflict}, {other_key: original},
+        ])) as reader, patch.object(module, "write_archive") as writer, patch.object(
+                rt, "persist_control_state", new=AsyncMock(return_value=True)) as persist:
+            await rt._recover_cost_archive(days, today, rt.configuration, [], identity)
+            self.assertEqual(rt._archive_partial[day], {})
+            self.assertEqual(rt._daily_costs[day]["controller"]["site"]["observed_seconds"], 0)
+            self.assertNotIn(day, rt._closed_cost_days)
+            self.assertEqual(set(reader.call_args.kwargs["exact_keys"]), {key, other_key})
+            await rt._retry_cost_archive(days, rt.configuration, [], identity)
+            await rt._retry_cost_archive(days, rt.configuration, [], identity)
+            self.assertEqual(reader.call_args.args[2], {later: days[later]})
+            writer.assert_not_called()
+            persist.assert_awaited_once()
+        self.assertEqual(rt._archive_pending[day]["projections"], {key: original})
+        self.assertNotIn(later, rt._archive_pending)
+
+    async def test_archive_recovery_bounds_sparse_dates_to_one_month(self):
+        from unittest.mock import AsyncMock
+        from multicharge_runtime_test import runtime as module
+
+        rt = _ProductionRuntime(None, sample())
+        rt.hass = SimpleNamespace(config=SimpleNamespace(time_zone="UTC"))
+        at = NOW.replace(hour=0)
+        starts = [at-timedelta(days=60), at-timedelta(days=2), at-timedelta(days=1)]
+        days = {a.date().isoformat(): (a, a+timedelta(days=1)) for a in starts}
+        identity = rt._current_session_cost_identity()
+        with patch.object(module, "read_archive", new=AsyncMock(return_value={})) as reader:
+            await rt._recover_cost_archive(days, at.date().isoformat(), rt.configuration, [], identity)
+            self.assertEqual(set(reader.call_args.args[2]), {a.date().isoformat() for a in starts[1:]})
+            await rt._recover_cost_archive(days, at.date().isoformat(), rt.configuration, [], identity)
+            self.assertEqual(set(reader.call_args.args[2]), {starts[0].date().isoformat()})
 
     async def test_readback_retries_only_original_missing_slices(self):
         from unittest.mock import AsyncMock, patch

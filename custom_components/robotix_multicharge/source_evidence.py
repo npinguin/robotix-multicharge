@@ -34,6 +34,16 @@ def _date(raw):
     return dt.astimezone(timezone.utc)
 
 
+def finite_number(raw):
+    """Native numeric state/attribute; booleans are not measurements or prices."""
+    if isinstance(raw, bool):
+        raise ValueError("boolean is not a numeric source value")
+    value = float(raw)
+    if not isfinite(value):
+        raise ValueError("nonfinite source value")
+    return value
+
+
 def _state(hass, entity_id, now, max_age):
     if not entity_id:
         return None, Evidence(None, "unknown", None, "SOURCE_NOT_SELECTED")
@@ -72,11 +82,12 @@ def number(hass, entity_id, kind: str, now: datetime) -> Evidence:
     factors = units.get(kind)
     if factors is None:
         raise ValueError("unsupported measurement type")
-    factor = factors.get(obj.attributes.get("unit_of_measurement"))
+    unit = obj.attributes.get("unit_of_measurement")
+    factor = factors.get(unit) if isinstance(unit, str) else None
     if factor is None:
         return Evidence(None, "invalid", evidence.observed_at, "UNIT_UNSUPPORTED")
     try:
-        value = float(obj.state) * factor
+        value = finite_number(obj.state) * factor
         if not isfinite(value) or value < 0 or (kind == "soc" and value > 100):
             raise ValueError("invalid measurement")
     except (TypeError, ValueError, OverflowError):
@@ -118,13 +129,12 @@ def live_power(hass, entity_id: str | None, now: datetime, *,
     obj, evidence = _state(hass, entity_id, now, timedelta(minutes=2))
     if obj is None:
         return evidence
-    factor = {"W": 0.001, "kW": 1.0}.get(
-        obj.attributes.get("unit_of_measurement")
-    )
+    unit = obj.attributes.get("unit_of_measurement")
+    factor = {"W": 0.001, "kW": 1.0}.get(unit) if isinstance(unit, str) else None
     if factor is None:
         return Evidence(None, "invalid", evidence.observed_at, "POWER_UNIT_UNVERIFIED")
     try:
-        value = float(obj.state) * factor
+        value = finite_number(obj.state) * factor
         if not isfinite(value) or (value < 0 and not signed):
             raise ValueError("power reading not physically valid")
     except (TypeError, ValueError, OverflowError):
@@ -173,7 +183,7 @@ def live_price(hass, entity_id: str | None, now: datetime):
         return Evidence(None, "invalid", evidence.observed_at,
                         "PRICE_UNIT_UNVERIFIED"), None
     try:
-        value = float(obj.state) * scale
+        value = finite_number(obj.state) * scale
         if not isfinite(value):
             raise ValueError("invalid price")
     except (TypeError, ValueError, OverflowError):
@@ -340,7 +350,7 @@ def _native_spot_price_intervals(obj, now):
         slots = [
             PriceSlot(
                 _date(row["start"]), _date(row["end"]),
-                float(row["value"]) * multiplier, currency, basis="spot",
+                finite_number(row["value"]) * multiplier, currency, basis="spot",
             )
             for row in raw
         ]
@@ -411,9 +421,7 @@ def _native_all_in_reference_intervals(hass, obj, now, *, split_prices=False,
                 expected = first + index * step
                 if _date(row[stamp_key]) != expected:
                     return (), "INTERVAL_COVERAGE_INCOMPLETE"
-                price = float(row[price_key])
-                if not isfinite(price):
-                    return (), "INTERVAL_PAYLOAD_INVALID"
+                price = finite_number(row[price_key])
                 slots.append(PriceSlot(
                     expected, expected + step, price, "EUR",
                     basis="variable_reference",
@@ -425,8 +433,7 @@ def _native_all_in_reference_intervals(hass, obj, now, *, split_prices=False,
             return (), "INTERVAL_PAYLOAD_INVALID"
 
     try:
-        if not isfinite(float(obj.state)):
-            return (), "INTERVAL_PAYLOAD_INVALID"
+        finite_number(obj.state)
     except (TypeError, ValueError, OverflowError):
         return (), "INTERVAL_PAYLOAD_INVALID"
     today, quality = normalize_day(raw_today, local_today)
@@ -467,7 +474,7 @@ def native_price_rows(raw, now, currency, scale, *, start="start", end="end",
         return (), "INTERVAL_PAYLOAD_INVALID"
     try:
         slots = sorted((PriceSlot(
-            _date(row[start]), _date(row[end]), float(row[value]) * scale,
+            _date(row[start]), _date(row[end]), finite_number(row[value]) * scale,
             currency, basis=basis,
         ) for row in raw), key=lambda x: x.start)
         if any(a.end > b.start for a, b in zip(slots, slots[1:])):
@@ -479,47 +486,67 @@ def native_price_rows(raw, now, currency, scale, *, start="start", end="end",
         return (), "INTERVAL_PAYLOAD_INVALID"
 
 
-async def async_native_nordpool_prices(hass, source, now):
-    """Read the official Nord Pool action through the selected HA entity."""
-    import asyncio
-    from homeassistant.exceptions import HomeAssistantError
+def native_nordpool_selection(hass, source):
+    """Resolve the current native registry/config-entry identity, not just its name."""
     from homeassistant.helpers import entity_registry as er
 
     entity = er.async_get(hass).async_get(source)
     if (entity is None or entity.platform != "nordpool"
             or not entity.unique_id.endswith("-current_price")
             or not entity.config_entry_id):
-        return None
+        return None, None
     provider = hass.config_entries.async_get_entry(entity.config_entry_id)
     if provider is None or provider.domain != "nordpool":
-        return None
+        return None, None
     area = entity.unique_id.removesuffix("-current_price")
     currency = provider.data.get("currency")
-    if (area not in provider.data.get("areas", []) or not isinstance(currency, str)
-            or len(currency) != 3 or not currency.isascii() or not currency.isupper()
+    areas = provider.data.get("areas", [])
+    if (not isinstance(areas, (list, tuple)) or area not in areas
+            or not isinstance(currency, str) or len(currency) != 3
+            or not currency.isascii() or not currency.isupper()
             or not currency.isalpha()):
-        return (), "NORDPOOL_SELECTION_UNVERIFIED"
+        return None, "NORDPOOL_SELECTION_UNVERIFIED"
+    return (provider.entry_id, area, currency), "OK"
+
+
+async def async_native_nordpool_prices(hass, source, now):
+    """Read the official Nord Pool action through the selected HA entity."""
+    import asyncio
+    from homeassistant.exceptions import HomeAssistantError
+
+    selected, reason = native_nordpool_selection(hass, source)
+    if selected is None:
+        return ((), reason) if reason else None
+    entry_id, area, currency = selected
     if not hass.services.has_service("nordpool", "get_prices_for_date"):
         return (), "NORDPOOL_ACTION_UNAVAILABLE"
-    market_day = now.astimezone(ZoneInfo("Europe/Oslo")).date()
+    market_zone = ZoneInfo("Europe/Oslo")
+    market_day = now.astimezone(market_zone).date()
     rows = []
     for day in (market_day, market_day + timedelta(days=1)):
         try:
             async with asyncio.timeout(10):
                 response = await hass.services.async_call(
                     "nordpool", "get_prices_for_date",
-                    {"config_entry": provider.entry_id, "date": day.isoformat(),
+                    {"config_entry": entry_id, "date": day.isoformat(),
                      "areas": [area], "currency": currency},
                     blocking=True, return_response=True,
                 )
+            # The registry entry or its market/currency can change during I/O.
+            if native_nordpool_selection(hass, source)[0] != selected:
+                return (), "NORDPOOL_SELECTION_CHANGED"
             data = response.get(area, []) if isinstance(response, dict) else []
             if data:
                 slots, quality = native_price_rows(data, now, currency, 0.001, basis="spot")
-                if quality == "OK":
+                first = datetime.combine(day, datetime.min.time(), market_zone).astimezone(timezone.utc)
+                last = datetime.combine(day + timedelta(days=1), datetime.min.time(), market_zone).astimezone(timezone.utc)
+                if quality == "OK" and all(first <= row.start < row.end <= last for row in slots):
                     rows.extend(slots)
         except (HomeAssistantError, TimeoutError, ValueError, TypeError, KeyError):
             # Tomorrow may be unpublished; keep today's validated curve.
             continue
+    if native_nordpool_selection(hass, source)[0] != selected:
+        return (), "NORDPOOL_SELECTION_CHANGED"
     rows.sort(key=lambda row: row.start)
     if not rows or any(a.end > b.start for a, b in zip(rows, rows[1:])):
         return (), "NORDPOOL_FORECAST_UNAVAILABLE"
@@ -540,7 +567,7 @@ def _native_timestamp_prices(hass, obj, now):
         return (), "INTERVAL_PAYLOAD_INVALID"
     try:
         zone = ZoneInfo(hass.config.time_zone)
-        points = sorted((_date(row["time"]), float(row["price"])) for row in raw)
+        points = sorted((_date(row["time"]), finite_number(row["price"])) for row in raw)
         if len({stamp for stamp, _ in points}) != len(points):
             return (), "INTERVAL_OVERLAP"
         by_day = {}
@@ -645,11 +672,9 @@ def intervals_from_state(hass, obj, kind, now, *, coverage_details=None):
         slots = []
         for item in raw:
             start, end = _date(item["start"]), _date(item["end"])
-            value = float(item["value"])
+            value = finite_number(item["value"])
             if end > expires:
                 return (), "INTERVAL_EXCEEDS_VALIDITY"
-            if not isfinite(value):
-                raise ValueError("invalid interval")
             if kind == "price":
                 slots.append(PriceSlot(start, end, value, obj.attributes["currency"]))
             else:
@@ -688,8 +713,7 @@ def binding(hass, entity_id: str | None, now: datetime):
         slots = []
         for item in raw:
             slots.append(PowerLimitSlot(
-                _date(item["start"]), _date(item["end"]),
-                float(item["max_charging_kw"]),
+                _date(item["start"]), _date(item["end"]), finite_number(item["max_charging_kw"]),
             ))
         slots.sort(key=lambda s: s.start)
         envelope = PowerEnvelope(

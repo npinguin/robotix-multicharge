@@ -53,6 +53,8 @@ jobs:
           assert request['status'] == 'AUTHORIZED_FOR_TEST'
           assert request['distribution'] == 'open_source_community'
           assert request['expected_tag'] == 'v' + manifest['version']
+          assert request['qualification_level'] == 'FULLY_QUALIFIED_TEST'
+          assert manifest['requirements'] == []
           assert request['precompile'] is False
           assert Path('LICENSE').exists() and Path('hacs.json').exists()
           PY

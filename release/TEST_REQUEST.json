@@ -1,15 +1,16 @@
 {
   "status": "AUTHORIZED_FOR_TEST",
   "distribution": "open_source_community",
-  "expected_tag": "v0.1.48",
+  "expected_tag": "v0.1.49",
+  "qualification_level": "FULLY_QUALIFIED_TEST",
   "precompile": false,
-  "qualification_scope": "Complete PR #57 consolidation: native entity lifecycle, one measured finite-goal planner/executor balance, protected physical readback, declared electrical validation, civil-day and archive finance integrity, owner validation/runtime separation, obsolete internal protocol retirement and shared finance formatting. Existing six views, all owner functionality, settings, IDs, receipts and native authority retained. Observable behavior-based regression and exact package/HA/browser/rollback qualification.",
-  "limitations": "Owner GO 7 December 2026: v0.1.48 Community HACS TEST only, not STABLE approval. Actual Wessels registry/consumer review, Save/reopen/reboot, HA 2026.12.0 and iPhone/iPad Safari, provider/EVSE, financial reconciliation, Recorder/Store performance and endurance remain field acceptance. Restore matching native pre-upgrade HA backup with exact v0.1.47; no code-only downgrade or mixed Stores.",
+  "qualification_scope": "Full standalone MultiCharge reliability and terminology batch: coherent native planning and conditional forecasts, qualified native power/tariff evidence and market identity, charging control and durable session closure, configuration and meter-binding recovery, consistent Recorder history and Finance & Consumption archive recovery. Preserve all existing six-tab workflows, settings, logical identities, native interfaces, histories, electrical limits and single charging writer. No required external integration or project dependency. Publication requires all applicable exact-candidate source, native Home Assistant, responsive browser, package and backup/restore gates.",
+  "limitations": "Standing owner TEST authorization of 11 December 2026 applies to the complete agreed batch; this metadata declares the intended qualification level, not a passed result. TEST prerelease only, not STABLE or physical commissioning approval. Actual installed native provider and independent consumer acceptance, expert Save/reopen/reboot, target HA 2026.12 and Safari/iPad, physical START/STOP/current readback, financial reconciliation, Recorder/Store performance and endurance remain field acceptance where not established by the applicable candidate tests. Restore the matching native pre-upgrade HA backup with exact v0.1.48; no code-only downgrade or mixed Stores.",
   "rollback_evidence": {
-    "tag": "v0.1.47",
-    "source_sha": "763e599cbe6fce9b4d734ef4902b7981bc3b8573",
-    "artifact": "robotix_multicharge-0.1.47.zip",
-    "sha256": "d7ed32120fca099426917e74d8d70a50288325c86e6d7e39c2c185e5a27ead2f",
-    "scope": "Exact published predecessor/candidate native HA Core archive/startup restore, configuration and Store checkpoint readback and receipt preservation; no code-only downgrade or live-state merging."
+    "tag": "v0.1.48",
+    "source_sha": "e9694c1fd1b9ef9ca6144d4f9f6c9ea676465f30",
+    "artifact": "robotix_multicharge-0.1.48.zip",
+    "sha256": "e47dadb2ee21297b8e6d6fdd9267a3cb2c00f9deb191268efe50d0711e1a5966",
+    "scope": "Verify the published predecessor ZIP against its recorded SHA256, then execute the existing predecessor/candidate native HA Core backup, startup restore, configuration and control checkpoint readback, receipt preservation and forward recovery. No code-only downgrade or live-state merging."
   }
 }

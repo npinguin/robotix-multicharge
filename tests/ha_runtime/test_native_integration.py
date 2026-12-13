@@ -1005,7 +1005,7 @@ async def test_variable_charger_native_power_controls_share_owning_device(hass: 
 
 
 @pytest.mark.asyncio
-async def test_native_nordpool_action_resolves_selected_registry_area(hass: HomeAssistant):
+async def test_native_nordpool_action_resolves_selected_registry_area(hass: HomeAssistant, freezer):
     """Real HA registry and response-service contract; fixture market values."""
     from datetime import datetime, timedelta, timezone
     from homeassistant.core import SupportsResponse
@@ -1019,6 +1019,7 @@ async def test_native_nordpool_action_resolves_selected_registry_area(hass: Home
         "sensor", "nordpool", "BE-current_price", config_entry=provider,
         suggested_object_id="renamed_price_sensor")
     at = datetime(2026, 11, 24, 12, tzinfo=timezone.utc)
+    freezer.move_to(at)
     calls = []
 
     async def price_service(call):
@@ -1039,6 +1040,58 @@ async def test_native_nordpool_action_resolves_selected_registry_area(hass: Home
     assert all(c["areas"] == ["BE"] and c["config_entry"] == provider.entry_id
                and c["currency"] == "EUR" for c in calls)
     assert await async_native_nordpool_prices(hass, "sensor.unrelated", at) is None
+
+    from custom_components.robotix_multicharge.runtime import MultiChargeRuntime
+    from custom_components.robotix_multicharge.source_evidence import native_nordpool_selection
+    cfg = validate_configuration({
+        "controller": {"id": "market_site", "name": "Market site", "mode": "Off",
+                       "price_entity": selected.entity_id},
+        "chargers": [], "assets": [],
+    })
+    hass.states.async_set(selected.entity_id, "-0.025", {"unit_of_measurement": "EUR/kWh"})
+    runtime = MultiChargeRuntime(hass, cfg)
+    identity, quality = native_nordpool_selection(hass, selected.entity_id)
+    assert quality == "OK"
+    runtime.nordpool_prices = (selected.entity_id, identity, slots, status, at)
+    assert runtime.qualified_tariff(at)[:2] == (slots, "OK")
+
+    # A future interval returned for the wrong requested market day is
+    # otherwise syntactically valid and not expired. It must not qualify.
+    async def wrong_day(call):
+        if call.data["date"] != "2026-11-24":
+            return {"BE": []}
+        return {"BE": [{"start": (at+timedelta(days=1)).isoformat(),
+                        "end": (at+timedelta(days=1, minutes=15)).isoformat(),
+                        "price": -100}]}
+
+    hass.services.async_register("nordpool", "get_prices_for_date",
+                                 wrong_day, supports_response=SupportsResponse.ONLY)
+    assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (
+        (), "NORDPOOL_FORECAST_UNAVAILABLE")
+
+    # A bad tomorrow cannot remove independently valid today.
+    async def invalid_tomorrow(call):
+        return {"BE": [{"start": at.isoformat(),
+                        "end": (at+timedelta(minutes=15)).isoformat(),
+                        "price": -25 if call.data["date"] == "2026-11-24" else False}]}
+
+    hass.services.async_register("nordpool", "get_prices_for_date",
+                                 invalid_tomorrow, supports_response=SupportsResponse.ONLY)
+    assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (slots, "OK")
+
+    # A native reconfiguration during the awaited action invalidates all
+    # returned data, including an otherwise valid interval.
+    async def changed_market(call):
+        hass.config_entries.async_update_entry(provider, data={**provider.data, "currency": "SEK"})
+        return {"BE": [{"start": at.isoformat(),
+                        "end": (at+timedelta(minutes=15)).isoformat(), "price": -25}]}
+
+    hass.services.async_register("nordpool", "get_prices_for_date",
+                                 changed_market, supports_response=SupportsResponse.ONLY)
+    assert await async_native_nordpool_prices(hass, selected.entity_id, at) == (
+        (), "NORDPOOL_SELECTION_CHANGED")
+    assert runtime.qualified_tariff(at)[:2] == ((), "NORDPOOL_SELECTION_CHANGED")
+    runtime.stop()
 
 
 @pytest.mark.asyncio
@@ -3576,6 +3629,41 @@ async def test_ha_idle_rebind_is_atomic_and_keeps_logical_device_ids(hass: HomeA
     await hass.async_block_till_done()
     assert entry.options["configuration"]["controller"]["name"] == "First committed edit"
     assert runtime.configuration["controller"]["name"] == "First committed edit"
+
+    # Provider activity begins during the binding checkpoint itself.
+    # The applied revision and existing binding must not move until idle.
+    from unittest.mock import patch
+    original = deepcopy(runtime.configuration)
+    original_bindings = deepcopy(runtime.energy_bindings)
+    edited = deepcopy(original)
+    edited["chargers"][0]["energy_entity"] = "sensor.c1_new_energy"
+    edited = validate_configuration(edited)
+    persist = runtime.persist_control_state
+    writes = 0
+
+    async def activity_during_checkpoint(*args, **kwargs):
+        nonlocal writes
+        writes += 1
+        if writes == 1:
+            hass.states.async_set("sensor.c1_power", "2000", {"unit_of_measurement": "W"})
+        return await persist(*args, **kwargs)
+
+    with patch.object(runtime, "persist_control_state", side_effect=activity_during_checkpoint):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, "configuration": edited})
+        await hass.async_block_till_done()
+    assert writes >= 2
+    assert runtime.configuration == original
+    assert runtime.energy_bindings == original_bindings
+    assert entry.options["pending_configuration"] == edited
+    hass.states.async_set("sensor.c1_power", "0", {"unit_of_measurement": "W"})
+    await hass.async_block_till_done()
+    assert "pending_configuration" not in entry.options
+    assert runtime.configuration == edited
+    assert runtime.energy_bindings["c1"][-1]["entity"] == "sensor.c1_new_energy"
+    assert hass.data[DOMAIN][entry.entry_id] is runtime
+    assert all(devices.async_get_device_by_identifier((DOMAIN, key), entry.entry_id).id == value
+               for key, value in old_ids.items())
     assert hass.states.get("switch.c1").state == "off"
     assert hass.states.get("switch.c2").state == "off"
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -4721,14 +4809,20 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     if not installed.exists():
         shutil.copytree(source, installed)
     cfg = validate_configuration({
-        "controller": {"id": "site", "name": "Independent site", "mode": "Off"},
+        "controller": {"id": "site", "name": "Independent site", "mode": "Ready By",
+                       "max_power_kw": 2.0, "show_indicative_forecast": False},
         "assets": [{"id": "asset", "name": "Car", "kind": "car",
-                    "requested_kwh": 2.0}],
+                    "requested_kwh": 1.0,
+                    "ready_by": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()}],
         "chargers": [{"id": "point", "name": "Point", "kind": "on_off",
                       "rated_power_kw": 1.0, "control_owner": "external",
-                      "control_entity": "switch.example", "asset": "asset"}],
+                      "control_entity": "switch.example", "asset": "asset",
+                      "connected_entity": "binary_sensor.example_connected",
+                      "power_entity": "sensor.example_power"}],
     })
     hass.states.async_set("switch.example", "off")
+    hass.states.async_set("binary_sensor.example_connected", "on")
+    hass.states.async_set("sensor.example_power", "0", {"unit_of_measurement": "W"})
     entry = MockConfigEntry(
         domain=DOMAIN, title="MultiCharge",
         data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN,
@@ -4739,7 +4833,7 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     await hass.async_block_till_done()
     runtime = hass.data[DOMAIN][entry.entry_id]
     first = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-    last = first + timedelta(hours=1)
+    last = first + timedelta(hours=3)
     scope = {"controller_id": "site", "start": first.isoformat(),
              "end": last.isoformat(), "charger_id": "point",
              "asset_id": "asset", "include_history": False}
@@ -4749,11 +4843,31 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     )
     canonical = runtime.read_plan(first, last, charger_id="point", asset_id="asset")
     for key in ("controller_id", "configuration_revision", "revision",
-                "start", "end", "slots", "forecast_slots", "goal_assessments"):
+                "start", "end", "slots", "goal_assessments"):
         assert response[key] == canonical[key], key
+    assert canonical["forecast_slots"] == []
+    assert response["slots"] == []
+    assert response["forecast_slots"]
+    assert all(row["may_execute"] is False and row["reserves_capacity"] is False
+               for row in response["forecast_slots"])
     assert response["actual_history_quality"] == "NOT_REQUESTED"
     assert response["actual_slots"] == []
     assert "configuration" not in response and "command_capabilities" not in response
+    # Tomorrow-only consumers do not request or imply earlier measured history.
+    from unittest.mock import patch
+
+    future = first + timedelta(days=1)
+    with patch.object(runtime, "read_history", side_effect=AssertionError("unrelated Recorder query")):
+        future_response = await hass.services.async_call(
+            DOMAIN, "get_plan", {**scope, "include_history": True,
+                                  "start": future.isoformat(),
+                                  "end": (future + timedelta(hours=1)).isoformat()},
+            blocking=True, return_response=True,
+        )
+    assert future_response["actual_history_quality"] == "FUTURE_ONLY"
+    for key in ("actual_slots", "observed_sessions", "completed_sessions"):
+        assert future_response[key] == [], key
+    assert future_response["active_sessions"] == {}
     assert runtime.executor.snapshot() == before
     assert hass.states.get("switch.example").state == "off"
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
@@ -4778,6 +4892,7 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
                 "revision": "{{ plan.revision }}",
                 "history_quality": "{{ plan.actual_history_quality }}",
                 "slot_count": "{{ plan.slots | length }}",
+                "forecast_count": "{{ plan.forecast_slots | length }}",
             }},
         ]}},
     })
@@ -4791,6 +4906,30 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
     assert str(consumed[0]["revision"]) == str(response["revision"])
     assert consumed[0]["history_quality"] == "NOT_REQUESTED"
     assert int(consumed[0]["slot_count"]) == len(response["slots"])
+    assert int(consumed[0]["forecast_count"]) == len(response["forecast_slots"])
+    assert runtime.executor.snapshot() == before
+    assert hass.states.get("switch.example").state == "off"
+
+    # Force the exact race at the existing history-read boundary.
+    original_history = runtime.read_history
+
+    async def read_during_revision_change(*args, **kwargs):
+        history = await original_history(*args, **kwargs)
+        runtime.executor.session_history_revision += 1
+        return history
+
+    with patch.object(runtime, "read_history", side_effect=read_during_revision_change):
+        with pytest.raises(ServiceValidationError, match="History changed while reading plan"):
+            await hass.services.async_call(
+                DOMAIN, "get_plan", {**scope, "include_history": True},
+                blocking=True, return_response=True,
+            )
+    stable = await hass.services.async_call(
+        DOMAIN, "get_plan", {**scope, "include_history": True},
+        blocking=True, return_response=True,
+    )
+    assert stable["history_revision"] == runtime.executor.session_history_revision
+    assert stable["slots"] == []
     assert runtime.executor.snapshot() == before
     assert hass.states.get("switch.example").state == "off"
 
@@ -4810,6 +4949,20 @@ async def test_native_response_only_plan_consumed_without_frontend(hass: HomeAss
         await hass.services.async_call(
             DOMAIN, "get_plan", scope, blocking=True, return_response=True,
         )
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    recovered = await hass.services.async_call(
+        DOMAIN, "get_plan", scope, blocking=True, return_response=True,
+    )
+    assert recovered["controller_id"] == response["controller_id"]
+    assert recovered["configuration_revision"] == response["configuration_revision"]
+    assert recovered["actual_history_quality"] == "NOT_REQUESTED"
+    assert recovered["slots"] == []
+    assert recovered["forecast_slots"]
+    assert all(row["may_execute"] is False and row["reserves_capacity"] is False
+               for row in recovered["forecast_slots"])
+    assert hass.states.get("switch.example").state == "off"
+    assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
 
 @pytest.mark.asyncio
@@ -4952,6 +5105,26 @@ async def test_installed_goal_price_policy_replans_after_guarded_owner_save(
         assert after["slots"] == []
         assert commands == []
         assert hass.states.get("switch.policy_drive").state == "off"
+
+        # The installed native provider can publish a boolean attribute.
+        # It must not be interpreted as a zero-cost charging interval.
+        malformed = {**attrs, "prices_today": [
+            {**row, "price": False} if i == 48 else row
+            for i, row in enumerate(attrs["prices_today"])
+        ]}
+        hass.states.async_set("sensor.policy_tariff", "0.18", malformed)
+        await hass.async_block_till_done()
+        invalid = await read()
+        assert invalid["configuration_revision"] == after["configuration_revision"]
+        assert invalid["slots"] == []
+        assert invalid["price_slots"] == []
+        assert commands == []
+        hass.states.async_set("sensor.policy_tariff", "0.18", attrs)
+        await hass.async_block_till_done()
+        restored = await read()
+        assert restored["price_slots"] == after["price_slots"]
+        assert restored["goal_assessments"]["drive"]["shortfall_grid_kwh"] == pytest.approx(0)
+        assert commands == []
 
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()

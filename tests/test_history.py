@@ -1210,6 +1210,21 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(actual["quality"], "unknown")
         self.assertIsNone(actual["actual_energy_kwh"])
 
+    def test_invalid_numeric_history_breaks_power_and_meter_coverage(self):
+        first = NOW-timedelta(minutes=15)
+        mid = first+timedelta(minutes=5)
+        for invalid in (False, True, [], {}, "nan", "inf"):
+            with self.subTest(invalid=invalid):
+                samples = [recorded(first, 2000), recorded(mid, invalid)]
+                self.assertIsNone(actual_quarters(samples, first, NOW, NOW)[0]["actual_energy_kwh"])
+                energy = mod._energy_samples([
+                    recorded(first, "5", "kWh"), recorded(mid, invalid, "kWh"),
+                    recorded(NOW, "6", "kWh"),
+                ])
+                self.assertEqual(energy, [(first, 5), (mid, None), (NOW, 6)])
+        self.assertEqual(mod._sample(recorded(first, "0")), (first, 0))
+        self.assertEqual(mod._energy_samples([recorded(first, "0", "Wh")]), [(first, 0)])
+
     def test_invalid_unit_and_future_never_claim_actual_power(self):
         start = NOW - timedelta(minutes=15)
         items = actual_quarters(

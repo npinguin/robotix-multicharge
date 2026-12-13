@@ -162,11 +162,27 @@ class PackageTest(unittest.TestCase):
         self.assertIn('const MC_FRONTEND_VERSION="' + manifest['version'] + '";', cards)
 
     def test_manifest_is_standalone(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from scripts import dev
+
         m = json.loads((COMPONENT / "manifest.json").read_text(encoding="utf8"))
         self.assertEqual(m["domain"], "robotix_multicharge")
         self.assertTrue(m["config_flow"])
-        self.assertEqual(m["dependencies"], [])
-        self.assertEqual(m["requirements"], [])
+        self.assertEqual(dev.identity(), m)
+        # Packaging rejects foreign requirements/order dependencies directly.
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            with patch.object(dev, "MANIFEST", path):
+                for invalid in (
+                    {"dependencies": ["other_integration"]},
+                    {"requirements": ["other-package==1.0"]},
+                    {"after_dependencies": ["other_integration"]},
+                ):
+                    with self.subTest(invalid=invalid):
+                        path.write_text(json.dumps({**m, **invalid}), encoding="utf8")
+                        with self.assertRaisesRegex(ValueError, "standalone|ordering"):
+                            dev.archive_bytes()
 
     def test_translation_source_consistency(self):
         self.assertEqual(
@@ -254,7 +270,7 @@ class PackageTest(unittest.TestCase):
         for path in files:
             with self.subTest(path=path.relative_to(ROOT)):
                 self.assertIsNone(
-                    re.search(r"(?i)\b(?:EVSE|EVSC)\b|\b(?:evse|evsc)_",
+                    re.search(r"(?i)\b(?:EVSEs?|EVSCs?)\b|\b(?:evse|evsc)_",
                               path.read_text(encoding="utf8")),
                     "Use the canonical charging product terminology",
                 )
