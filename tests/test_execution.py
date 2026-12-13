@@ -188,7 +188,8 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_terminal_outcome_preserves_actual_timestamp_and_scope(self):
         rt, sources, services = rig()
         before = datetime.now(timezone.utc)
-        outcome = await rt.executor.execute("evse", "start")
+        context = SimpleNamespace(id="native-action-context", user_id="admin")
+        outcome = await rt.executor.execute("evse", "start", context=context)
         after = datetime.now(timezone.utc)
         self.assertEqual(outcome["status"], "confirmed")
         self.assertEqual(outcome["controller_id"], "site")
@@ -197,6 +198,10 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(before <= datetime.fromisoformat(outcome["outcome_at"]) <= after)
         self.assertEqual(outcome["request_id"], rt.executor.snapshot()["evse"]["request_id"])
         self.assertEqual(outcome["outcome_at"], rt.executor.snapshot()["evse"]["outcome_at"])
+        self.assertEqual(outcome["ha_context_id"], context.id)
+        self.assertEqual(rt.executor.snapshot()["evse"]["ha_context_id"], context.id)
+        later = await rt.executor.execute("evse", "stop")
+        self.assertNotIn("ha_context_id", later)
 
     async def test_native_goal_evidence_bounded_to_current_plan_and_configuration(self):
         rt, sources, services = rig()

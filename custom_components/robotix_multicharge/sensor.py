@@ -604,7 +604,8 @@ class _CommandStatusSensor(_NativeMultiChargeSensor):
             "request_id": result.get("request_id") if result else None,
             "physical_readback_at": result.get("readback_at") if result else None,
             **{key: result.get(key) if result else None for key in (
-                "controller_id", "charger_id", "configuration_revision", "action", "outcome_at")},
+                "controller_id", "charger_id", "configuration_revision", "action", "outcome_at",
+                 "ha_context_id")},
         }
 
 

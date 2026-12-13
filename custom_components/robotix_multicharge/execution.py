@@ -1207,7 +1207,8 @@ class NativeSwitchExecutor:
 
     def _publish(self, uid, request_id, action, status, reason, requested_at,
                  *, observed_at=None, measured_kw=None, service_sent=False,
-                 recovered_session=None, completion=None, stop_decision=None):
+                 recovered_session=None, completion=None, stop_decision=None,
+                 ha_context_id=None):
         result = {
             "charger_id": uid,
             "controller_id": self.runtime.configuration["controller"]["id"],
@@ -1222,6 +1223,8 @@ class NativeSwitchExecutor:
             "measured_power_kw": measured_kw,
             "service_sent": service_sent,
             **({"physical_stop_decision": stop_decision} if stop_decision else {}),
+            **({"ha_context_id": ha_context_id} if isinstance(ha_context_id, str)
+               and ha_context_id else {}),
         }
         self._outcomes[uid] = result
         if status == "execution_unknown":
@@ -4011,7 +4014,8 @@ class NativeSwitchExecutor:
                 record_readback()
                 recorded = self._publish(charger_id, request_id, action, status,
                                          reason, at, recovered_session=recovered_session,
-                                         completion=completion, stop_decision=stop_decision if action in ("stop", "pause") else None, **extras)
+                                         completion=completion, stop_decision=stop_decision if action in ("stop", "pause") else None,
+                                         ha_context_id=getattr(context, "id", None), **extras)
                 self.runtime._record_performance("command_" + action + "_outcome", started)
                 return recorded
             async def persist_confirmed_stop(outcome):

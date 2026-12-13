@@ -8,6 +8,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .configuration import charger_is_active
+from .command_query import require_native_admin
 
 
 async def async_setup_entry(
@@ -85,13 +86,22 @@ class _SafeStopButton(_ChargerButton):
 
 
 class _AdminChargeActionButton(_SafeStopButton):
-    """A native HA button must not bypass the admin-only command WebSocket."""
+    """Apply the same native administrator check and one executor."""
 
-    async def _require_admin_context(self):
-        actor = getattr(self._context, "user_id", None)
-        user = await self.hass.auth.async_get_user(actor) if actor else None
-        if user is None or not user.is_admin:
-            raise RuntimeError("This charging action requires an HA administrator")
+    async def _press_action(self, action):
+        # HA may replace an entity's context during another service call.
+        # Authenticate and execute with the same captured context.
+        context = self._context
+        await require_native_admin(self.hass, context)
+        if not self.available:
+            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
+        outcome = await self.runtime.executor.execute(
+            self._charger_id, action, context=context
+        )
+        if outcome["status"] != "confirmed":
+            raise RuntimeError(
+                "MultiCharge " + action + " not confirmed: " + outcome["reason"]
+            )
 
 
 class _StartButton(_AdminChargeActionButton):
@@ -104,16 +114,7 @@ class _StartButton(_AdminChargeActionButton):
         self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:start"
 
     async def async_press(self) -> None:
-        await self._require_admin_context()
-        if not self.available:
-            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
-        outcome = await self.runtime.executor.execute(
-            self._charger_id, "manual_start", context=self._context
-        )
-        if outcome["status"] != "confirmed":
-            raise RuntimeError(
-                "MultiCharge START not physically confirmed: " + outcome["reason"]
-            )
+        await self._press_action("manual_start")
 
 
 class _ResidentStopButton(_AdminChargeActionButton):
@@ -126,16 +127,7 @@ class _ResidentStopButton(_AdminChargeActionButton):
         self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:manual_stop"
 
     async def async_press(self) -> None:
-        await self._require_admin_context()
-        if not self.available:
-            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
-        outcome = await self.runtime.executor.execute(
-            self._charger_id, "manual_stop", context=self._context
-        )
-        if outcome["status"] != "confirmed":
-            raise RuntimeError(
-                "MultiCharge resident STOP not confirmed: " + outcome["reason"]
-            )
+        await self._press_action("manual_stop")
 
 
 class _AutoButton(_AdminChargeActionButton):
@@ -148,16 +140,7 @@ class _AutoButton(_AdminChargeActionButton):
         self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:auto"
 
     async def async_press(self) -> None:
-        await self._require_admin_context()
-        if not self.available:
-            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
-        outcome = await self.runtime.executor.execute(
-            self._charger_id, "auto", context=self._context
-        )
-        if outcome["status"] != "confirmed":
-            raise RuntimeError(
-                "MultiCharge Auto not confirmed: " + outcome["reason"]
-            )
+        await self._press_action("auto")
 
 
 class _PauseButton(_AdminChargeActionButton):
@@ -170,16 +153,7 @@ class _PauseButton(_AdminChargeActionButton):
         self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:pause"
 
     async def async_press(self) -> None:
-        await self._require_admin_context()
-        if not self.available:
-            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
-        outcome = await self.runtime.executor.execute(
-            self._charger_id, "pause", context=self._context
-        )
-        if outcome["status"] != "confirmed":
-            raise RuntimeError(
-                "MultiCharge Pause not confirmed: " + outcome["reason"]
-            )
+        await self._press_action("pause")
 
 
 class _ResumeButton(_AdminChargeActionButton):
@@ -192,16 +166,7 @@ class _ResumeButton(_AdminChargeActionButton):
         self._attr_unique_id = f"{DOMAIN}:charger:{charger['id']}:resume"
 
     async def async_press(self) -> None:
-        await self._require_admin_context()
-        if not self.available:
-            raise RuntimeError("CHARGER_NOT_COMMISSIONED")
-        outcome = await self.runtime.executor.execute(
-            self._charger_id, "resume", context=self._context
-        )
-        if outcome["status"] != "confirmed":
-            raise RuntimeError(
-                "MultiCharge Resume not confirmed: " + outcome["reason"]
-            )
+        await self._press_action("resume")
 
 
 class _ConfirmCurrentAssetButton(_AdminChargeActionButton):
@@ -231,7 +196,7 @@ class _ConfirmCurrentAssetButton(_AdminChargeActionButton):
         return bool(charger and charger.get("connected_entity"))
 
     async def async_press(self) -> None:
-        await self._require_admin_context()
+        await require_native_admin(self.hass, self._context)
         if not self.available:
             raise RuntimeError("CHARGER_CONNECTION_SOURCE_NOT_CONFIGURED")
         async with self.runtime.executor._lock:

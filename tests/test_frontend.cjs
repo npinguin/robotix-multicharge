@@ -327,11 +327,17 @@ async function main(){
   await concurrent.command("a","manual_start",{duration_minutes:30});
   assert.deepEqual(pendingCommands.map(x=>x.req.entity_id||x.req.action),["manual_start","button.registered_b_stop","button.registered_a_stop"]);
   assert.deepEqual(pendingCommands[2].req,{domain:"button",service:"press",entity_id:"button.registered_a_stop"});
-  pendingCommands[2].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await ownStop;
-  assert.equal(concurrent._commandFeedback.a.reason,"NATIVE_ACTION_CONFIRMED");
+  concurrent._data.command_outcomes={a:{charger_id:"a",ha_context_id:"ctx-a-stop",status:"confirmed",reason:"STOP_CONFIRMED"}};
+  pendingCommands[2].resolve({context:{id:"ctx-a-stop"}});await ownStop;
+  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED");
   pendingCommands[0].resolve({status:"rejected",reason:"START_PREEMPTED"});await starting;
-  assert.equal(concurrent._commandFeedback.a.reason,"NATIVE_ACTION_CONFIRMED","late START must not overwrite newer STOP");
-  pendingCommands[1].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await otherStop;
+  assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED","late START must not overwrite newer STOP");
+  pendingCommands[1].resolve({context:{id:"ctx-b-stop"}});await otherStop;
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Service acknowledgement without exact receipt is not physical proof");
+  concurrent.reconcileNativeCommandFeedback({command_outcomes:{b:{charger_id:"b",ha_context_id:"wrong-context",status:"confirmed"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","An unrelated native receipt cannot confirm this command");
+  concurrent.reconcileNativeCommandFeedback({command_outcomes:{b:{charger_id:"b",ha_context_id:"ctx-b-stop",status:"confirmed",reason:"STOP_CONFIRMED"}}});
+  assert.equal(concurrent._commandFeedback.b.reason,"STOP_CONFIRMED");
   assert.deepEqual(concurrent._commandPending,{});
 
   // A slow Recorder request must not hold live controls, command readback
@@ -2368,7 +2374,13 @@ async function main(){
   card._tab="Chargers";card._last=0;
   await card.load();
   assert.ok(find(card.shadowRoot,"button","Start charging"));
-  card._hass.callService=async(domain,service,args)=>{residentNativeCalls.push({domain,service,...args});};
+  card._hass.callService=async(domain,service,args)=>{
+    residentNativeCalls.push({domain,service,...args});
+    const id="ctx-"+residentNativeCalls.length;
+    fixture.command_outcomes={drive:{charger_id:"drive",controller_id:fixture.controller_id,
+      configuration_revision:fixture.configuration_revision,ha_context_id:id,status:"confirmed",reason:"INDEPENDENT_POWER_READBACK"}};
+    return {context:{id}};
+  };
   const beforeStart=residentNativeCalls.length;
   const beforeLegacy=commands.filter(c=>c.type==="robotix_multicharge/command").length;
   find(card.shadowRoot,"button","Start charging").click();
@@ -2468,7 +2480,9 @@ async function main(){
   liveData.charger_states.drive.operational_status={status:"idle"};
   liveData.command_capabilities.drive={control_mode:"Stopped",automation_enabled:false,resident_manual_active:false,stop_allowed:true,auto_allowed:true,resident_default_reason:"READY"};
   liveData.active_sessions={};
-  finishStop({status:"confirmed",reason:"STOP_CONFIRMED"});
+  liveData.command_outcomes={drive:{charger_id:"drive",controller_id:liveData.controller_id,
+    configuration_revision:liveData.configuration_revision,ha_context_id:"native-draft-stop",status:"confirmed",reason:"STOP_CONFIRMED"}};
+  finishStop({context:{id:"native-draft-stop"}});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(liveCard.shadowRoot.children,beforeNodes,"Confirmed STOP must not replace owner editor");
   assert.equal(liveName.value,"Unsaved vehicle name");

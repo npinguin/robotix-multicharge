@@ -1861,6 +1861,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       for(const [drafts,ids] of [[this._manualDrafts,chargerIds],[this._goalDrafts,assetIds],[this._calendarDrafts,assetIds],[this._batteryDrafts,assetIds]])
         for(const id of Object.keys(drafts))if(!ids.has(id))delete drafts[id];
       this._data=nextData;
+      this.reconcileNativeCommandFeedback(nextData);
       this._queryScope=queryFilter;
       this._snapshotDay=requestedDay;
       if(wantsHistory&&(nextData.actual_history_quality==="HISTORY_LOADING"||this._historyKey!==historyKey||Date.now()-this._historyFetchedAt>=30000))this.requestHistory(cmd,historyKey,epoch);
@@ -1936,6 +1937,24 @@ class RobotixMultiChargeCard extends HTMLElement {
     return ["stop","manual_stop"].includes(action)?
       pending.some(row=>["stop","manual_stop"].includes(row.action)):pending.length>0;
   }
+  reconcileNativeCommandFeedback(data){
+    for(const [charger,waiting] of Object.entries(this._commandFeedback)){
+      if(waiting.status!=="accepted_unconfirmed"||!waiting.ha_context_id)continue;
+      const receipt=data?.command_outcomes?.[charger];
+      if(receipt?.ha_context_id===waiting.ha_context_id&&receipt.charger_id===charger&&
+         receipt.controller_id===data.controller_id&&receipt.configuration_revision===data.configuration_revision&&
+         ["confirmed","rejected","execution_unknown"].includes(receipt.status)){
+        this._commandFeedback[charger]=receipt;
+        if(receipt.status==="confirmed"){
+          if(this._manualEditor===charger)this._manualEditor="";
+          delete this._manualDrafts[charger];
+        }
+      }else if(Date.now()-waiting.requestedAt>=15000){
+        // A superseded or missing receipt is not a successful physical action.
+        this._commandFeedback[charger]={status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
+      }
+    }
+  }
   nativeCommandEntity(charger,action){
     const field=({manual_start:"start",manual_stop:"manual_stop",auto:"auto",stop:"stop",pause:"pause",resume:"resume"})[action];
     const entity=field&&this.ownerEntity("charger",charger,field);
@@ -1960,10 +1979,13 @@ class RobotixMultiChargeCard extends HTMLElement {
     try {
       let outcome;
       if(native){
-        // Native buttons only return successfully after the owning executor
-        // confirms its outcome. Do not retry or fall back on a service error.
-        await this._hass.callService("button","press",{entity_id:entity});
-        outcome={status:"confirmed",reason:"NATIVE_ACTION_CONFIRMED"};
+        // A native HA service acknowledgement is not itself physical proof.
+        // Match the exact HA context against the existing owner receipt.
+        const response=await this._hass.callService("button","press",{entity_id:entity});
+        const ha_context_id=response?.context?.id;
+        outcome=typeof ha_context_id==="string"&&ha_context_id?
+          {status:"accepted_unconfirmed",reason:"Pending",ha_context_id,requestedAt:Date.now()}:
+          {status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
       }else{
         const request={type:"robotix_multicharge/command",charger_id:charger,action};
         if(manualRequest)Object.assign(request,manualRequest);
@@ -1980,7 +2002,8 @@ class RobotixMultiChargeCard extends HTMLElement {
           delete this._manualDrafts[charger];
         }
       }
-      if(outcome.status==="confirmed"){
+      if(native||outcome.status==="confirmed"){
+        if(native)this.reconcileNativeCommandFeedback(this._data);
         this._last=0;
         if(this._loading)this._refreshPending=true;else await this.load();
       }

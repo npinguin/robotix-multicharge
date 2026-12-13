@@ -250,8 +250,16 @@ async def test_native_resident_actions_reuse_exact_charger_and_admin_executor(bu
         await button.async_press()
     execute.assert_not_awaited()
     runtime.configuration["chargers"] = [charger]
+    original_context = button._context
+    async def concurrent_context_change(actor):
+        assert actor == "admin"
+        button._context = SimpleNamespace(user_id="resident")
+        return SimpleNamespace(is_admin=True)
+    button.hass.auth.async_get_user.side_effect = concurrent_context_change
     await button.async_press()
-    execute.assert_awaited_once_with("charger-a", action, context=button._context)
+    execute.assert_awaited_once_with("charger-a", action, context=original_context)
+    button.hass.auth.async_get_user.side_effect = None
+    button._context = original_context
     execute.return_value = {"status": "execution_unknown", "reason": "PHYSICAL_READBACK_TIMEOUT"}
     with pytest.raises(RuntimeError, match="PHYSICAL_READBACK_TIMEOUT"):
         await button.async_press()
