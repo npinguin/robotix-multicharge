@@ -687,7 +687,8 @@ def intervals_from_state(hass, obj, kind, now, *, coverage_details=None):
         return (), "INTERVAL_PAYLOAD_INVALID"
 
 
-def binding(hass, entity_id: str | None, now: datetime):
+def binding(hass, entity_id: str | None, now: datetime, *,
+            controller_id=None, configuration_revision=None):
     """Verify an externally owned *binding* site power envelope or fail closed.
 
     Only explicitly selected, fresh, revisioned limits with non-overlapping
@@ -717,8 +718,16 @@ def binding(hass, entity_id: str | None, now: datetime):
             ))
         slots.sort(key=lambda s: s.start)
         envelope = PowerEnvelope(
-            provider, revision, issued_at, valid_until, "binding", tuple(slots)
+            provider, revision, issued_at, valid_until, "binding", tuple(slots),
+            controller_id=a.get("controller_id"),
+            configuration_revision=a.get("configuration_revision"),
         )
+        for field, expected in (("controller_id", controller_id),
+                                ("configuration_revision", configuration_revision)):
+            if field in a and getattr(envelope, field) is None:
+                return None, "ENVELOPE_PAYLOAD_INVALID"
+            if expected is not None and getattr(envelope, field) not in (None, expected):
+                return None, "ENVELOPE_SCOPE_MISMATCH"
     except (KeyError, TypeError, ValueError, OverflowError):
         return None, "ENVELOPE_PAYLOAD_INVALID"
     return envelope, "OK"

@@ -19,7 +19,7 @@ from .source_evidence import (
     Evidence, binding, connection, intervals, native_connection_matches, native_connection_origin, number,
     soc_with_health, session_status,
 )
-from .configuration import (plan_authority_unchanged, charger_activation_reason,
+from .configuration import (configuration_revision, plan_authority_unchanged, charger_activation_reason,
                             charger_is_active, charger_operating_grid,
                             is_plan_presentation_only_change, is_in_place_runtime_preference_change)
 from .const import (DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, MIN_AC_CURRENT_A,
@@ -1837,7 +1837,10 @@ class NativeSwitchExecutor:
         cap = ctl.get("max_power_kw")
         selected = ctl.get("binding_entity") or ctl.get("site_power_entity")
         if selected:
-            envelope, quality = binding(self.runtime.hass, selected, at)
+            envelope, quality = binding(
+                self.runtime.hass, selected, at, controller_id=ctl["id"],
+                configuration_revision=configuration_revision(self.runtime.configuration),
+            )
             if envelope is None or quality != "OK":
                 return None, "BINDING_CAPACITY_UNAVAILABLE"
             until = at + timedelta(seconds=30)

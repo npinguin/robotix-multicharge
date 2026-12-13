@@ -468,7 +468,7 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
         "history_revision", "generated_at", "valid_until", "timezone",
         "start", "end", "status", "coverage", "strategy_by_charger", "reasons",
         "slots", "forecast_slots", "forecast_status", "forecast_assumptions",
-        "forecast_reasons", "goal_assessments", "shortfall_kwh", "quality",
+        "forecast_reasons", "goal_assessments", "shortfall_kwh", "quality", "binding_receipt",
     )}
     response.update(snapshot_at=snapshot_at.isoformat(), actual_slots=actual,
                     actual_history_quality=quality, observed_sessions=[
