@@ -1980,8 +1980,23 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   reconcileNativeCommandFeedback(data){
     for(const [charger,waiting] of Object.entries(this._commandFeedback)){
-      if(waiting.status!=="accepted_unconfirmed"||!waiting.ha_context_id)continue;
       const receipt=data?.command_outcomes?.[charger];
+      if(waiting.status==="execution_unknown"){
+        const recovery=data?.command_capabilities?.[charger]?.recovery_required;
+        const scoped=receipt?.charger_id===charger&&receipt.controller_id===data?.controller_id&&
+          receipt.configuration_revision===data?.configuration_revision&&Boolean(receipt.request_id);
+        if(recovery===true&&scoped&&!waiting.recoveryScope){
+          waiting.recoveryScope={controller:receipt.controller_id,revision:receipt.configuration_revision,request:receipt.request_id};
+        }else if(recovery===false&&scoped&&waiting.recoveryScope&&
+                 waiting.recoveryScope.controller===receipt.controller_id&&waiting.recoveryScope.revision===receipt.configuration_revision&&
+                 waiting.recoveryScope.request!==receipt.request_id&&receipt.status==="confirmed"&&["stop","pause"].includes(receipt.action)){
+          // A subsequent recovery receipt supersedes the stale local alert.
+          // It does not retroactively confirm the original failed request.
+          delete this._commandFeedback[charger];
+        }
+        continue;
+      }
+      if(waiting.status!=="accepted_unconfirmed"||!waiting.ha_context_id)continue;
       if(receipt?.ha_context_id===waiting.ha_context_id&&receipt.charger_id===charger&&
          receipt.controller_id===data.controller_id&&receipt.configuration_revision===data.configuration_revision&&
          ["confirmed","rejected","execution_unknown"].includes(receipt.status)){

@@ -343,6 +343,24 @@ async function main(){
   concurrent.reconcileNativeCommandFeedback({command_outcomes:{b:{charger_id:"b",ha_context_id:"ctx-b-stop",status:"confirmed",reason:"STOP_CONFIRMED"}}});
   assert.equal(concurrent._commandFeedback.b.reason,"STOP_CONFIRMED");
   assert.deepEqual(concurrent._commandPending,{});
+  // Later authoritative STOP recovery must retire an unresolved local alert,
+  // but neither an unchanged receipt nor another configuration may do so.
+  concurrent._commandFeedback.a={status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
+  const recoveryData={controller_id:"site",configuration_revision:"concurrent-revision",
+    command_capabilities:{a:{recovery_required:true}},
+    command_outcomes:{a:{charger_id:"a",controller_id:"site",configuration_revision:"concurrent-revision",request_id:"lost",action:"stop",status:"execution_unknown"}}};
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  recoveryData.command_capabilities.a.recovery_required=false;
+  recoveryData.command_outcomes.a.status="confirmed";
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  assert.equal(concurrent._commandFeedback.a.status,"execution_unknown");
+  recoveryData.command_outcomes.a.request_id="new-stop";
+  recoveryData.configuration_revision="different-revision";
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  assert.equal(concurrent._commandFeedback.a.status,"execution_unknown");
+  recoveryData.configuration_revision="concurrent-revision";
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  assert.equal(concurrent._commandFeedback.a,undefined,"New exact-owner recovery STOP supersedes stale local alert");
 
   // A slow Recorder request must not hold live controls, command readback
   // or configuration refresh behind history. Reject obsolete enrichments.
@@ -2098,6 +2116,16 @@ async function main(){
   }};
   card.render();
   assert.ok(!find(card.shadowRoot,"button","Pause charging"),"Pause is a technical transition, not a resident quick action");
+  fixture.command_capabilities.drive={stop_allowed:false,stop_request_allowed:true,
+    resident_default_reason:"NATIVE_SWITCH_UNAVAILABLE",control_mode:"Unknown",
+    control_source_reason:"CONTROL_SOURCE_UNAVAILABLE",recovery_required:true};
+  card.render();
+  assert.ok(find(card.shadowRoot,"button","Start charging").disabled,"Control loss cannot authorize START");
+  assert.ok(!find(card.shadowRoot,"button","Stop charging").disabled,"Authorized STOP hold remains available without physical confirmation");
+  assert.ok(content(card.shadowRoot).includes("Previous command unresolved"));
+  assert.equal(residentNativeCalls.length,0);
+  fixture.command_capabilities.drive={pause_allowed:true,stop_allowed:true,paused:false,control_mode:"Automatic"};
+  card.render();
   const pause=find(card.shadowRoot,"button","Stop charging");
   assert.ok(pause&&!pause.disabled,"Resident Stop uses durable hold");
   pause.click();
