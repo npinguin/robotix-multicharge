@@ -27,6 +27,56 @@ from custom_components.robotix_multicharge.const import DOMAIN
 from custom_components.robotix_multicharge.diagnostics import async_get_config_entry_diagnostics
 
 
+@pytest.fixture(autouse=True)
+def reject_native_registration_log_regressions(caplog):
+    """Healthy native setup must not emit the reproduced metadata/loader warnings."""
+    yield
+    records = caplog.get_records("setup") + caplog.get_records("call")
+    unexpected = [record.getMessage() for record in records if (
+        ("robotix_multicharge.sensor._LogicalSessionEnergySensor" in record.getMessage()
+         or "robotix_multicharge.sensor._LastSessionEnergySensor" in record.getMessage())
+        and "state class" in record.getMessage()
+    ) or (
+        record.name == "custom_components.robotix_multicharge.frontend"
+        and "frontend_extra_module_url" in record.getMessage()
+    )]
+    assert not unexpected, unexpected
+
+
+async def test_native_optional_frontend_manager_lifecycle(hass: HomeAssistant, caplog):
+    """Use HA's actual UrlManager, not a second registry; headless is normal."""
+    from types import SimpleNamespace
+    from custom_components.robotix_multicharge.frontend import (
+        KEY, VERSIONED_RESOURCE, reconcile_frontend,
+    )
+
+    entry = SimpleNamespace(options={})
+    hass.data.pop(frontend.DATA_EXTRA_MODULE_URL, None)
+    reconcile_frontend(hass, entry)
+    assert not hass.data.get(KEY)
+    assert not [r for r in caplog.records
+                if r.name == "custom_components.robotix_multicharge.frontend"]
+    changes = []
+    unrelated = "/local/another-card.js"
+    manager = frontend.UrlManager(
+        lambda action, url: changes.append((action, url)), [unrelated],
+    )
+    hass.data[frontend.DATA_EXTRA_MODULE_URL] = manager
+    reconcile_frontend(hass, entry)
+    reconcile_frontend(hass, entry)
+    assert hass.data[KEY] is True
+    assert manager.urls == frozenset({unrelated, VERSIONED_RESOURCE})
+    assert changes == [("added", VERSIONED_RESOURCE)]
+    reconcile_frontend(hass, SimpleNamespace(options={"enable_ux": False}))
+    reconcile_frontend(hass)
+    assert manager.urls == frozenset({unrelated})
+    assert changes == [("added", VERSIONED_RESOURCE), ("removed", VERSIONED_RESOURCE)]
+    reconcile_frontend(hass, entry)
+    reconcile_frontend(hass)
+    assert manager.urls == frozenset({unrelated})
+    assert changes[-2:] == [("added", VERSIONED_RESOURCE), ("removed", VERSIONED_RESOURCE)]
+
+
 def test_native_expert_editor_json_defaults_and_rejects_duplicate_fields():
     """Native GUI JSON is data-only and duplicate keys cannot overwrite silently."""
     from custom_components.robotix_multicharge.config_flow import (
@@ -4654,6 +4704,10 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     for field, entity in energy_ids.items():
         assert entity is not None and hass.states.get(entity).state == "unknown", field
         assert registry.async_get(entity).device_id == old_id
+        attrs = hass.states.get(entity).attributes
+        assert attrs["device_class"] == "energy"
+        assert attrs["unit_of_measurement"] == "kWh"
+        assert "state_class" not in attrs
     assert hass.states.get(energy_ids["session_energy"]).attributes["meter_source"] == "sensor.cumulative_import"
     # Clearing a binding must not orphan old entity IDs or history.
     cleared = json.loads(json.dumps(after.configuration))
@@ -4668,6 +4722,7 @@ async def test_direct_yaml_save_native_websocket_single_entry_roundtrip(
     for field, entity in energy_ids.items():
         assert registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:charger:plug:{field}") == entity
         assert hass.states.get(entity).state == "unknown"
+        assert "state_class" not in hass.states.get(entity).attributes
     await client.close()
     assert await hass.config_entries.async_unload(entry.entry_id)
 

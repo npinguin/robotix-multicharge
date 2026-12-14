@@ -76,6 +76,12 @@ async def async_register_frontend(hass):
 def reconcile_frontend(hass, entry=None):
     """Expose optional bundled card without touching user-owned dashboards."""
     enabled = entry is not None and entry.options.get("enable_ux", True) is True
+    # Native frontend initializes this URL manager only when its module
+    # loader is available. Minimal/headless HA has no global card loader;
+    # the sidebar's explicit module URL is independently registered.
+    if frontend.DATA_EXTRA_MODULE_URL not in hass.data:
+        hass.data.pop(KEY, None)
+        return
     active = hass.data.get(KEY, False)
     if enabled == active:
         return
@@ -86,7 +92,7 @@ def reconcile_frontend(hass, entry=None):
         else:
             frontend.remove_extra_js_url(hass, VERSIONED_RESOURCE)
     except (AttributeError, ValueError, KeyError) as exc:
-        _LOGGER.warning("MultiCharge optional UI registration pending: %s", exc)
+        _LOGGER.warning("MultiCharge optional UI registration failed: %s", exc)
         return
     hass.data[KEY] = enabled
 

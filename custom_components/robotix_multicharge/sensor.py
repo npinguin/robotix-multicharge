@@ -553,7 +553,8 @@ class _LogicalSessionEnergySensor(_NativeMultiChargeSensor):
     """
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = "kWh"
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    # A session snapshot is not a cumulative meter or statistics series.
+    _attr_state_class = None
 
     def __init__(self, charger: dict, runtime) -> None:
         super().__init__("charger", charger, runtime)
@@ -609,7 +610,8 @@ class _LastSessionEnergySensor(_NativeMultiChargeSensor):
     """Latest persistently measured session, separate from active meter reading."""
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = "kWh"
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    # A session snapshot is not a cumulative meter or statistics series.
+    _attr_state_class = None
 
     def __init__(self, charger: dict, runtime) -> None:
         super().__init__("charger", charger, runtime)
