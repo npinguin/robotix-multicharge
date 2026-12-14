@@ -126,6 +126,14 @@ def _charging_windows(source, field="asset.charging_windows"):
     return normalized
 
 
+_FINITE_GOAL_FIELDS = ("requested_kwh", "requested_duration_minutes", "requested_budget_amount")
+
+
+def has_finite_goal(asset):
+    """Explicit kWh (including zero), duration or money overrides a SoC goal."""
+    return any(asset.get(key) is not None for key in _FINITE_GOAL_FIELDS)
+
+
 def apply_new_asset_defaults(row, *, site_time_zone=None, now=None):
     """Creation-only preference defaults; legacy target repair has no timezone.
 
@@ -134,9 +142,7 @@ def apply_new_asset_defaults(row, *, site_time_zone=None, now=None):
     """
     car_soc_goal = (
         row.get("kind", "car") == "car"
-        and all(row.get(key) is None for key in (
-            "requested_kwh", "requested_duration_minutes", "requested_budget_amount",
-        ))
+        and not has_finite_goal(row)
     )
     if site_time_zone is not None:
         row.setdefault("maintain_soc_until_ready_by", False)
@@ -302,10 +308,7 @@ def _normalize_asset_goals(source, asset):
         asset["requested_budget_currency"] = currency
     elif source.get("requested_budget_currency") is not None:
         raise ValueError("asset.requested_budget_currency: amount required")
-    finite_goals = sum(key in asset for key in (
-        "requested_kwh", "requested_duration_minutes",
-        "requested_budget_amount",
-    ))
+    finite_goals = sum(key in asset for key in _FINITE_GOAL_FIELDS)
     if finite_goals > 1:
         raise ValueError("asset: choose kWh, duration OR money")
 
@@ -1232,10 +1235,9 @@ def apply_new_import_defaults(before, candidate, *, site_time_zone="UTC", raw_as
             if asset.get("soc_entity") and asset["id"] not in clear_target:
                 apply_new_asset_defaults(asset, site_time_zone=site_time_zone)
             continue
-        if asset["id"] not in clear_target and asset.get("soc_entity") and all(asset.get(key) is None for key in (
-            "target_soc", "requested_kwh", "requested_duration_minutes",
-            "requested_budget_amount",
-        )) and prior.get("target_soc") is not None:
+        if (asset["id"] not in clear_target and asset.get("soc_entity")
+                and asset.get("target_soc") is None and not has_finite_goal(asset)
+                and prior.get("target_soc") is not None):
             asset["target_soc"] = prior["target_soc"]
         if "maintain_soc_until_ready_by" not in asset and "maintain_soc_until_ready_by" in prior:
             asset["maintain_soc_until_ready_by"] = prior["maintain_soc_until_ready_by"]

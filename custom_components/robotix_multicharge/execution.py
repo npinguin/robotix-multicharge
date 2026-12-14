@@ -21,13 +21,14 @@ from .source_evidence import (
 )
 from .configuration import (configuration_revision, plan_authority_unchanged, charger_activation_reason,
                             charger_is_active, charger_operating_grid,
-                            is_plan_presentation_only_change, is_in_place_runtime_preference_change)
+                            is_plan_presentation_only_change, is_in_place_runtime_preference_change,
+                            has_finite_goal)
 from .const import (DEFAULT_POWER_ADJUSTMENT_INTERVAL_MINUTES, MIN_AC_CURRENT_A,
                     DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY,
                     DEFAULT_OPPORTUNISTIC_KIND)
 from .history import receipt_overlaps
 from .contracts import PlannedChargeSlot
-from .planner import (resolve_recurring_ready_by, charging_window_allows,
+from .planner import (resolve_recurring_ready_by, resolve_asset_ready_by, charging_window_allows,
                       qualified_price_policy_cap)
 
 _LOGGER = logging.getLogger(__name__)
@@ -534,12 +535,10 @@ class NativeSwitchExecutor:
     def _closes_soc_occurrence(asset, deadline):
         return (deadline is not None and asset.get("target_soc") is not None
                 and not asset.get("maintain_soc_until_ready_by", DEFAULT_MAINTAIN_SOC_UNTIL_READY_BY)
-                and all(asset.get(k) is None for k in (
-                    "requested_kwh", "requested_duration_minutes", "requested_budget_amount")))
+                and not has_finite_goal(asset))
 
     def intent_completed(self, asset, charger, deadline):
-        if (all(asset.get(k) is None for k in (
-                "requested_kwh", "requested_duration_minutes", "requested_budget_amount"))
+        if (not has_finite_goal(asset)
                 and not self._closes_soc_occurrence(asset, deadline)):
             return False
         key = self._intent_key(asset, charger, deadline)
@@ -1195,8 +1194,7 @@ class NativeSwitchExecutor:
             return None
         asset = next((a for a in cfg["assets"] if a["id"] == asset_id), None)
         if (asset is None or asset.get("target_soc") is None
-                or any(asset.get(k) is not None for k in (
-                    "requested_kwh", "requested_duration_minutes", "requested_budget_amount"))):
+                or has_finite_goal(asset)):
             return None
         soc = soc_with_health(self.runtime.hass, asset.get("soc_entity"),
                               asset.get("soc_stale_entity"), at)
@@ -1449,19 +1447,9 @@ class NativeSwitchExecutor:
         if (asset.get("ready_by")
                 or asset.get("ready_by_repeat") == "specific_days"):
             try:
-                raw = asset.get("ready_by")
-                anchor = datetime.fromisoformat(raw) if raw else None
-                repeat = asset.get("ready_by_repeat", "none")
-                if repeat != "none":
-                    due, issue = resolve_recurring_ready_by(
-                        anchor, at, repeat,
-                        self.runtime.hass.config.time_zone,
-                        asset.get("ready_by_weekdays"),
-                    )
-                    if due is None:
-                        return issue
-                else:
-                    due = anchor
+                due, issue = self._asset_deadline(asset, at)
+                if due is None and issue != "ONE_OFF":
+                    return issue
                 if due is not None:
                     future_deadline = min(future_deadline, due)
             except (ValueError, TypeError):
@@ -1500,6 +1488,11 @@ class NativeSwitchExecutor:
         return None
 
 
+    def _asset_deadline(self, asset, at):
+        """Resolve the current occurrence, never reuse stale admission time."""
+        zone = getattr(getattr(self.runtime.hass, "config", None), "time_zone", None)
+        return resolve_asset_ready_by(asset, at, zone)
+
     def _resident_start_reason(self, charger, at, request):
         """Same resident admission preflight for projection and locked default."""
         if self._admission_block_reason:
@@ -1534,9 +1527,8 @@ class NativeSwitchExecutor:
             return "duration"
         asset = next((a for a in self.runtime.configuration["assets"]
                       if a["id"] == charger.get("asset")), None)
-        return "goal" if asset is not None and any(
-            asset.get(key) is not None for key in ("target_soc", "requested_kwh",
-                "requested_duration_minutes", "requested_budget_amount")
+        return "goal" if asset is not None and (
+            asset.get("target_soc") is not None or has_finite_goal(asset)
         ) else "duration"
 
     @staticmethod
@@ -1690,16 +1682,9 @@ class NativeSwitchExecutor:
             if policy_issue:
                 return policy_issue
         if manual_request is None and (amount is not None or duration is not None or money is not None):
-            raw_due = asset.get("ready_by")
-            due = datetime.fromisoformat(raw_due) if raw_due else None
-            if asset.get("ready_by_repeat", "none") != "none" and (due is not None or asset.get("ready_by_repeat") == "specific_days"):
-                due, error = resolve_recurring_ready_by(
-                    due, at, asset["ready_by_repeat"],
-                    self.runtime.hass.config.time_zone,
-                    asset.get("ready_by_weekdays"),
-                )
-                if due is None:
-                    return error
+            due, error = self._asset_deadline(asset, at)
+            if due is None and error != "ONE_OFF":
+                return error
             remaining, issue = self._remaining_finite_goal(asset, charger, due, at)
             if issue:
                 return issue
@@ -1752,17 +1737,9 @@ class NativeSwitchExecutor:
                 asset.get("ready_by")
                 or asset.get("ready_by_repeat") == "specific_days"):
             try:
-                due = (datetime.fromisoformat(
-                    asset["ready_by"].replace("Z", "+00:00")
-                ) if asset.get("ready_by") else None)
-                repeat = asset.get("ready_by_repeat", "none")
-                if repeat != "none":
-                    due, reason = resolve_recurring_ready_by(
-                        due, at, repeat, self.runtime.hass.config.time_zone,
-                        asset.get("ready_by_weekdays"),
-                    )
-                    if due is None:
-                        return reason
+                due, reason = self._asset_deadline(asset, at)
+                if due is None and reason != "ONE_OFF":
+                    return reason
                 if due is None or due.tzinfo is None or due.utcoffset() is None or at >= due:
                     return "READY_BY_EXPIRED"
                 if self._closes_soc_occurrence(asset, due) and self.intent_completed(asset, charger, due):
@@ -2460,13 +2437,9 @@ class NativeSwitchExecutor:
             energy, duration, budget, currency = (asset.get(k) for k in
                 ("requested_kwh", "requested_duration_minutes", "requested_budget_amount", "requested_budget_currency"))
             soc_target = asset.get("target_soc") if all(v is None for v in (energy, duration, budget)) else None
-            due = datetime.fromisoformat(asset["ready_by"]) if asset.get("ready_by") else None
-            if asset.get("ready_by_repeat", "none") != "none" and (
-                    due is not None or asset.get("ready_by_repeat") == "specific_days"):
-                due, issue = resolve_recurring_ready_by(due, at, asset["ready_by_repeat"],
-                    self.runtime.hass.config.time_zone, asset.get("ready_by_weekdays"))
-                if due is None:
-                    return None, issue, None
+            due, issue = self._asset_deadline(asset, at)
+            if due is None and issue != "ONE_OFF":
+                return None, issue, None
             if due is not None:
                 end = min(end, due)
             if any(v is not None for v in (energy, duration, budget)):
@@ -2556,16 +2529,9 @@ class NativeSwitchExecutor:
         intent_key = None
         budget_minutes = 24 * 60
         if asset is not None:
-            raw_due = asset.get("ready_by")
-            due = datetime.fromisoformat(raw_due) if raw_due else None
-            if asset.get("ready_by_repeat", "none") != "none" and (due is not None or asset.get("ready_by_repeat") == "specific_days"):
-                due, error = resolve_recurring_ready_by(
-                    due, now, asset["ready_by_repeat"],
-                    self.runtime.hass.config.time_zone,
-                    asset.get("ready_by_weekdays"),
-                )
-                if due is None:
-                    return error
+            due, error = self._asset_deadline(asset, now)
+            if due is None and error != "ONE_OFF":
+                return error
             intent_key = self._intent_key(asset, charger, due)
             if resident and manual_request is not None:
                 intent_key = self._inflight[asset["id"]]
@@ -2611,17 +2577,11 @@ class NativeSwitchExecutor:
         if (not resident or manual_request is None) and asset is not None and (
                 asset.get("ready_by")
                 or asset.get("ready_by_repeat") == "specific_days"):
-            due = (datetime.fromisoformat(
-                asset["ready_by"].replace("Z", "+00:00")
-            ).astimezone(timezone.utc) if asset.get("ready_by") else None)
-            if asset.get("ready_by_repeat", "none") != "none":
-                due, _ = resolve_recurring_ready_by(
-                    due, now, asset["ready_by_repeat"],
-                    self.runtime.hass.config.time_zone,
-                    asset.get("ready_by_weekdays"),
-                )
+            due, _ = self._asset_deadline(asset, now)
             if due is None:
                 return "READY_BY_UNAVAILABLE"
+            if asset.get("ready_by_repeat", "none") == "none":
+                due = due.astimezone(timezone.utc)
             end = min(end, due)
         identity = self.connection_confirmation(charger, now) if asset is not None else None
         if plug_epoch is not None and (identity is None or identity["connected_at"] != plug_epoch):
@@ -3421,17 +3381,9 @@ class NativeSwitchExecutor:
                               if a["id"] == slot.asset_uid), None)
                 if asset is None:
                     continue
-                deadline = datetime.fromisoformat(asset["ready_by"]) if (
-                    asset.get("ready_by")
-                ) else None
-                if asset.get("ready_by_repeat", "none") != "none" and (deadline is not None or asset.get("ready_by_repeat") == "specific_days"):
-                    deadline, reason = resolve_recurring_ready_by(
-                        deadline, quarter_start, asset["ready_by_repeat"],
-                        self.runtime.hass.config.time_zone,
-                        asset.get("ready_by_weekdays"),
-                    )
-                    if deadline is None:
-                        continue
+                deadline, reason = self._asset_deadline(asset, quarter_start)
+                if deadline is None and reason != "ONE_OFF":
+                    continue
                 if self.intent_completed(asset, charger, deadline):
                     continue
                 # A crash, unknown physical outcome or earlier unsafe STOP
@@ -3633,18 +3585,8 @@ class NativeSwitchExecutor:
                           if a["id"] == charger.get("asset")), None)
             if asset is not None:
                 completed_asset = asset["id"]
-                occurrence = datetime.fromisoformat(
-                    asset["ready_by"]
-                ) if asset.get("ready_by") else None
-                if asset.get("ready_by_repeat", "none") != "none" and (occurrence is not None or asset.get("ready_by_repeat") == "specific_days"):
-                    occurrence, _ = resolve_recurring_ready_by(
-                        occurrence, at, asset["ready_by_repeat"],
-                        self.runtime.hass.config.time_zone,
-                        asset.get("ready_by_weekdays"),
-                    )
-                if (asset.get("requested_kwh") is not None
-                        or asset.get("requested_duration_minutes") is not None
-                        or asset.get("requested_budget_amount") is not None
+                occurrence, _ = self._asset_deadline(asset, at)
+                if (has_finite_goal(asset)
                         or (session_reason == "SOC_TARGET_REACHED"
                             and self._closes_soc_occurrence(asset, occurrence))):
                     completed_intent = self._intent_key(
@@ -4314,14 +4256,9 @@ class NativeSwitchExecutor:
         asset = next((row for row in assets
                       if row["id"] == charger.get("asset")), None)
         if asset is not None:
-            due = datetime.fromisoformat(asset["ready_by"]) if asset.get("ready_by") else None
-            if asset.get("ready_by_repeat", "none") != "none" and (
-                    due is not None or asset.get("ready_by_repeat") == "specific_days"):
-                due, issue = resolve_recurring_ready_by(
-                    due, at, asset["ready_by_repeat"], self.runtime.hass.config.time_zone,
-                    asset.get("ready_by_weekdays"))
-                if due is None:
-                    return None, issue
+            due, issue = self._asset_deadline(asset, at)
+            if due is None and issue != "ONE_OFF":
+                return None, issue
             hold_key = asset["id"]
             hold_intent = self._intent_key(asset, charger, due)
             if resident_start and self._manual_goal(manual_request)[1] is not None:
@@ -4721,8 +4658,7 @@ class NativeSwitchExecutor:
                                       service_sent=True)
                     allow_waiting = (action == "start" and self._manual_goal(manual_request)[1] is None
                         and any(a["id"] == charger.get("asset") and a.get("target_soc") is not None
-                                and all(a.get(k) is None for k in ("requested_kwh",
-                                    "requested_duration_minutes", "requested_budget_amount"))
+                                and not has_finite_goal(a)
                                 for a in cfg["assets"]))
                     observed = self._readback(charger, action,
                                               command_at if action == "start" else at,

@@ -171,6 +171,18 @@ def resolve_recurring_ready_by(
     return None, "DEADLINE_UNAVAILABLE"
 
 
+def resolve_asset_ready_by(asset: Mapping, now: datetime, site_time_zone: str | None):
+    """Resolve saved intent through the existing calendar rule, without caching."""
+    raw = asset.get("ready_by")
+    anchor = datetime.fromisoformat(raw) if raw else None
+    repeat = asset.get("ready_by_repeat", "none")
+    if repeat == "none":
+        return anchor, "ONE_OFF"
+    return resolve_recurring_ready_by(
+        anchor, now, repeat, site_time_zone, asset.get("ready_by_weekdays"),
+    )
+
+
 QUARTER = timedelta(minutes=15)
 MODES = frozenset(("Automatic", "Solar", "Economy", "Ready By", "Force Charge", "Off"))
 

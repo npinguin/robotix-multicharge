@@ -27,6 +27,15 @@ from multicharge_configuration_tests.configuration import (  # noqa: E402 - impo
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_explicit_finite_goal_classification_preserves_zero_and_null(self):
+        from multicharge_configuration_tests.configuration import has_finite_goal
+        self.assertFalse(has_finite_goal({"target_soc": 80}))
+        self.assertFalse(has_finite_goal({"requested_kwh": None, "requested_duration_minutes": None}))
+        for key, value in (("requested_kwh", 0), ("requested_kwh", 5),
+                           ("requested_duration_minutes", 30), ("requested_budget_amount", 10)):
+            with self.subTest(key=key, value=value):
+                self.assertTrue(has_finite_goal({"target_soc": 80, key: value}))
+
     def test_native_resident_access_is_optional_scoped_and_in_place(self):
         from multicharge_configuration_tests.configuration import (
             apply_settings_change, is_in_place_runtime_preference_change,

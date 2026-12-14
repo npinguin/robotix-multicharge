@@ -20,9 +20,9 @@ from .const import (DOMAIN, DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
 from .contracts import ChargeDemand, PowerEnvelope, PowerLimitSlot
 from .configuration import (
     configuration_revision, PLAN_COLORS, forecast_tariff_source, charger_is_active,
-    controller_from_configuration, charger_from_configuration, file_source_matches,
+    controller_from_configuration, charger_from_configuration, file_source_matches, has_finite_goal,
 )
-from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_recurring_ready_by
+from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_asset_ready_by
 from .source_evidence import (
     Evidence, binding, connection, intervals, number, session_status,
     live_power, live_price, soc_with_health, native_connection_origin,
@@ -54,8 +54,7 @@ def _evidence(value):
 
 def _soc_grid_requirement(asset, reading):
     """Independent remaining battery demand; command ownership is not a meter."""
-    if (any(asset.get(k) is not None for k in (
-            "requested_kwh", "requested_duration_minutes", "requested_budget_amount"))
+    if (has_finite_goal(asset)
             or reading.quality != "ok" or asset.get("target_soc") is None):
         return None
     return _grid_requirement_from_soc(asset, reading.value)
@@ -1052,17 +1051,10 @@ class MultiChargeRuntime:
         # kWh/duration intents. Do not reconstruct a second OEM/vehicle truth.
         deadlines = {}
         for asset in assets:
-            recurrence = asset.get("ready_by_repeat", "none")
-            saved_due = asset.get("ready_by")
-            due = datetime.fromisoformat(saved_due) if saved_due else None
-            reason = "ONE_OFF"
-            if recurrence != "none":
-                try:
-                    due, reason = resolve_recurring_ready_by(
-                        due, at, recurrence, zone, asset.get("ready_by_weekdays"),
-                    )
-                except (ValueError, TypeError, KeyError):
-                    due, reason = None, "DEADLINE_INVALID"
+            try:
+                due, reason = resolve_asset_ready_by(asset, at, zone)
+            except (ValueError, TypeError, KeyError):
+                due, reason = None, "DEADLINE_INVALID"
             # One occurrence per asset per refresh: the observation, demand
             # and completion accounting must agree, including DST failures.
             deadlines[asset["id"]] = (due, reason)
@@ -1081,11 +1073,12 @@ class MultiChargeRuntime:
         # Asset power reuses the Charger observation. A selected Vehicle alone
         # never proves the identity of an actively charging battery.
         sessions = self.executor.session_snapshot()
+        assigned_by_asset = {}
+        for charger in cfg["chargers"]:
+            assigned_by_asset.setdefault(charger.get("asset"), charger)
         for asset in cfg["assets"]:
             uid = asset["id"]
-            assigned = next(
-                (c for c in cfg["chargers"] if c.get("asset") == uid), None
-            )
+            assigned = assigned_by_asset.get(uid)
             readings = self.observations["assets"][uid]
             readings["power_charger_id"] = assigned["id"] if assigned else None
             power = Evidence(None, "unknown", None, "CHARGER_NOT_ASSIGNED")
@@ -1254,9 +1247,7 @@ class MultiChargeRuntime:
                 "deadline_recovery" in assessment.strategy.get(uid, "").split(","))
             soc = self.observations["assets"][asset["id"]]["soc"]
             measured_target_met = (
-                all(asset.get(k) is None for k in (
-                    "requested_kwh", "requested_duration_minutes", "requested_budget_amount"
-                )) and asset.get("target_soc") is not None
+                not has_finite_goal(asset) and asset.get("target_soc") is not None
                 and soc.quality == "ok" and soc.value >= asset["target_soc"]
             )
             if measured_target_met:
@@ -1387,7 +1378,7 @@ class MultiChargeRuntime:
             amount = asset.get("requested_kwh")
             minutes = asset.get("requested_duration_minutes")
             budget = asset.get("requested_budget_amount")
-            soc_based = amount is None and minutes is None and budget is None
+            soc_based = not has_finite_goal(asset)
             reading = self.observations["assets"][asset["id"]]["soc"]
             minimum_priority = 0.0
             low_soc_priority = 0.0
