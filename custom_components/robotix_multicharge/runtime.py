@@ -1404,7 +1404,8 @@ class MultiChargeRuntime:
                     if advisory_amount is not None and advisory_amount > 0:
                         amount = advisory_amount
                         estimated_only = True
-                elif amount is None and reading.quality == "stale" and reading.last_value is not None:
+                elif (amount is None and asset.get("target_soc") is not None
+                      and reading.quality == "stale" and reading.last_value is not None):
                     advisory_amount = _grid_requirement_from_soc(asset, reading.last_value)
                     # Last reported data can orient the resident, never reserve
                     # capacity, execute, enable priority or establish completion.

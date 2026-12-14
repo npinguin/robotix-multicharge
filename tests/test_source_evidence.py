@@ -255,7 +255,8 @@ class EvidenceTests(unittest.TestCase):
         old_soc = number(obj, "sensor.old", "soc", NOW)
         self.assertEqual(old_soc.quality, "stale")
         self.assertIsNone(old_soc.value)
-        self.assertIsNotNone(old_soc.last_value)
+        self.assertEqual(old_soc.last_value, 30)
+        self.assertEqual(old_soc.last_value_at, NOW - timedelta(hours=3))
         self.assertIsNone(number(obj, "sensor.missing", "soc", NOW).value)
         self.assertIsNone(number(obj, "sensor.unknown", "soc", NOW).value)
 

@@ -859,6 +859,31 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cap["resident_default_kind"], "duration" if value == 92 else "goal")
                 self.assertEqual(cap["resident_default_reason"], "READY")
 
+    async def test_stale_soc_allows_explicit_bounded_start_without_changing_goal(self):
+        rt, sources, services = rig(mode="Automatic")
+        asset = rt.configuration["assets"][0]
+        asset.pop("requested_kwh")
+        asset.update(soc_entity="sensor.soc", target_soc=80,
+                     capacity_kwh=20, charge_efficiency=0.9)
+        sources["sensor.soc"] = state(40, "%")
+        sources["sensor.soc"].last_updated -= timedelta(hours=3)
+        rt.refresh()
+        original = asset.copy()
+        cap = rt.executor.capabilities()["evse"]
+        self.assertEqual(cap["resident_goal_reasons"]["duration"], "READY")
+        self.assertNotEqual(cap["resident_default_reason"], "READY")
+        self.assertTrue(cap["resident_start_allowed"])
+        denied = await rt.executor.execute("evse", "manual_start")
+        self.assertEqual(denied["status"], "rejected")
+        self.assertFalse(services.calls)
+        started = await rt.executor.execute("evse", "manual_start",
+                                            manual_request={"duration_minutes": 30})
+        self.assertEqual(started["status"], "confirmed", started)
+        self.assertEqual(rt.configuration["assets"][0], original)
+        stopped = await rt.executor.execute("evse", "manual_stop")
+        self.assertEqual(stopped["status"], "confirmed", stopped)
+        self.assertEqual(sources["switch.evse_control"].state, "off")
+
     async def test_resident_default_completed_soc_does_not_override_unknown_or_disconnected(self):
         for soc, connected in (("unavailable", "on"), (92, "off")):
             with self.subTest(soc=soc, connected=connected):

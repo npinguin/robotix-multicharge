@@ -3750,7 +3750,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         const current=this._data.observations?.assets?.[asset.id]?.soc;
         battery.replaceChildren();mcSocBar(battery,current,color);
         const value=goal.children[0];if(value?.className==="vehicle-soc")value.textContent=mcSocText(current);
-        warning.hidden=current?.quality==="ok";
+        warning.hidden=current?.quality==="ok"||(!asset.soc_entity&&asset.target_soc==null);
         warning.textContent=warning.hidden?"":current?.quality==="stale"?mcTr("Data not up to date"):mcTr("Battery level unavailable");
         warning.title=!warning.hidden&&current?.last_value_at?mcTime(current.last_value_at,this._data.timezone):"";
       });
