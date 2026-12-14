@@ -60,7 +60,7 @@ const MC_REASONS={
   BATTERY_CAPACITY_NOT_CONFIGURED:"Set battery capacity",CHARGE_EFFICIENCY_NOT_CONFIGURED:"Set charging efficiency",
   SOC_SOURCE_UNAVAILABLE:"Battery level unavailable",INSUFFICIENT_CAPACITY_OR_TIME:"Limited power",
   SOURCE_NOT_SELECTED:"No source",BINDING_CAPACITY_UNAVAILABLE:"No capacity",
-  SOURCE_STALE:"Data not up to date",SOURCE_UNAVAILABLE:"Unavailable",
+  SOURCE_STALE:"Data not up to date",SOURCE_RESTORED:"Data not up to date",SOURCE_UNAVAILABLE:"Unavailable",
   SOURCE_MISSING:"No source",CHARGER_SOURCE_UNAVAILABLE:"Charger unavailable",
   PHASE_WIRING_UNVERIFIED:"Wiring unknown",NO_ASSIGNED_ASSET:"No vehicle",
   VARIABLE_CURRENT_CAPABILITY_UNVERIFIED:"Check charger current range and wiring",
@@ -1792,12 +1792,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       id=>before.states?.[id]!==value.states?.[id]):[];
     if(!showDisplay&&changedIds.some(id=>displayOnly.has(id)))this._displayRefreshPending=true;
     const changed=changedIds.some(id=>showDisplay||!displayOnly.has(id));
-    if(changed)this.scheduleSourceRefresh();
+    if(changed||(before&&before.user?.id!==value?.user?.id))this.scheduleSourceRefresh();
     else if(!this._loading&&(!this._last||Date.now()-this._last>60000))this.load();
     else if(this._data && before?.locale?.language!==value?.locale?.language)this.passiveRender();
   }
   historyIdentity(data){
-    return data?JSON.stringify([data.start,data.end,data.configuration_revision,data.history_revision,
+    return data?JSON.stringify([data.controller_id,data.timezone,data.start,data.end,data.configuration_revision,data.history_revision,
       Object.entries(data.active_sessions||{}).map(([uid,row])=>[uid,row.started_at,row.asset_id]).sort((a,b)=>a[0].localeCompare(b[0]))]):"";
   }
   mergeHistory(target,source){
@@ -1824,22 +1824,25 @@ class RobotixMultiChargeCard extends HTMLElement {
   requestHistory(cmd,key,epoch){
     if(this._historyPending||this._detached||!this._data)return;
     const identity=this.historyIdentity(this._data);
-    const token={identity,key,epoch};
+    const actor=this._hass?.user?.id;
+    const token={identity,key,epoch,actor};
     this._historyPending=token;
+    const sameScope=()=>!this._detached&&this._viewEpoch===epoch&&
+      this._historyPending===token&&this._hass?.user?.id===actor&&this._dataActor===actor&&
+      this.historyIdentity(this._data)===identity&&this._snapshotDay+"|"+this._queryScope===key&&
+      this._day+"|"+(this._tab==="Charging Plan"?this._filter:"")===key;
     const started=Date.now();
     void (async()=>{
       let changed=false;
       try{
         const history=await this._hass.callWS({...cmd,include_history:true});
-        if(this._detached||this._viewEpoch!==epoch||this._historyPending!==token||
-           this.historyIdentity(this._data)!==identity||this.historyIdentity(history)!==identity||
-           this._snapshotDay+"|"+this._queryScope!==key)return;
+        if(!sameScope()||this.historyIdentity(history)!==identity)return;
         this.mergeHistory(this._data,history);
         changed=true;
         this._historyKey=key;this._historyFetchedAt=Date.now();
         this._historyLastDuration=Date.now()-started;
       }catch(error){
-        if(!this._detached&&this._viewEpoch===epoch&&this.historyIdentity(this._data)===identity){
+        if(sameScope()){
           if(!this._data.history_snapshot_at){
             this._data.actual_history_quality="HISTORY_READ_FAILED";
             changed=true;
@@ -1850,7 +1853,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         if(this._historyPending===token)this._historyPending=null;
         if(!this._detached){
           if(changed)this.passiveRender();
-          if(this._snapshotDay+"|"+this._queryScope!==key||this.historyIdentity(this._data)!==identity)this.scheduleSourceRefresh();
+          if(this._snapshotDay+"|"+this._queryScope!==key||this.historyIdentity(this._data)!==identity||
+             this._hass?.user?.id!==actor||this._day+"|"+(this._tab==="Charging Plan"?this._filter:"")!==key)this.scheduleSourceRefresh();
         }
       }
     })();
@@ -1863,18 +1867,19 @@ class RobotixMultiChargeCard extends HTMLElement {
     const requestedDay=this._day,requestedFilter=this._filter,requestedTab=this._tab;
     // A personal plan filter must not hide other vehicles' status/history.
     const queryFilter=requestedTab==="Charging Plan"?requestedFilter:"";
+    const actor=this._hass?.user?.id;
+    const currentScope=()=>requestedDay===this._day&&
+      queryFilter===(this._tab==="Charging Plan"?this._filter:"")&&actor===this._hass?.user?.id;
     try {
       const historyKey=requestedDay+"|"+queryFilter;
       const wantsHistory=["Overview","Charging Plan","Chargeable Assets","Chargers"].includes(this._tab);
-      const beforeData=this._data;
+      const beforeData=this._data,beforeActor=this._dataActor;
       const cmd={type:"robotix_multicharge/get_plan",day:requestedDay,include_history:false};
       if(queryFilter.startsWith("charger:"))cmd.charger_id=queryFilter.slice(8);
       if(queryFilter.startsWith("asset:"))cmd.asset_id=queryFilter.slice(6);
-      const actor=this._hass?.user?.id;
       const nextData=await this._hass.callWS(cmd);
-      if(epoch!==this._viewEpoch||actor!==this._hass?.user?.id)return;
-      if(requestedDay!==this._day||
-          queryFilter!==(this._tab==="Charging Plan"?this._filter:"")){
+      if(epoch!==this._viewEpoch)return;
+      if(!currentScope()){
         this._refreshPending=true;return;
       }
       this._error="";this._noEntry=false;
@@ -1888,7 +1893,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       }else if(!this.validViewFilter(this._filter,nextData.configuration)){
         this._filter="";this.rememberViewPreferences();this._refreshPending=true;
       }
-      if(beforeData&&this._historyKey===historyKey&&this.historyIdentity(beforeData)===this.historyIdentity(nextData)&&
+      if(beforeData&&beforeActor===actor&&this._historyKey===historyKey&&this.historyIdentity(beforeData)===this.historyIdentity(nextData)&&
           !["NOT_REQUESTED","HISTORY_LOADING"].includes(beforeData.actual_history_quality)&&nextData.actual_history_quality==="NOT_REQUESTED"){
         this.mergeHistory(nextData,beforeData);
       }else if(wantsHistory&&nextData.actual_history_quality==="NOT_REQUESTED"){
@@ -1961,6 +1966,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._last=Date.now();
     }catch(error){
       if(epoch!==this._viewEpoch)return;
+      if(!currentScope()){this._refreshPending=true;return;}
       this._error=error && (error.message||error.code) ? String(error.message||error.code) : "Read access unavailable";
       this._noEntry=this._error.includes("NO_CONFIG_ENTRY");
       if(this._noEntry)this._data=null;

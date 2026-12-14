@@ -65,6 +65,10 @@ def _state(hass, entity_id, now, max_age):
     # revive an explicit loss-of-source state.
     if obj.state in ("unknown", "unavailable", None, ""):
         return None, Evidence(None, "unavailable", observed, "SOURCE_UNAVAILABLE")
+    # Restored HA state is not a new physical observation, even if HA
+    # publishes a fresh last_reported timestamp during entity recreation.
+    if (getattr(obj, "attributes", {}) or {}).get("restored") is True:
+        return None, Evidence(None, "stale", observed, "SOURCE_RESTORED")
     if now - observed > max_age:
         return None, Evidence(None, "stale", observed, "SOURCE_STALE")
     return obj, Evidence(None, "ok", observed, "OK")

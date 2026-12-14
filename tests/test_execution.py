@@ -834,6 +834,31 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rt.configuration["controller"]["mode"], "Automatic")
         self.assertEqual([call[1] for call in services.calls], ["turn_on"])
 
+    async def test_restored_soc_blocks_native_default_start_until_real_report(self):
+        for value in (50, 92):
+            with self.subTest(value=value):
+                rt, sources, services = rig(mode="Automatic")
+                asset = rt.configuration["assets"][0]
+                asset.pop("requested_kwh")
+                asset.update(soc_entity="sensor.soc", target_soc=90,
+                             capacity_kwh=20, charge_efficiency=0.9)
+                sources["sensor.soc"] = state(value, "%")
+                sources["sensor.soc"].attributes["restored"] = True
+                sources["sensor.soc"].last_reported = datetime.now(timezone.utc)
+                rt = MultiChargeRuntime(rt.hass, rt.configuration)
+                rt.refresh()
+                cap = rt.executor.capabilities()["evse"]
+                self.assertEqual(cap["resident_default_kind"], "goal")
+                self.assertNotEqual(cap["resident_default_reason"], "READY")
+                outcome = await rt.executor.execute("evse", "manual_start")
+                self.assertEqual(outcome["status"], "rejected", outcome)
+                self.assertEqual(services.calls, [])
+                sources["sensor.soc"].attributes.pop("restored")
+                rt.refresh()
+                cap = rt.executor.capabilities()["evse"]
+                self.assertEqual(cap["resident_default_kind"], "duration" if value == 92 else "goal")
+                self.assertEqual(cap["resident_default_reason"], "READY")
+
     async def test_resident_default_completed_soc_does_not_override_unknown_or_disconnected(self):
         for soc, connected in (("unavailable", "on"), (92, "off")):
             with self.subTest(soc=soc, connected=connected):

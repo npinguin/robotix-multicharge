@@ -453,6 +453,26 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(goal["effective_price_cap"])
         self.assertEqual(goal["configured_price_cap"], 0.35)
 
+    def test_recreated_runtime_never_plans_or_completes_from_restored_soc(self):
+        for value in ("50", "90"):
+            with self.subTest(value=value):
+                data = {"sensor.soc": state(value, "%"), "sensor.power": state("0", "W"),
+                        "binary_sensor.cable": state("on")}
+                data["sensor.soc"].attributes["restored"] = True
+                data["sensor.soc"].last_reported = NOW
+                rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), sample())
+                rt.refresh(NOW)
+                self.assertEqual(rt.observations["assets"]["car"]["soc"].reason, "SOURCE_RESTORED")
+                self.assertFalse(rt.assessment.plan.slots)
+                self.assertEqual(rt.excluded["drive"], "SOC_SOURCE_UNAVAILABLE")
+                self.assertNotEqual(rt.goal_assessments["drive"]["status"], "target_met")
+                data["sensor.soc"].attributes.pop("restored")
+                rt.refresh(NOW)
+                self.assertEqual(rt.observations["assets"]["car"]["soc"].quality, "ok")
+                self.assertEqual(rt.goal_assessments["drive"]["status"] == "target_met", value == "90")
+                if value == "50":
+                    self.assertTrue(rt.assessment.plan.slots)
+
     def test_field_shaped_daily_goal_with_192_reference_price_quarters(self):
         # Representative test data, not the physical vehicle's battery spec.
         zone = ZoneInfo("Europe/Brussels")

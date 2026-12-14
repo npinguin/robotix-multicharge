@@ -174,6 +174,28 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(quality, "OK")
             self.assertEqual(slots[0].effective_price_per_kwh, expected)
 
+    def test_recent_restored_native_observations_are_not_fresh_evidence(self):
+        soc = state("65", "%", restored=True)
+        health = state("off")
+        power = state("0", "W", restored=True)
+        obj = hass({"sensor.soc": soc, "binary_sensor.health": health, "sensor.power": power})
+        soc.last_reported = NOW
+        for stale_entity in (None, "binary_sensor.health"):
+            reading = soc_with_health(obj, "sensor.soc", stale_entity, NOW)
+            self.assertEqual((reading.value, reading.quality, reading.reason),
+                             (None, "stale", "SOURCE_RESTORED"))
+        self.assertIsNone(number(obj, "sensor.power", "power", NOW).value)
+        soc.attributes["restored"] = False
+        self.assertEqual(soc_with_health(obj, "sensor.soc", "binary_sensor.health", NOW).value, 65)
+        health.attributes["restored"] = True
+        self.assertEqual(soc_with_health(obj, "sensor.soc", "binary_sensor.health", NOW).reason,
+                         "SOC_HEALTH_SOURCE_RESTORED")
+        power.attributes.pop("restored")
+        self.assertEqual(number(obj, "sensor.power", "power", NOW).value, 0)
+        soc.state = "unavailable"
+        soc.attributes["restored"] = True
+        self.assertEqual(number(obj, "sensor.soc", "soc", NOW).reason, "SOURCE_UNAVAILABLE")
+
     def test_native_oem_soc_rejects_stale_or_unknown_health_without_bridge(self):
         fresh = hass({
             "sensor.vehicle": state("80", "%"),

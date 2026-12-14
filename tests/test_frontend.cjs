@@ -418,6 +418,45 @@ async function main(){
   assert.equal(slowHistoryCard._data.history_revision,2);
   assert.ok(!slowHistoryCard._data.actual_slots.some(x=>x.marker==="old"),"Obsolete history cannot overwrite current snapshot");
   slowHistoryCard.disconnectedCallback();
+  // A stale failed read is just as obsolete as a successful response.
+  for(const boundary of ["filter","actor","controller","timezone"]){
+    const staleCard=new Card();
+    let rejectHistory;
+    staleCard._hass={user:{id:"original",is_admin:true},states:{},callWS:async message=>{
+      if(message.include_history)return new Promise((_resolve,reject)=>{rejectHistory=reject;});
+      return snapshot();
+    }};
+    staleCard._tab="Charging Plan";
+    await staleCard.load();
+    assert.equal(staleCard._data.actual_history_quality,"HISTORY_LOADING");
+    if(boundary==="filter"){staleCard._filter="charger:drive";staleCard._queryScope="charger:drive";}
+    if(boundary==="actor"){staleCard._hass.user={id:"new",is_admin:true};staleCard._dataActor="new";}
+    if(boundary==="controller")staleCard._data.controller_id="other";
+    if(boundary==="timezone")staleCard._data.timezone="UTC";
+    rejectHistory(new Error("obsolete"));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(staleCard._data.actual_history_quality,"HISTORY_LOADING","Old history failure cannot update "+boundary);
+    staleCard.disconnectedCallback();
+  }
+  const actorHistoryCard=new Card();
+  let resolveActorHistory;
+  actorHistoryCard._hass={user:{id:"first",is_admin:true},states:{},callWS:async message=>{
+    if(message.include_history)return new Promise(resolve=>{resolveActorHistory=resolve;});
+    return snapshot();
+  }};
+  await actorHistoryCard.load();
+  resolveActorHistory({...snapshot(),actual_history_quality:"MEASURED",actual_slots:[{marker:"first-actor"}]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actorHistoryCard._data.actual_history_quality,"MEASURED");
+  assert.equal(actorHistoryCard._data.actual_slots[0].marker,"first-actor");
+  actorHistoryCard._hass.user={id:"second",is_admin:true};
+  await actorHistoryCard.load();
+  assert.equal(actorHistoryCard._data.actual_history_quality,"HISTORY_LOADING");
+  assert.deepEqual(actorHistoryCard._data.actual_slots,[],"Never reuse previous actor's history");
+  resolveActorHistory({...snapshot(),actual_history_quality:"MEASURED",actual_slots:[]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actorHistoryCard._data.actual_history_quality,"MEASURED");
+  actorHistoryCard.disconnectedCallback();
   // UX-OWNER-01 one canonical object, complete settings and no second store.
   const owners=JSON.parse(JSON.stringify(fixture));
   Object.assign(owners.configuration.controller,{

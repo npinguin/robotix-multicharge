@@ -1982,7 +1982,7 @@ class MultiChargeRuntime:
         if fresh is None:
             if reason in ("SOURCE_NOT_SELECTED", "SOURCE_MISSING", "SOURCE_UNAVAILABLE"):
                 return status("missing", reason)
-            if reason in ("SOURCE_STALE", "ENVELOPE_EXPIRED_OR_FUTURE"):
+            if reason in ("SOURCE_STALE", "SOURCE_RESTORED", "ENVELOPE_EXPIRED_OR_FUTURE"):
                 return status("expired", reason)
             return status("invalid", reason)
         if fresh != envelope:
