@@ -3918,7 +3918,9 @@ async def test_new_install_dashboard_typed_four_chargers_four_assets(
         await apply_native_preference(
             hass, entry, runtime, "asset", key,
             {"name": key.title(), "kind": "car",
-             "soc_entity": "sensor." + key + "_soc"},
+             "soc_entity": "sensor." + key + "_soc",
+             "capacity_kwh": 58, "charge_efficiency": 0.9,
+             "soc_stale_entity": "binary_sensor." + key + "_stale"},
             action="create", structural=True,
             expected_revision=configuration_revision(runtime.configuration),
         )
@@ -3948,6 +3950,9 @@ async def test_new_install_dashboard_typed_four_chargers_four_assets(
                and c["physical_commissioned"] is True
                for c in saved["chargers"])
     assert all(a["target_soc"] == 80 and a["ready_by_repeat"] == "daily"
+               for a in saved["assets"])
+    assert all(a["capacity_kwh"] == 58 and a["charge_efficiency"] == 0.9
+               and a["soc_stale_entity"] == "binary_sensor." + a["id"] + "_stale"
                for a in saved["assets"])
     devices = dr.async_get(hass)
     assert devices.async_get_device_by_identifier(

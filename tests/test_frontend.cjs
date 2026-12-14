@@ -1257,6 +1257,36 @@ async function main(){
   assert.ok(Number.isFinite(Date.parse(create.changes.expires_at)),
     "Guest expiry is a real timestamp derived from selected duration");
 
+  // A new SoC-based asset can be configured in one native settings transaction.
+  const newVehicleData=JSON.parse(JSON.stringify(guestData)),newVehicleWrites=[];
+  const newVehicle=new Card();newVehicle.setConfig({});
+  newVehicle.hass={user:{is_admin:true},states:{
+    "sensor.new_vehicle_soc":{state:"42"},"binary_sensor.new_vehicle_stale":{state:"off"}
+  },callWS:async msg=>{
+    if(msg.type==="robotix_multicharge/update_settings"){
+      newVehicleWrites.push(msg);
+      return {status:"accepted_unconfirmed",expected_revision:"new-vehicle-next"};
+    }
+    return newVehicleData;
+  }};
+  await new Promise(resolve=>setImmediate(resolve));
+  newVehicle._tab="Chargeable Assets";newVehicle.render();
+  find(newVehicle.shadowRoot,"button","Add asset").click();
+  formField(newVehicle,"Asset name").value="New vehicle";
+  formField(newVehicle,"Battery SoC sensor").value="sensor.new_vehicle_soc";
+  formField(newVehicle,"Battery freshness sensor").value="binary_sensor.new_vehicle_stale";
+  formField(newVehicle,"Usable battery capacity (kWh)").value="58";
+  formField(newVehicle,"Charging efficiency (%)").value="90";
+  formField(newVehicle,"Select free charger (optional)").value="guest_charger";
+  find(newVehicle.shadowRoot,"button","Create asset").click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(newVehicleWrites.length,1);
+  assert.deepEqual(newVehicleWrites[0].changes,{name:"New vehicle",kind:"car",
+    assign_charger_id:"guest_charger",target_soc:80,soc_entity:"sensor.new_vehicle_soc",
+    soc_stale_entity:"binary_sensor.new_vehicle_stale",capacity_kwh:58,charge_efficiency:0.9});
+  assert.ok(!Object.hasOwn(create.changes,"soc_entity")&&!Object.hasOwn(create.changes,"capacity_kwh"),
+    "Budget guest needs no battery source or hardware data");
+
   // MC-17: missing battery data can be completed directly from the plan.
   const incomplete=JSON.parse(JSON.stringify(fixture));
   incomplete.configuration_revision="battery-before";

@@ -3753,8 +3753,9 @@ class RobotixMultiChargeCard extends HTMLElement {
         battery.replaceChildren();mcSocBar(battery,current,color);
         const value=goal.children[0];if(value?.className==="vehicle-soc")value.textContent=mcSocText(current);
         warning.hidden=current?.quality==="ok"||(!asset.soc_entity&&asset.target_soc==null);
-        warning.textContent=warning.hidden?"":current?.quality==="stale"?mcTr("Data not up to date"):mcTr("Battery level unavailable");
-        warning.title=!warning.hidden&&current?.last_value_at?mcTime(current.last_value_at,this._data.timezone):"";
+        const stale=current?.quality==="stale",lastAt=current?.last_value_at;
+        warning.textContent=warning.hidden?"":stale?mcTr("Data not up to date")+(lastAt?" · "+mcTime(lastAt,this._data.timezone):""):mcTr("Battery level unavailable");
+        warning.title=warning.hidden?"":[asset.soc_entity,lastAt?mcTime(lastAt,this._data.timezone):null].filter(Boolean).join(" · ");
       });
     }
     const schedule=mcEl("div","row vehicle-deadline");
@@ -4476,8 +4477,20 @@ class RobotixMultiChargeCard extends HTMLElement {
       ]);
       const amount=this.field(form,mcTr("Charging amount"),"80","number");
       form.append(mcEl("p","muted small","New permanent cars: Daily · 06:00 (local time)."));
-      kind.addEventListener("change",()=>{goal.value=kind.value==="car"?"soc":"none";amount.value=kind.value==="car"?"80":"";});
-      goal.addEventListener("change",()=>{amount.value=goal.value==="soc"?"80":"";});
+      const battery=mcEl("div","owner-fields");
+      const source=this.dashboardFieldControl(battery,"asset",{id:"new_asset"},"soc_entity");
+      const health=mcEl("details","owner-group");
+      health.append(mcEl("summary","",mcTr("Advanced")));
+      const freshness=this.dashboardFieldControl(health,"asset",{id:"new_asset"},"soc_stale_entity");
+      const capacity=this.field(battery,mcTr("Usable battery capacity (kWh)"),"","number");
+      const efficiency=this.field(battery,mcTr("Charging efficiency (%)"),"","number");
+      capacity.setAttribute("min","0.01");capacity.setAttribute("step","0.01");
+      efficiency.setAttribute("min","0.01");efficiency.setAttribute("max","100");efficiency.setAttribute("step","0.1");
+      battery.append(health);form.append(battery);
+      const showBattery=()=>{battery.style.display=goal.value==="soc"?"":"none";};
+      kind.addEventListener("change",()=>{goal.value=kind.value==="car"?"soc":"none";amount.value=kind.value==="car"?"80":"";showBattery();});
+      goal.addEventListener("change",()=>{amount.value=goal.value==="soc"?"80":"";showBattery();});
+      showBattery();
       const free=(d.configuration.chargers||[]).filter(ch=>!ch.asset);
       const assigned=this.field(form,mcTr("Select free charger (optional)"),
         "none",null,[["none",mcTr("Assign later")],
@@ -4511,6 +4524,18 @@ class RobotixMultiChargeCard extends HTMLElement {
             changes.requested_budget_amount=value;
             changes.requested_budget_currency="EUR";
           }
+        }
+        if(goal.value==="soc"){
+          const batteryCapacity=capacity.value.trim(),batteryEfficiency=efficiency.value.trim();
+          if((batteryCapacity&&(!Number.isFinite(Number(batteryCapacity))||Number(batteryCapacity)<=0))||
+             (batteryEfficiency&&(!Number.isFinite(Number(batteryEfficiency))||Number(batteryEfficiency)<=0||Number(batteryEfficiency)>100))){
+            this._settingsFeedback={status:"rejected",message:"Invalid battery capacity or charging efficiency"};
+            this.showEditError(form);return;
+          }
+          if(source())changes.soc_entity=source();
+          if(source()&&freshness())changes.soc_stale_entity=freshness();
+          if(batteryCapacity)changes.capacity_kwh=Number(batteryCapacity);
+          if(batteryEfficiency)changes.charge_efficiency=Number(batteryEfficiency)/100;
         }
         if(temporary.value==="yes"){
           changes.temporary=true;
