@@ -636,13 +636,25 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       root.textContent.includes("Active")&&root.textContent.includes("Saved");
     // Ordinary onboarding is not another technical configuration journey.
     const input=(form,label)=>[...form.querySelectorAll(".field")].find(node=>node.querySelector("label")?.textContent===label)?.querySelector("input,select");
-    const visible=node=>!!node&&node.getBoundingClientRect().height>0;
+    const visible=node=>!!node&&node.checkVisibility({checkVisibilityCSS:true,contentVisibilityAuto:true})&&node.getBoundingClientRect().height>0;
     btn("Add charger").click();
     const createCharger=root.querySelector("section.dashboard-create");
     const chargerSwitch=input(createCharger,"Native Charger control switch");
     const cable=input(createCharger,"Cable/connection sensor"),meter=input(createCharger,"Actual Charger power meter");
+    // Chromium can report a nonzero rectangle for content inside a closed
+    // details element. Check actual visibility and verify progressive reveal.
+    const stableId=input(createCharger,"Stable charger ID");
+    const advanced=stableId?.closest("details"),technicalSources=advanced?.parentElement?.closest("details");
+    const hiddenId=!!stableId&&!!advanced&&!!technicalSources&&!advanced.open&&!technicalSources.open&&!visible(stableId);
+    if(technicalSources&&advanced){
+      technicalSources.querySelector("summary").click();
+      advanced.querySelector("summary").click();
+    }
+    const revealedId=visible(stableId);
+    if(advanced?.open)advanced.querySelector("summary").click();
+    if(technicalSources?.open)technicalSources.querySelector("summary").click();
     const everydayCharger=visible(chargerSwitch)&&visible(cable)&&visible(meter)&&
-      !visible(input(createCharger,"Stable charger ID"));
+      hiddenId&&revealedId&&!visible(stableId)&&writes===3;
     chargerSwitch.value="switch.unrelated";chargerSwitch.dispatchEvent(new Event("change",{bubbles:true}));
     await new Promise(resolve=>setTimeout(resolve,30));
     const suggested=cable.value==="binary_sensor.new_connected"&&meter.value==="sensor.new_power"&&writes===3;
@@ -662,7 +674,8 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
       documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
-      observed,visibleSetup,prefilled,progressive,noWrite,reviewed,denied,active,ordinarySetup
+      observed,visibleSetup,prefilled,progressive,noWrite,reviewed,denied,active,ordinarySetup,
+      everydayCharger,hiddenId,revealedId,suggested,everydayAsset,finiteSimple
     });
     return;
   }
