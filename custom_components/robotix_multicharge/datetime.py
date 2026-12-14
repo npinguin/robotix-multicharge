@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .command_query import apply_native_preference, require_native_admin
+from .command_query import apply_native_preference, native_preference_authority
 from .const import DOMAIN
 
 FIELDS = ("ready_by", "expected_connection_at", "expires_at", "earliest_start_at")
@@ -74,12 +74,12 @@ class _AssetDateTime(DateTimeEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_value(self, value: datetime):
-        await require_native_admin(self.hass, self._context)
+        authority = await native_preference_authority(self, "asset", self.uid, "datetime", self.field)
         if not self.available:
             raise ValueError("ASSET_GUEST_EXPIRY_ONLY_FOR_TEMPORARY_ASSET")
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("timezone_required")
         await apply_native_preference(
             self.hass, self.entry, self.runtime,
-            "asset", self.uid, {self.field: value.isoformat()},
+            "asset", self.uid, {self.field: value.isoformat()}, **authority,
         )

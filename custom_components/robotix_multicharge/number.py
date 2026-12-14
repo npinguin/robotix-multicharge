@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .command_query import apply_native_preference, require_native_admin
+from .command_query import apply_native_preference, require_native_admin, native_preference_authority
 from .const import DOMAIN, DEFAULT_ASSET_PRIORITY
 from .configuration import charger_is_active, charger_operating_grid
 from math import floor, isfinite
@@ -105,7 +105,6 @@ class _AssetNumber(NumberEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_native_value(self, value: float):
-        await require_native_admin(self.hass, self._context)
         if self.field in ("priority", "requested_duration_minutes"):
             if not float(value).is_integer():
                 raise ValueError("whole_number_required")
@@ -129,8 +128,10 @@ class _AssetNumber(NumberEntity):
             changes["requested_budget_currency"] = "EUR" if value > 0 else None
             if value == 0:
                 changes["requested_budget_amount"] = None
+        authority = await native_preference_authority(self, "asset", self.uid, "number", self.field,
+            changes=changes)
         await apply_native_preference(
-            self.hass, self.entry, self.runtime, "asset", self.uid, changes
+            self.hass, self.entry, self.runtime, "asset", self.uid, changes, **authority
         )
 
 
@@ -283,7 +284,8 @@ class _ChargerPowerNumber(NumberEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_native_value(self, value: float):
-        await require_native_admin(self.hass, self._context)
+        context = self._context
+        await require_native_admin(self.hass, context)
         if not self.available:
             raise ValueError("CHARGER_CURRENT_CAPABILITY_NOT_AVAILABLE")
         if self.field != "set_charging_power_kw":
@@ -311,11 +313,11 @@ class _ChargerPowerNumber(NumberEntity):
         if session.get("resident_override"):
             # Native kW and dashboard Adjust share the same session admission.
             outcome = await self.runtime.executor.execute(self.uid, "manual_adjust",
-                current_a=current, context=self._context,
+                current_a=current, context=context,
                 manual_request={"session_started_at": session["started_at"]})
         else:
             outcome = await self.runtime.executor.execute(
-                self.uid, "set_current", current_a=current, context=self._context
+                self.uid, "set_current", current_a=current, context=context
             )
         if outcome["status"] != "confirmed":
             raise RuntimeError("Charging power not confirmed: " + outcome["reason"])

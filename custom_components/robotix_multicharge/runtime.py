@@ -20,9 +20,9 @@ from .const import (DOMAIN, DEFAULT_ASSET_PRIORITY, DEFAULT_CONTINUOUS_CHARGING,
 from .contracts import ChargeDemand, PowerEnvelope, PowerLimitSlot
 from .configuration import (
     configuration_revision, PLAN_COLORS, forecast_tariff_source, charger_is_active,
-    controller_from_configuration, charger_from_configuration, file_source_matches,
+    controller_from_configuration, charger_from_configuration, file_source_matches, has_finite_goal,
 )
-from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_recurring_ready_by
+from .planner import compile_plan, minimum_planning_power, missing_current_conversion, resolve_asset_ready_by
 from .source_evidence import (
     Evidence, binding, connection, intervals, number, session_status,
     live_power, live_price, soc_with_health, native_connection_origin,
@@ -54,15 +54,19 @@ def _evidence(value):
 
 def _soc_grid_requirement(asset, reading):
     """Independent remaining battery demand; command ownership is not a meter."""
-    if (any(asset.get(k) is not None for k in (
-            "requested_kwh", "requested_duration_minutes", "requested_budget_amount"))
+    if (has_finite_goal(asset)
             or reading.quality != "ok" or asset.get("target_soc") is None):
         return None
-    if reading.value >= asset["target_soc"]:
+    return _grid_requirement_from_soc(asset, reading.value)
+
+
+def _grid_requirement_from_soc(asset, percentage):
+    """Same quantity calculation for measured demand and explicitly advisory estimates."""
+    if percentage >= asset["target_soc"]:
         return 0.0
     if asset.get("capacity_kwh") is None or asset.get("charge_efficiency") is None:
         return None
-    return max(0.0, (asset["target_soc"] - reading.value)
+    return max(0.0, (asset["target_soc"] - percentage)
                * asset["capacity_kwh"] / 100 / asset["charge_efficiency"])
 
 
@@ -958,16 +962,22 @@ class MultiChargeRuntime:
                 or (self.period_costs and self._cost_time_zone != zone)):
             self._invalidate_current_finance()
         # Native entity listeners share one projection during this synchronous dispatch.
-        self._notification_capabilities = self.executor.capabilities() if self._listeners else None
-        self._notification_live = self.live_state() if self._listeners else None
-        self._notification_charger_states = self.charger_states(self._notification_capabilities) if self._listeners else None
         try:
+            self._notification_capabilities = self.executor.capabilities() if self._listeners else None
+            self._notification_live = self.live_state() if self._listeners else None
+            self._notification_charger_states = self.charger_states(self._notification_capabilities) if self._listeners else None
             for listener in tuple(self._listeners):
                 listener()
         finally:
             self._notification_capabilities = None
             self._notification_live = None
             self._notification_charger_states = None
+
+    def projected_configuration_revision(self):
+        """Reuse only the current synchronous native notification revision."""
+        live = getattr(self, "_notification_live", None)
+        return (live["configuration_revision"] if live is not None
+                else configuration_revision(self.configuration))
 
     def projected_capabilities(self):
         cached = getattr(self, "_notification_capabilities", None)
@@ -1047,17 +1057,10 @@ class MultiChargeRuntime:
         # kWh/duration intents. Do not reconstruct a second OEM/vehicle truth.
         deadlines = {}
         for asset in assets:
-            recurrence = asset.get("ready_by_repeat", "none")
-            saved_due = asset.get("ready_by")
-            due = datetime.fromisoformat(saved_due) if saved_due else None
-            reason = "ONE_OFF"
-            if recurrence != "none":
-                try:
-                    due, reason = resolve_recurring_ready_by(
-                        due, at, recurrence, zone, asset.get("ready_by_weekdays"),
-                    )
-                except (ValueError, TypeError, KeyError):
-                    due, reason = None, "DEADLINE_INVALID"
+            try:
+                due, reason = resolve_asset_ready_by(asset, at, zone)
+            except (ValueError, TypeError, KeyError):
+                due, reason = None, "DEADLINE_INVALID"
             # One occurrence per asset per refresh: the observation, demand
             # and completion accounting must agree, including DST failures.
             deadlines[asset["id"]] = (due, reason)
@@ -1076,11 +1079,12 @@ class MultiChargeRuntime:
         # Asset power reuses the Charger observation. A selected Vehicle alone
         # never proves the identity of an actively charging battery.
         sessions = self.executor.session_snapshot()
+        assigned_by_asset = {}
+        for charger in cfg["chargers"]:
+            assigned_by_asset.setdefault(charger.get("asset"), charger)
         for asset in cfg["assets"]:
             uid = asset["id"]
-            assigned = next(
-                (c for c in cfg["chargers"] if c.get("asset") == uid), None
-            )
+            assigned = assigned_by_asset.get(uid)
             readings = self.observations["assets"][uid]
             readings["power_charger_id"] = assigned["id"] if assigned else None
             power = Evidence(None, "unknown", None, "CHARGER_NOT_ASSIGNED")
@@ -1219,6 +1223,16 @@ class MultiChargeRuntime:
         # The forecast visibility preference is presentation, not goal truth.
         self.goal_assessments = {}
         requests = {d.charger_uid: d for d in (*demands, *indicative_demands)}
+        # Index only this refresh's future slots. Keep conditional and actual
+        # proposals separate, including their gaps and original charger IDs.
+        future_by_kind = {}
+        for conditional, assessment in ((False, self.assessment), (True, self.forecast_assessment)):
+            by_charger = {}
+            if assessment is not None:
+                for slot in assessment.plan.slots:
+                    if slot.end > at:
+                        by_charger.setdefault(slot.charger_uid, []).append(slot)
+            future_by_kind[conditional] = by_charger
         for row in cfg["chargers"]:
             uid = row["id"]
             asset = assets.get(row.get("asset"))
@@ -1239,9 +1253,7 @@ class MultiChargeRuntime:
                 "deadline_recovery" in assessment.strategy.get(uid, "").split(","))
             soc = self.observations["assets"][asset["id"]]["soc"]
             measured_target_met = (
-                all(asset.get(k) is None for k in (
-                    "requested_kwh", "requested_duration_minutes", "requested_budget_amount"
-                )) and asset.get("target_soc") is not None
+                not has_finite_goal(asset) and asset.get("target_soc") is not None
                 and soc.quality == "ok" and soc.value >= asset["target_soc"]
             )
             if measured_target_met:
@@ -1265,10 +1277,9 @@ class MultiChargeRuntime:
                     and reason in ("DEADLINE_PASSED", "INSUFFICIENT_CAPACITY_OR_TIME",
                                    "PRICE_LIMIT_BLOCKED", "CHARGING_WINDOW_LIMITED")):
                 status = "shortfall"
-            future = [
-                slot for slot in assessment.plan.slots
-                if slot.charger_uid == uid and slot.end > at
-            ] if assessment and not measured_target_met else []
+            future = future_by_kind[conditional].get(uid, ()) if not measured_target_met else ()
+            minimum_power = minimum_planning_power(chargers[uid])
+            conversion_missing = missing_current_conversion(chargers[uid])
             # Adjacent quarters form one display window; retain all gaps.
             # The same planner slots remain authoritative for actual power.
             windows = []
@@ -1299,35 +1310,27 @@ class MultiChargeRuntime:
                 "price_currency": request.price_currency if request else asset.get("price_currency"),
                 "assumption": self.forecast_assumptions.get(uid, {}).get("assumption"),
                 "power_capability_verified": self.forecast_assumptions.get(uid, {}).get(
-                    "power_capability_verified", not missing_current_conversion(chargers[uid])),
-                "minimum_planning_power_kw": minimum_planning_power(chargers[uid]),
-                "minimum_planning_power_assumed": missing_current_conversion(chargers[uid]),
+                    "power_capability_verified", not conversion_missing),
+                "minimum_planning_power_kw": minimum_power,
+                "minimum_planning_power_assumed": conversion_missing,
                 "deadline_recovery": recovery,
                 "maximum_reserved_power_kw": max((slot.power_kw for slot in future), default=None),
                 "headroom_boost": any(
                     slot.planning_power_kw is not None
-                    and slot.power_kw > minimum_planning_power(chargers[uid])+1e-6
+                    and slot.power_kw > minimum_power+1e-6
                     and slot.strategy != "deadline_recovery" for slot in future),
                 "session_draw_estimate": self.observations["chargers"][uid].get("session_draw_estimate"),
             }
 
-    def refresh(self, at=None):
-        started = perf_counter()
-        at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        cfg = self.configuration
-        setting = cfg["controller"]
-        controller = controller_from_configuration(setting)
-        assets = {a["id"]: a for a in cfg["assets"]}
+    def _project_charging_demands(self, cfg, controller, assets, at, deadlines):
+        """Observe each Charger and project qualified or conditional demands.
+
+        The caller owns the refresh lifecycle; only the existing executor
+        observes physical sessions and the existing planner receives demands.
+        """
         chargers = {}
         demands = []
         indicative_demands = []
-        self.forecast_assessment = None
-        self.forecast_assumptions = {}
-        self.forecast_excluded = {}
-        self.observations = {"chargers": {}, "assets": {}, "sources": {}}
-        self.excluded = {}
-        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
-        deadlines = self._observe_assets(cfg["assets"], at, zone)
         for configured in cfg["chargers"]:
             raw = self.executor.effective_charger(configured)
             uid = raw["id"]
@@ -1345,7 +1348,12 @@ class MultiChargeRuntime:
             self.observations["chargers"][uid] = {
                 "connected": cable, "power_kw": power, "session": session,
             }
+            self.executor.observe_finance_window(raw, at, power, cable)
             asset = assets.get(raw.get("asset"))
+            if asset is not None:
+                observed_asset = self.observations["assets"][asset["id"]]
+                observed_asset["session_soc_estimate"] = self.executor.observe_session_soc(
+                    raw, asset, at, observed_asset["soc"])
             duration_without_connection = (raw["kind"] == "on_off"
                 and asset is not None and asset.get("requested_duration_minutes") is not None
                 and self.executor.duration_connection_allowed(cable))
@@ -1376,14 +1384,22 @@ class MultiChargeRuntime:
             amount = asset.get("requested_kwh")
             minutes = asset.get("requested_duration_minutes")
             budget = asset.get("requested_budget_amount")
-            soc_based = amount is None and minutes is None and budget is None
+            soc_based = not has_finite_goal(asset)
             reading = self.observations["assets"][asset["id"]]["soc"]
             minimum_priority = 0.0
             low_soc_priority = 0.0
             budget_minutes = 24 * 60 if budget is not None else None
+            estimated_only = False
             if soc_based:
                 amount = _soc_grid_requirement(asset, reading)
-            if soc_based and amount != 0 and (
+                estimate = self.observations["assets"][asset["id"]].get("session_soc_estimate")
+                if amount is None and estimate and asset.get("target_soc") is not None:
+                    advisory_amount = _grid_requirement_from_soc(asset, estimate["estimated_soc_pct"])
+                    # An estimated zero must never imply target reached.
+                    if advisory_amount is not None and advisory_amount > 0:
+                        amount = advisory_amount
+                        estimated_only = True
+            if soc_based and not estimated_only and amount != 0 and (
                     asset.get("minimum_soc_pct") is not None
                     or asset.get("low_soc_trigger_pct") is not None):
                 if (reading.quality != "ok"
@@ -1511,10 +1527,11 @@ class MultiChargeRuntime:
                 and not raw.get("_current_capability_reason")
                 else raw.get("_current_capability_reason") or "VARIABLE_CURRENT_CAPABILITY_UNVERIFIED"
             )
-            if disconnected or inactive or identity_unconfirmed or capability_unverified:
+            if estimated_only or disconnected or inactive or identity_unconfirmed or capability_unverified:
                 if disconnected:
                     self.executor.connection_confirmation(raw, at)
                 self.excluded[uid] = (
+                    "SOC_SOURCE_UNAVAILABLE" if estimated_only else
                     "DISCONNECTED" if disconnected else "CHARGER_INACTIVE" if inactive
                     else "CURRENT_PLUG_ASSET_UNCONFIRMED" if identity_unconfirmed
                     else capability_reason
@@ -1523,6 +1540,7 @@ class MultiChargeRuntime:
                 self.forecast_assumptions[uid] = {
                     "asset_id": asset["id"], "charger_id": uid,
                     "assumption": (
+                        "IF_SESSION_SOC_ESTIMATE_CONFIRMED" if estimated_only else
                         "USER_EXPECTED_CONNECTION_TIME" if assumed_arrival
                         else "IF_CONNECTED_NOW" if disconnected else "IF_ACTIVATED" if inactive
                         else "IF_SELECTED_VEHICLE_CONFIRMED" if identity_unconfirmed
@@ -1537,8 +1555,29 @@ class MultiChargeRuntime:
                     "may_execute": False,
                     "reserves_capacity": False,
                 }
+                if estimated_only:
+                    self.forecast_assumptions[uid]["soc_estimate_valid_until"] = estimate["valid_until"]
             else:
                 demands.append(request)
+        return chargers, demands, indicative_demands
+
+    def refresh(self, at=None):
+        started = perf_counter()
+        at = (at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        cfg = self.configuration
+        setting = cfg["controller"]
+        controller = controller_from_configuration(setting)
+        assets = {a["id"]: a for a in cfg["assets"]}
+        self.forecast_assessment = None
+        self.forecast_assumptions = {}
+        self.forecast_excluded = {}
+        self.observations = {"chargers": {}, "assets": {}, "sources": {}}
+        self.excluded = {}
+        zone = getattr(getattr(self.hass, "config", None), "time_zone", "UTC")
+        deadlines = self._observe_assets(cfg["assets"], at, zone)
+        chargers, demands, indicative_demands = self._project_charging_demands(
+            cfg, controller, assets, at, deadlines,
+        )
         self._project_asset_power(cfg)
         tariff, solar, export_tariffs, external_binding, applied_envelope = self._observe_controller_sources(setting, at)
         # Asset-local calendar preferences restrict the ONE Controller planner.
@@ -1777,6 +1816,8 @@ class MultiChargeRuntime:
                 "reason": reason,
                 "goal_reason": goal_reason,
                 "switch_state": switch.state if switch is not None else None,
+                "control_source_reason": capability.get("control_source_reason"),
+                "recovery_required": capability.get("recovery_required", False),
             }
         return states
 
@@ -1840,11 +1881,12 @@ class MultiChargeRuntime:
             "settings_action": self.settings_action_snapshot(),
         }
 
-    def summary(self):
+    def summary(self, *, include_details=True):
+        """Plan status; complete by default, without unused history for its native sensor."""
         assessment = self.assessment
         if assessment is None:
             return {"status": "unavailable", "reason": "INVALID_PLANNING_INPUT"}
-        return {
+        result = {
             "status": assessment.plan.status,
             "forecast_status": (
                 self.forecast_assessment.plan.status
@@ -1860,7 +1902,6 @@ class MultiChargeRuntime:
                 **(self.forecast_assessment.reasons
                    if self.forecast_assessment else {}),
             },
-            "live": self.live_state(),
             "revision": assessment.plan.revision,
             "generated_at": assessment.plan.generated_at.isoformat(),
             "reason_by_charger": {**self.excluded, **assessment.reasons},
@@ -1874,14 +1915,23 @@ class MultiChargeRuntime:
                 x["start_allowed"] or x["stop_allowed"]
                 for x in self.projected_capabilities().values()
             ),
-            "command_outcomes": self.executor.snapshot(),
-            "active_sessions": self.executor.session_snapshot(),
-            "completed_sessions": self.executor.completed_sessions(limit=200),
-            "accepted_slots": [{
-                **row, "start": row["start"].isoformat(),
-                "end": row["end"].isoformat(),
-            } for row in self.executor.accepted_slots().values()],
         }
+        live = self.live_state() if include_details else getattr(self, "_notification_live", None)
+        result["command_outcomes"] = (
+            {uid: dict(row) for uid, row in live["command_outcomes"].items()}
+            if live is not None else self.executor.snapshot()
+        )
+        if include_details:
+            result.update({
+                "live": live,
+                "active_sessions": self.executor.session_snapshot(),
+                "completed_sessions": self.executor.completed_sessions(limit=200),
+                "accepted_slots": [{
+                    **row, "start": row["start"].isoformat(),
+                    "end": row["end"].isoformat(),
+                } for row in self.executor.accepted_slots().values()],
+            })
+        return result
 
     def binding_receipt(self, at=None, *, snapshot=None):
         """Project the captured planner input; a live read can only invalidate it."""
@@ -1932,7 +1982,7 @@ class MultiChargeRuntime:
         if fresh is None:
             if reason in ("SOURCE_NOT_SELECTED", "SOURCE_MISSING", "SOURCE_UNAVAILABLE"):
                 return status("missing", reason)
-            if reason in ("SOURCE_STALE", "ENVELOPE_EXPIRED_OR_FUTURE"):
+            if reason in ("SOURCE_STALE", "SOURCE_RESTORED", "ENVELOPE_EXPIRED_OR_FUTURE"):
                 return status("expired", reason)
             return status("invalid", reason)
         if fresh != envelope:
@@ -1944,30 +1994,101 @@ class MultiChargeRuntime:
             return result
         return status("applied", "OK")
 
-    def read_plan(self, start: datetime, end: datetime, *,
-                  charger_id: str | None = None, asset_id: str | None = None,
-                  technical=False):
-        """Bounded, read-only, versioned plan for native HA consumers.
+    @staticmethod
+    def _proposed_energy_kwh(slot):
+        return round(slot.expected_power_kw * (slot.end-slot.start).total_seconds() / 3600, 6)
 
-        No future observed power/energy, copied currency valuation or
-        implicit execution authority is advertised.
-        """
-        if (start.tzinfo is None or start.utcoffset() is None
-                or end.tzinfo is None or end.utcoffset() is None):
-            raise ValueError("aware interval required")
-        first, last = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
-        if not first < last or last - first > timedelta(hours=49):
-            raise ValueError("plan query must be a positive interval <=49h (two real civil days)")
-        if charger_id is not None and not any(
-            c["id"] == charger_id for c in self.configuration["chargers"]
-        ) and charger_id not in self.power_bindings:
-            raise ValueError("unknown charger")
-        if asset_id is not None and not any(
-            a["id"] == asset_id for a in self.configuration["assets"]
-        ) and not self.executor.completed_sessions(asset_id=asset_id, limit=1):
-            raise ValueError("unknown asset")
-        assessment = self.assessment
+    def current_forecast_intervals(self, charger_id, asset_id, at):
+        """Read the primary native plan only, without admitted or historical lanes."""
+        evidence = self.current_goal_evidence(charger_id, asset_id, at)
+        if evidence is None:
+            return None
+        charger = next((row for row in self.configuration["chargers"] if row["id"] == charger_id), None)
+        if not charger or not charger_is_active(charger) or charger.get("asset") != asset_id:
+            return None
+        if self.binding_receipt(at)["status"] not in ("applied", "not_required"):
+            return None
+        intervals = [{"start_at": slot.start.isoformat(), "end_at": slot.end.isoformat(),
+                      "quantity": self._proposed_energy_kwh(slot)}
+                     for slot in self.assessment.plan.slots
+                     if slot.charger_uid == charger_id and slot.asset_uid == asset_id
+                     and at <= slot.start < slot.end <= at + timedelta(hours=49)]
+        return {**evidence, "intervals": intervals}
+
+    def current_goal_evidence(self, charger_id, asset_id, at):
+        """Bounded provenance of the existing compact native goal assessment."""
+        goal = self.goal_assessments.get(charger_id)
+        plan = self.assessment.plan if self.assessment else None
+        revision = configuration_revision(self.configuration)
+        captured = self._plan_binding
+        if (not goal or goal.get("asset_id") != asset_id or plan is None
+                or not captured or captured[1] != revision or captured[5] is not plan):
+            return None
+        generated = plan.generated_at
+        expires = generated + timedelta(minutes=2)
+        meta = self.forecast_assumptions.get(charger_id, {})
+        if "soc_estimate_valid_until" in meta:
+            evidence = self.session_soc_evidence(charger_id, asset_id, at)
+            if not evidence or evidence["valid_until"] != meta["soc_estimate_valid_until"]:
+                return None
+            expires = min(expires, datetime.fromisoformat(evidence["valid_until"]))
+        if not generated <= at < expires:
+            return None
+        return {"controller_id": self.configuration["controller"]["id"],
+                "charger_id": charger_id, "asset_id": asset_id,
+                "configuration_revision": revision, "revision": plan.revision,
+                "generated_at": generated.isoformat(), "valid_until": expires.isoformat()}
+
+    def session_soc_evidence(self, charger_id, asset_id, at):
+        """Read the current owner observation only; never refresh or issue a command."""
+        if not charger_id or not asset_id:
+            return None
+        observed = self.observations.get("assets", {}).get(asset_id, {})
+        estimate = observed.get("session_soc_estimate")
+        if not estimate or estimate.get("charger_id") != charger_id:
+            return None
+        if not datetime.fromisoformat(estimate["observed_at"]) <= at < datetime.fromisoformat(estimate["valid_until"]):
+            return None
+        if estimate["configuration_revision"] != configuration_revision(self.configuration):
+            return None
+        session = self.executor.owned_session(charger_id)
+        if (not session or session.get("asset_id") != asset_id
+                or session["started_at"].isoformat() != estimate["session_started_at"]):
+            return None
+        charger = next((row for row in self.configuration["chargers"] if row["id"] == charger_id), None)
+        asset = next((row for row in self.configuration["assets"] if row["id"] == asset_id), None)
+        anchor = session.get("_planning_soc_anchor")
+        if not charger or not asset or not anchor or charger.get("asset") != asset_id:
+            return None
+        # A response-only query must not revive evidence superseded before the
+        # next native refresh (including OEM recovery or a meter reset).
+        actual = soc_with_health(self.hass, asset.get("soc_entity"), asset.get("soc_stale_entity"), at)
+        meter = number(self.hass, charger.get("energy_entity"), "energy", at)
+        cable = connection(self.hass, charger.get("connected_entity"), at,
+                           connected_states=charger.get("connected_states"),
+                           disconnected_states=charger.get("disconnected_states"))
+        switch = self.executor._switch(self.hass, charger.get("control_entity"))
+        if (actual.quality not in ("unknown", "unavailable", "stale")
+                or meter.quality != "ok" or meter.observed_at != anchor["last_at"]
+                or meter.value != anchor["last_meter"]
+                or cable.quality != "ok" or cable.value is not True
+                or switch is None or switch.state != "on"):
+            return None
+        return dict(estimate)
+
+    def _project_plan_slots(self, assessment, first, last, charger_id, asset_id):
+        """Join proposals and accepted receipts by exact original scope."""
         slots = []
+        exact_rows = {}
+
+        def append(row):
+            slots.append(row)
+            # Preserve the first exact match, including prior accepted slices.
+            # Different Asset identities or partial intervals never merge.
+            exact_rows.setdefault(
+                (row["charger_id"], row["asset_id"], row["start"], row["end"]), row
+            )
+
         if assessment is not None:
             for slot in assessment.plan.slots:
                 if slot.start >= last or slot.end <= first:
@@ -1976,7 +2097,7 @@ class MultiChargeRuntime:
                     continue
                 if asset_id is not None and slot.asset_uid != asset_id:
                     continue
-                slots.append({
+                append({
                     "charger_id": slot.charger_uid,
                     "asset_id": slot.asset_uid,
                     "start": slot.start.isoformat(),
@@ -1984,9 +2105,7 @@ class MultiChargeRuntime:
                     "proposed_power_kw": slot.expected_power_kw,
                     "reserved_power_kw": slot.power_kw,
                     "proposed_current_a": slot.current_a,
-                    "proposed_energy_kwh": round(
-                        slot.expected_power_kw * (slot.end - slot.start).total_seconds() / 3600, 6
-                    ),
+                    "proposed_energy_kwh": self._proposed_energy_kwh(slot),
                     "accepted_power_kw": None,
                     "actual_power_kw": None,
                     "actual_energy_kwh": None,
@@ -2012,7 +2131,7 @@ class MultiChargeRuntime:
                 for change in changes:
                     stamp = datetime.fromisoformat(change["at"])
                     if cursor < stamp and stamp > first and cursor < last:
-                        slots.append({
+                        append({
                             "charger_id": accepted["charger_id"],
                             "asset_id": accepted["asset_id"],
                             "start": cursor.isoformat(), "end": stamp.isoformat(),
@@ -2025,11 +2144,10 @@ class MultiChargeRuntime:
                         })
                     cursor, power, current = stamp, change["power_kw"], change["current_a"]
                 continue
-            match = next((row for row in slots if
-                row["charger_id"] == accepted["charger_id"]
-                and row["asset_id"] == accepted["asset_id"]
-                and row["start"] == accepted["start"].isoformat()
-                and row["end"] == accepted["end"].isoformat()), None)
+            match = exact_rows.get((
+                accepted["charger_id"], accepted["asset_id"],
+                accepted["start"].isoformat(), accepted["end"].isoformat(),
+            ))
             if match is None:
                 match = {
                     "charger_id": accepted["charger_id"],
@@ -2042,15 +2160,55 @@ class MultiChargeRuntime:
                     "actual_power_kw": None,
                     "actual_energy_kwh": None,
                 }
-                slots.append(match)
+                append(match)
             match["accepted_power_kw"] = accepted["power_kw"]
             match["accepted_current_a"] = accepted["current_a"]
             match["accepted_timing_quality"] = "legacy_quarter_receipt"
         slots.sort(key=lambda row: (row["start"], row["charger_id"]))
+        return slots
+
+    def read_plan(self, start: datetime, end: datetime, *,
+                  charger_id: str | None = None, asset_id: str | None = None,
+                  technical=False):
+        """Bounded, read-only, versioned plan for native HA consumers.
+
+        No future observed power/energy, copied currency valuation or
+        implicit execution authority is advertised.
+        """
+        if (start.tzinfo is None or start.utcoffset() is None
+                or end.tzinfo is None or end.utcoffset() is None):
+            raise ValueError("aware interval required")
+        first, last = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+        if not first < last or last - first > timedelta(hours=49):
+            raise ValueError("plan query must be a positive interval <=49h (two real civil days)")
+        if charger_id is not None and not any(
+            c["id"] == charger_id for c in self.configuration["chargers"]
+        ) and charger_id not in self.power_bindings:
+            raise ValueError("unknown charger")
+        if asset_id is not None and not any(
+            a["id"] == asset_id for a in self.configuration["assets"]
+        ) and not self.executor.completed_sessions(asset_id=asset_id, limit=1):
+            raise ValueError("unknown asset")
+        assessment = self.assessment
+        slots = self._project_plan_slots(assessment, first, last, charger_id, asset_id)
+        # Estimate-backed previews expire independently of the primary plan.
+        read_at = datetime.now(timezone.utc)
+        preview_evidence = {
+            uid: self.session_soc_evidence(uid, meta["asset_id"], read_at)
+            for uid, meta in self.forecast_assumptions.items()
+            if "soc_estimate_valid_until" in meta
+            and (charger_id is None or uid == charger_id)
+            and (asset_id is None or meta["asset_id"] == asset_id)
+        }
+        invalid_previews = {uid for uid, evidence in preview_evidence.items()
+                            if evidence is None or evidence["valid_until"] !=
+                            self.forecast_assumptions[uid]["soc_estimate_valid_until"]}
         forecast_slots = []
         if (self.forecast_assessment is not None
                 and (technical or self.configuration["controller"].get("show_indicative_forecast", True))):
             for forecast in self.forecast_assessment.plan.slots:
+                if forecast.charger_uid in invalid_previews:
+                    continue
                 if forecast.start >= last or forecast.end <= first:
                     continue
                 if charger_id is not None and charger_id != forecast.charger_uid:
@@ -2087,7 +2245,10 @@ class MultiChargeRuntime:
                 assessment.plan.generated_at.isoformat() if assessment else None
             ),
             "valid_until": (
-                (assessment.plan.generated_at + timedelta(minutes=2)).isoformat()
+                min([assessment.plan.generated_at + timedelta(minutes=2)] +
+                    [datetime.fromisoformat(evidence["valid_until"])
+                     for uid, evidence in preview_evidence.items()
+                     if uid not in invalid_previews]).isoformat()
                 if assessment else None
             ),
             "timezone": getattr(
@@ -2108,7 +2269,13 @@ class MultiChargeRuntime:
             "slots": slots,
             "forecast_slots": forecast_slots,
             "goal_assessments": {
-                uid: dict(result) for uid, result in self.goal_assessments.items()
+                uid: (dict(result, status="cannot_assess", reason="SESSION_SOC_ESTIMATE_UNAVAILABLE",
+                           conditional=False, required_grid_kwh=None, planned_grid_kwh=None,
+                           shortfall_grid_kwh=None, coverage=None, next_charge_at=None,
+                           planned_finish_at=None, timeline_windows=[], assumption=None,
+                           maximum_reserved_power_kw=None, headroom_boost=False)
+                      if uid in invalid_previews else dict(result))
+                for uid, result in self.goal_assessments.items()
                 if (charger_id is None or uid == charger_id)
                 and (asset_id is None or result["asset_id"] == asset_id)
             },
@@ -2118,7 +2285,8 @@ class MultiChargeRuntime:
             ),
             "forecast_assumptions": {
                 uid: dict(meta) for uid, meta in self.forecast_assumptions.items()
-                if (charger_id is None or uid == charger_id)
+                if uid not in invalid_previews
+                and (charger_id is None or uid == charger_id)
                 and (asset_id is None or meta["asset_id"] == asset_id)
             },
             "forecast_reasons": {
@@ -2136,12 +2304,13 @@ class MultiChargeRuntime:
             return result
         capabilities = self.executor.capabilities()
         at = datetime.now(timezone.utc)
+        live = self.live_state()
         def view_costs(assessment):
             return planned_costs(
                 [slot for slot in assessment.plan.slots
                  if (charger_id is None or slot.charger_uid == charger_id)
                  and (asset_id is None or slot.asset_uid == asset_id)] if assessment else (),
-                self.price_slots, max(at, first), until=last,
+                self.price_slots, max(at, first), until=last, controller_only=True,
             )["controller"]["site"]
         result.update({
             "plan_palette": dict(PLAN_COLORS),
@@ -2162,8 +2331,8 @@ class MultiChargeRuntime:
             "session_costs": self.session_costs,
             "period_costs": self.period_costs,
             "period_reconciliation": period_cost_reconciliation(self.period_costs),
-            "live": self.live_state(),
-            "command_outcomes": self.executor.snapshot(),
+            "live": live,
+            "command_outcomes": {uid: dict(row) for uid, row in live["command_outcomes"].items()},
             "command_capabilities": capabilities,
             "command_request_epoch": self.executor.request_epoch,
             "charger_states": self.charger_states(capabilities),
@@ -2200,9 +2369,11 @@ class MultiChargeRuntime:
                 "sources": dict(self.observations.get("sources", {})),
             },
             "read_only": True,
+            # Same qualified capability snapshot as command_capabilities;
+            # a read-only summary must not perform a second admission pass.
             "physical_actuation_authorized": any(
                 x["start_allowed"] or x["stop_allowed"]
-                for x in self.projected_capabilities().values()
+                for x in capabilities.values()
             ),
         })
         return result

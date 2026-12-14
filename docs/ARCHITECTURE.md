@@ -159,8 +159,13 @@ plans; it cannot be auto-restarted by the next quarter. Resume requires an HA
 administrator, a qualified physically idle Charger and successful persistence;
 it **only releases the hold**. A future eligible quarter or a separately
 admitted manual START must pass the ordinary activation and safety
-checks. The Charger native Pause/Resume buttons and the existing admin
-WebSocket use this one path. A measured, physically closed session may clear
+checks. The Charger native START, resident STOP, Auto, Protective stop and Pause/Resume
+buttons and the retained authorized structured command interface use this one path.
+The bundled dashboard uses the exact native Charger buttons for ordinary operations,
+with no fallback to the compatibility command interface. Structured one-off goals and exact-session adjustments use the native HA
+`charging_action` service targeted at the exact registered Charger START button,
+with the applied revision and existing atomic validation/readback. The legacy
+WebSocket remains compatible for installed clients, not the bundled UI. A measured, physically closed session may clear
 its former in-flight intent lock only after time-bounded receipt qualification;
 unknown delivered energy retains the hold. Stored pauses survive a normal HA
 restart, never restore a former active physical session. User journeys,

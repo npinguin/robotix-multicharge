@@ -26,7 +26,7 @@ _ASSET_RUNTIME_PREFERENCES = (
     "minimum_soc_pct", "maximum_price_per_kwh", "price_currency",
     "low_price_trigger_per_kwh", "low_soc_trigger_pct", "opportunistic_kind",
     "opportunistic_level_pct", "earliest_start_at", "charge_efficiency", "priority",
-    "temporary", "expires_at", "expected_connection_at",
+    "temporary", "expires_at", "expected_connection_at", "resident_access",
 )
 
 
@@ -126,6 +126,14 @@ def _charging_windows(source, field="asset.charging_windows"):
     return normalized
 
 
+_FINITE_GOAL_FIELDS = ("requested_kwh", "requested_duration_minutes", "requested_budget_amount")
+
+
+def has_finite_goal(asset):
+    """Explicit kWh (including zero), duration or money overrides a SoC goal."""
+    return any(asset.get(key) is not None for key in _FINITE_GOAL_FIELDS)
+
+
 def apply_new_asset_defaults(row, *, site_time_zone=None, now=None):
     """Creation-only preference defaults; legacy target repair has no timezone.
 
@@ -134,9 +142,7 @@ def apply_new_asset_defaults(row, *, site_time_zone=None, now=None):
     """
     car_soc_goal = (
         row.get("kind", "car") == "car"
-        and all(row.get(key) is None for key in (
-            "requested_kwh", "requested_duration_minutes", "requested_budget_amount",
-        ))
+        and not has_finite_goal(row)
     )
     if site_time_zone is not None:
         row.setdefault("maintain_soc_until_ready_by", False)
@@ -302,10 +308,7 @@ def _normalize_asset_goals(source, asset):
         asset["requested_budget_currency"] = currency
     elif source.get("requested_budget_currency") is not None:
         raise ValueError("asset.requested_budget_currency: amount required")
-    finite_goals = sum(key in asset for key in (
-        "requested_kwh", "requested_duration_minutes",
-        "requested_budget_amount",
-    ))
+    finite_goals = sum(key in asset for key in _FINITE_GOAL_FIELDS)
     if finite_goals > 1:
         raise ValueError("asset: choose kWh, duration OR money")
 
@@ -423,6 +426,10 @@ def _normalize_asset(source, ids):
     ids.add(uid)
     asset = {"id": uid, "name": _text(source.get("name"), "asset.name"),
              "kind": _text(source.get("kind", "car"), "asset.kind")}
+    if "resident_access" in source:
+        if source["resident_access"] not in ("admin_only", "ha_permissions"):
+            raise ValueError("resident_access: choose admin_only or ha_permissions")
+        asset["resident_access"] = source["resident_access"]
     if source.get("plan_color") is not None:
         if source["plan_color"] not in PLAN_COLORS:
             raise ValueError("asset.plan_color: invalid palette color")
@@ -588,7 +595,7 @@ def _normalize_charger(source, charger_ids, ids, assets, ctl, cid):
                       "phase_ids", "voltage_v", "current_step_a", "fixed_current_a",
                       "circuit_id", "circuit_limit_a", "current_control_entity",
                       "current_readback_entity", "min_charging_power_kw",
-                      "max_charging_power_kw", "plan_color", "dedicated_asset_id"), "charger")
+                      "max_charging_power_kw", "plan_color", "dedicated_asset_id", "resident_access"), "charger")
     uid = _text(source.get("id"), "charger.id")
     if uid in charger_ids:
         raise ValueError("charger.id: duplicate")
@@ -603,6 +610,10 @@ def _normalize_charger(source, charger_ids, ids, assets, ctl, cid):
         if source["plan_color"] not in PLAN_COLORS:
             raise ValueError("charger.plan_color: invalid palette color")
         charger["plan_color"] = source["plan_color"]
+    if "resident_access" in source:
+        if source["resident_access"] not in ("admin_only", "ha_permissions"):
+            raise ValueError("resident_access: choose admin_only or ha_permissions")
+        charger["resident_access"] = source["resident_access"]
     owner = source.get("control_owner", "external")
     if owner not in ("external", "multicharge"):
         raise ValueError("charger.control_owner: expected external/multicharge")
@@ -843,6 +854,27 @@ def configuration_revision(config):
     return sha256(dumps(config, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:20]
 
 
+def asset_selection_options(assets):
+    """One reversible native label-to-ID projection; reserve the unassigned option."""
+    counts = {}
+    for asset in assets:
+        counts[asset["name"]] = counts.get(asset["name"], 0) + 1
+    reserved = set(counts) | {"none"}
+    labels = {}
+    used = {"none"}
+    for asset in sorted(assets, key=lambda row: row["id"]):
+        name, uid = asset["name"], asset["id"]
+        if counts[name] == 1 and name != "none":
+            label = name
+        else:
+            label = f"{name} ({uid})"
+            while label in reserved or label in used:
+                label += f" ({uid})"
+        labels[uid] = label
+        used.add(label)
+    return {"none": None, **{labels[row["id"]]: row["id"] for row in assets}}
+
+
 def _reconcile_asset_assignment(configuration, target, changes):
     """Keep one selected Charger per Asset in either configuration editor."""
     selected = changes["asset"]
@@ -877,7 +909,7 @@ def apply_settings_change(configuration, scope, target_id, changes, action="save
         },
         "asset": {*_ASSET_RUNTIME_PREFERENCES, "soc_entity", "soc_stale_entity"},
         "charger": {"name", "asset", "plan_color", "dedicated_asset_id",
-                    "min_charging_power_kw", "max_charging_power_kw"},
+                    "min_charging_power_kw", "max_charging_power_kw", "resident_access"},
     }
     # Atomic native Guest/Asset onboarding: assigning a presently unassigned
     # Charger is one Config Entry revision, never a second relation registry.
@@ -1091,7 +1123,7 @@ def is_in_place_runtime_preference_change(before, after):
             for field in ("name", "plan_color", "asset",
                           "min_charging_power_kw", "max_charging_power_kw",
                           "control_owner", "physical_commissioned", "dedicated_asset_id",
-                          "energy_entity"):
+                          "energy_entity", "resident_access"):
                 charger.pop(field, None)
         return result
 
@@ -1203,10 +1235,9 @@ def apply_new_import_defaults(before, candidate, *, site_time_zone="UTC", raw_as
             if asset.get("soc_entity") and asset["id"] not in clear_target:
                 apply_new_asset_defaults(asset, site_time_zone=site_time_zone)
             continue
-        if asset["id"] not in clear_target and asset.get("soc_entity") and all(asset.get(key) is None for key in (
-            "target_soc", "requested_kwh", "requested_duration_minutes",
-            "requested_budget_amount",
-        )) and prior.get("target_soc") is not None:
+        if (asset["id"] not in clear_target and asset.get("soc_entity")
+                and asset.get("target_soc") is None and not has_finite_goal(asset)
+                and prior.get("target_soc") is not None):
             asset["target_soc"] = prior["target_soc"]
         if "maintain_soc_until_ready_by" not in asset and "maintain_soc_until_ready_by" in prior:
             asset["maintain_soc_until_ready_by"] = prior["maintain_soc_until_ready_by"]

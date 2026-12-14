@@ -76,6 +76,17 @@ def reconcile_tariff_bindings(previous, configuration, at):
     }]}, at, field="price_entity")
 
 
+def _bound_entities(epochs, first, end):
+    """Native sources with an original binding overlapping this read interval."""
+    return {
+        epoch["entity"] for index, epoch in enumerate(epochs)
+        if epoch["entity"]
+        and (epoch["start"] is None or datetime.fromisoformat(epoch["start"]) < end)
+        and (index + 1 == len(epochs)
+             or datetime.fromisoformat(epochs[index + 1]["start"]) > first)
+    }
+
+
 def _binding_for_interval(epochs, start, end):
     """A whole interval must belong to one known native source."""
     selected = None
@@ -409,12 +420,14 @@ def _run_valuation(segments, price_slots, *, partition=None):
             "estimated_cost_currency": currency, "estimated_cost_basis": basis}
 
 
-def planned_costs(slots, price_slots, at, *, until=None):
+def planned_costs(slots, price_slots, at, *, until=None, controller_only=False):
     """Single read-only valuation of proposed executable plan, by stable owner.
 
     Only future energy in the current planner's actual slots is counted.
     Conditional alternatives and accepted historical slots are not added.
     Unknown/mixed prices never become a zero or a deceptively complete total.
+    Controller-only chart views skip unused owner valuation; the default
+    remains the complete owner breakdown.
     """
     groups = {"controller": {"site": []}, "charger": {}, "asset": {}}
     for row in slots:
@@ -424,9 +437,10 @@ def planned_costs(slots, price_slots, at, *, until=None):
             continue
         segment = (start, end, power)
         groups["controller"]["site"].append(segment)
-        groups["charger"].setdefault(row.charger_uid, []).append(segment)
-        if row.asset_uid is not None:
-            groups["asset"].setdefault(row.asset_uid, []).append(segment)
+        if not controller_only:
+            groups["charger"].setdefault(row.charger_uid, []).append(segment)
+            if row.asset_uid is not None:
+                groups["asset"].setdefault(row.asset_uid, []).append(segment)
     # All owner groups are subsets of the same site segments. Reuse the
     # exact UTC quote partition, retaining each group's own quality.
     site = groups["controller"]["site"]
@@ -1654,18 +1668,30 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=(),
     for day in available.values():
         for kind, values in day.items():
             owners[kind].update(values)
+    # Calendar boundaries and projected-day presence are independent of
+    # owner attribution. Compute once per period; keep owner coverage separate.
+    period_context = {}
+    for period, keys in periods.items():
+        present_keys = [day for day in keys if day in available]
+        partial_days = sum(day in incomplete_days for day in keys)
+        before_entry = [day for day in keys if created is not None and days[day][1] <= created]
+        missing_before = sum(day not in available for day in before_entry)
+        lifecycle = {
+            "entry_created_at": created.isoformat() if created is not None else None,
+            "days_before_entry_creation": len(before_entry) if created is not None else None,
+            "missing_days_before_entry_creation": missing_before if created is not None else None,
+            "missing_days_since_entry_creation": len(keys)-len(present_keys)-missing_before if created is not None else None,
+        }
+        period_context[period] = (keys, present_keys, partial_days, lifecycle)
     result = {kind: {} for kind in owners}
     for kind, ids in owners.items():
         for uid in ids:
             result[kind][uid] = {}
-            for period, keys in periods.items():
+            for period, (keys, present_keys, partial_days, lifecycle) in period_context.items():
                 bucket = _cost_bucket()
-                present = 0
+                present = len(present_keys)
                 observed_days = full_observation_days = 0
-                for day in keys:
-                    if day not in available:
-                        continue
-                    present += 1
+                for day in present_keys:
                     daily = available[day].get(kind, {}).get(uid)
                     if daily is not None:
                         _add_cost_bucket(bucket, daily)
@@ -1691,7 +1717,6 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=(),
                 values = charged_values or values
                 currency, basis = next(iter(values)) if len(values) == 1 else (None, None)
                 covered_cost, covered_energy = values[(currency, basis)] if currency else (None, None)
-                partial_days = sum(day in incomplete_days for day in keys)
                 complete = (present == len(keys) and not partial_days
                             and abs(bucket["expected_seconds"]-bucket["observed_seconds"]) < 0.001
                             and bucket["unpriced_energy_kwh"] < 0.000001
@@ -1712,16 +1737,8 @@ def civil_period_costs(days, available, periods=None, *, incomplete_days=(),
                     coverage_reasons.append("ASSET_ATTRIBUTION_UNRESOLVED")
                 if len(values) > 1:
                     coverage_reasons.append("MIXED_PRICE_BASIS_OR_CURRENCY")
-                before_entry = [day for day in keys if created is not None and days[day][1] <= created]
-                missing_before = sum(day not in available for day in before_entry)
-                lifecycle = {
-                    "entry_created_at": created.isoformat() if created is not None else None,
-                    "days_before_entry_creation": len(before_entry) if created is not None else None,
-                    "missing_days_before_entry_creation": missing_before if created is not None else None,
-                    "missing_days_since_entry_creation": len(keys)-present-missing_before if created is not None else None,
-                }
                 row = {
-                    "monitoring_lifecycle": lifecycle,
+                    "monitoring_lifecycle": dict(lifecycle),
                     "coverage_reasons": coverage_reasons,
                     "start": days[keys[0]][0].isoformat(),
                     "end": days[keys[-1]][1].isoformat(),
@@ -1987,38 +2004,22 @@ async def read_actual_history(hass, configuration, start, end, *,
 
     if not selected:
         return await empty_reply("NO_MATCHING_CHARGER")
-    # Include only sources which were actually mapped during this request.
-    # Query the existing native Recorder once, even across a remap.
-    entities = sorted({
-        epoch["entity"] for uid in selected
-        for index, epoch in enumerate(bindings.get(uid, ()))
-        if epoch["entity"]
-        and (epoch["start"] is None or datetime.fromisoformat(epoch["start"]) < history_end)
-        and (index + 1 == len(bindings[uid])
-             or datetime.fromisoformat(bindings[uid][index + 1]["start"]) > history_first)
-    })
     if history_first >= history_end:
         return await empty_reply("FUTURE_ONLY")
+    # Include only sources actually bound during the requested interval.
+    # A native source shared between roles is queried once.
+    entities = set()
     for uid in selected:
-        for index, epoch in enumerate(energy_bindings.get(uid, ())):
-            if (epoch["entity"] and epoch["entity"] not in entities
-                    and (epoch["start"] is None or datetime.fromisoformat(epoch["start"]) < history_end)
-                    and (index+1 == len(energy_bindings[uid])
-                         or datetime.fromisoformat(energy_bindings[uid][index+1]["start"]) > history_first)):
-                entities.append(epoch["entity"])
+        for epochs in (bindings, energy_bindings):
+            entities.update(_bound_entities(epochs.get(uid, ()), history_first, history_end))
     if not entities:
         return await empty_reply("POWER_METER_NOT_CONFIGURED")
     if include_observed_sessions or include_valuations or financial_days is not None:
-        tariff_sources = {
-            epoch["entity"] for i, epoch in enumerate((tariff_bindings or {}).get("site", ()))
-            if epoch["entity"]
-            and (epoch["start"] is None or datetime.fromisoformat(epoch["start"]) < history_end)
-            and (i+1 == len(tariff_bindings["site"])
-                 or datetime.fromisoformat(tariff_bindings["site"][i+1]["start"]) > history_first)
-        }
+        entities.update(_bound_entities((tariff_bindings or {}).get("site", ()),
+                                        history_first, history_end))
         if tariff_bindings is None and tariff_entity:
-            tariff_sources.add(tariff_entity)
-        entities.extend(sorted(tariff_sources - set(entities)))
+            entities.add(tariff_entity)
+    entities = sorted(entities)
     if "recorder" not in hass.config.components:
         return await empty_reply("RECORDER_NOT_LOADED")
     try:

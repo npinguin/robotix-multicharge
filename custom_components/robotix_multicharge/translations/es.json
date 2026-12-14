@@ -384,6 +384,13 @@
       "grid_power_direction": {
         "name": "Sentido del medidor de red"
       },
+      "resident_access": {
+        "name": "Acceso de residentes",
+        "state": {
+          "admin_only": "Solo administradores",
+          "ha_permissions": "Permitido por permisos de Home Assistant"
+        }
+      },
       "control_owner": {
         "name": "Activación",
         "state": {

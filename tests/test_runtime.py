@@ -59,6 +59,43 @@ def sample():
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_native_plan_status_omits_unused_history_and_keeps_default_summary(self):
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        rt.refresh(NOW)
+        full = rt.summary()
+        self.assertIn("completed_sessions", full)
+        self.assertIn("accepted_slots", full)
+        capabilities = rt.projected_capabilities()
+        with patch.object(rt.executor, "completed_sessions", side_effect=AssertionError("unused history")), \
+                patch.object(rt.executor, "session_snapshot", side_effect=AssertionError("unused sessions")), \
+                patch.object(rt.executor, "accepted_slots", side_effect=AssertionError("unused receipts")), \
+                patch.object(rt, "projected_capabilities", return_value=capabilities), \
+                patch.object(rt, "live_state", side_effect=AssertionError("unused live summary")):
+            brief = rt.summary(include_details=False)
+        self.assertEqual(brief, {key: value for key, value in full.items()
+                                if key not in ("live", "active_sessions", "completed_sessions", "accepted_slots")})
+
+    def test_notification_reuses_revision_and_clears_failed_projection(self):
+        from multicharge_runtime_test import runtime as module
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        rt.refresh(NOW)
+        revisions = []
+        rt.subscribe(lambda: revisions.extend([rt.projected_configuration_revision(),
+                                                rt.projected_configuration_revision()]))
+        with patch.object(module, "configuration_revision", wraps=module.configuration_revision) as revision:
+            rt.notify()
+            self.assertEqual(revision.call_count, 1)
+        self.assertEqual(len(revisions), 2)
+        self.assertEqual(revisions[0], revisions[1])
+        rt.configuration["controller"]["name"] = "Changed"
+        self.assertNotEqual(rt.projected_configuration_revision(), revisions[0])
+        with patch.object(rt, "charger_states", side_effect=RuntimeError("projection failed")):
+            with self.assertRaises(RuntimeError):
+                rt.notify()
+        self.assertIsNone(rt._notification_capabilities)
+        self.assertIsNone(rt._notification_live)
+        self.assertIsNone(rt._notification_charger_states)
+
     def test_exact_binding_receipt_never_relabels_an_existing_plan(self):
         from multicharge_runtime_test.configuration import configuration_revision
 
@@ -345,7 +382,11 @@ class RuntimeTests(unittest.TestCase):
         data = {"sensor.soc": state("88", "%"), "sensor.power": state("0", "W"),
                 "binary_sensor.cable": state("on")}
         rt = _ProductionRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), cfg)
-        rt.refresh(NOW)
+        from multicharge_runtime_test import runtime as runtime_module
+        with patch.object(runtime_module, "minimum_planning_power",
+                          wraps=runtime_module.minimum_planning_power) as minimum:
+            rt.refresh(NOW)
+        minimum.assert_called_once()
         result = rt.read_plan(NOW, NOW+timedelta(minutes=15))
         self.assertEqual(result["slots"], [])
         self.assertEqual(result["forecast_slots"], [])
@@ -412,6 +453,26 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(goal["effective_price_cap"])
         self.assertEqual(goal["configured_price_cap"], 0.35)
 
+    def test_recreated_runtime_never_plans_or_completes_from_restored_soc(self):
+        for value in ("50", "90"):
+            with self.subTest(value=value):
+                data = {"sensor.soc": state(value, "%"), "sensor.power": state("0", "W"),
+                        "binary_sensor.cable": state("on")}
+                data["sensor.soc"].attributes["restored"] = True
+                data["sensor.soc"].last_reported = NOW
+                rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), sample())
+                rt.refresh(NOW)
+                self.assertEqual(rt.observations["assets"]["car"]["soc"].reason, "SOURCE_RESTORED")
+                self.assertFalse(rt.assessment.plan.slots)
+                self.assertEqual(rt.excluded["drive"], "SOC_SOURCE_UNAVAILABLE")
+                self.assertNotEqual(rt.goal_assessments["drive"]["status"], "target_met")
+                data["sensor.soc"].attributes.pop("restored")
+                rt.refresh(NOW)
+                self.assertEqual(rt.observations["assets"]["car"]["soc"].quality, "ok")
+                self.assertEqual(rt.goal_assessments["drive"]["status"] == "target_met", value == "90")
+                if value == "50":
+                    self.assertTrue(rt.assessment.plan.slots)
+
     def test_field_shaped_daily_goal_with_192_reference_price_quarters(self):
         # Representative test data, not the physical vehicle's battery spec.
         zone = ZoneInfo("Europe/Brussels")
@@ -439,8 +500,8 @@ class RuntimeTests(unittest.TestCase):
         rt = _ProductionRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get),
                       config=SimpleNamespace(time_zone="Europe/Brussels")), cfg)
         from multicharge_runtime_test import runtime
-        with patch.object(runtime, "resolve_recurring_ready_by",
-                          wraps=runtime.resolve_recurring_ready_by) as resolver:
+        with patch.object(runtime, "resolve_asset_ready_by",
+                          wraps=runtime.resolve_asset_ready_by) as resolver:
             rt.refresh(at)
         self.assertEqual(resolver.call_count, 1)
         self.assertEqual(rt.goal_assessments["drive"]["deadline"],
@@ -581,6 +642,25 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(rt.assessment.plan.slots)
         self.assertEqual({slot.charger_uid for slot in rt.assessment.plan.slots}, {"drive"})
         self.assertEqual(rt.excluded["inactive"], "CHARGER_INACTIVE")
+        self.assertFalse(rt.goal_assessments["drive"]["conditional"])
+        self.assertTrue(rt.goal_assessments["inactive"]["conditional"])
+        # Check each goal against its own complete planner result rather than
+        # chart visibility or the other charger's slots.
+        for uid, assessment in (("drive", rt.assessment),
+                                ("inactive", rt.forecast_assessment)):
+            slots = [slot for slot in assessment.plan.slots
+                     if slot.charger_uid == uid and slot.end > NOW] if assessment else []
+            goal = rt.goal_assessments[uid]
+            self.assertEqual(goal["next_charge_at"],
+                             min(slot.start for slot in slots).isoformat() if slots else None)
+            self.assertEqual(goal["planned_finish_at"],
+                             max(slot.end for slot in slots).isoformat() if slots else None)
+            for window in goal["timeline_windows"]:
+                first = datetime.fromisoformat(window["start"])
+                last = datetime.fromisoformat(window["end"])
+                covered = [slot for slot in slots if first <= slot.start and slot.end <= last]
+                self.assertEqual(sum((slot.end-slot.start).total_seconds() for slot in covered),
+                                 (last-first).total_seconds())
 
     def test_selected_current_price_can_supply_native_interval_forecast(self):
         cfg = sample()
@@ -1198,7 +1278,13 @@ class RuntimeTests(unittest.TestCase):
         )
         rt.refresh(NOW)
         end = NOW+timedelta(hours=2)
-        dashboard = rt.read_plan(NOW, end, charger_id="drive")
+        with patch.object(rt.executor, "capabilities", wraps=rt.executor.capabilities) as capability_read:
+            dashboard = rt.read_plan(NOW, end, charger_id="drive")
+        capability_read.assert_called_once_with()
+        self.assertEqual(dashboard["physical_actuation_authorized"], any(
+            row["start_allowed"] or row["stop_allowed"]
+            for row in dashboard["command_capabilities"].values()
+        ))
         with patch.object(rt.executor, "capabilities", side_effect=AssertionError("UI capability query")), \
                 patch.object(rt.executor, "connection_confirmation", side_effect=AssertionError("UI identity reconciliation")), \
                 patch.object(rt, "live_state", side_effect=AssertionError("UI aggregate query")):
@@ -1235,6 +1321,45 @@ class RuntimeTests(unittest.TestCase):
             merged = rt.read_plan(first.start, first.end, technical=True)
             self.assertEqual(len(merged["slots"]), 1)
             self.assertEqual(merged["slots"][0]["accepted_power_kw"], 2.3)
+
+    def test_plan_projection_keeps_confirmed_intervals_and_exact_legacy_receipts_separate(self):
+        data = {"sensor.soc": state("50", "%"),
+                "sensor.power": state("0", "W"),
+                "binary_sensor.cable": state("on")}
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), sample())
+        rt.refresh(NOW)
+        first, second = rt.assessment.plan.slots[:2]
+        confirmed_from = first.start + timedelta(minutes=5)
+        changed_at = first.start + timedelta(minutes=8)
+        closed_at = first.end - timedelta(minutes=2)
+        receipt = {"charger_id": "drive", "asset_id": "car",
+                   "start": first.start, "end": first.end,
+                   "power_kw": 2.3, "current_a": None,
+                   "confirmed_from": confirmed_from.isoformat(),
+                   "changes": [{"at": changed_at.isoformat(),
+                                "power_kw": 1.8, "current_a": None}],
+                   "closed_at": closed_at.isoformat()}
+        legacy = {"charger_id": "drive", "asset_id": "car",
+                  "start": second.start, "end": second.end,
+                  "power_kw": 3.1, "current_a": None}
+        with patch.object(rt.executor, "accepted_slots", return_value={
+                ("drive", first.start): receipt, ("drive", second.start): legacy}):
+            rows = rt.read_plan(first.start, second.end, charger_id="drive",
+                                asset_id="car", technical=True)["slots"]
+        self.assertEqual(len(rows), 4)
+        proposal = next(row for row in rows if row["start"] == first.start.isoformat())
+        self.assertEqual(proposal["proposed_power_kw"], first.expected_power_kw)
+        self.assertIsNone(proposal["accepted_power_kw"])
+        intervals = [row for row in rows if row.get("accepted_timing_quality") == "confirmed_interval"]
+        self.assertEqual([(row["start"], row["end"], row["accepted_power_kw"]) for row in intervals], [
+            (confirmed_from.isoformat(), changed_at.isoformat(), 2.3),
+            (changed_at.isoformat(), closed_at.isoformat(), 1.8),
+        ])
+        self.assertTrue(all(row["proposed_power_kw"] is None for row in intervals))
+        merged = next(row for row in rows if row["start"] == second.start.isoformat())
+        self.assertEqual(merged["proposed_power_kw"], second.expected_power_kw)
+        self.assertEqual(merged["accepted_power_kw"], 3.1)
+        self.assertEqual(merged["accepted_timing_quality"], "legacy_quarter_receipt")
 
     def test_executor_owned_manual_reservations_keep_original_ceiling_and_boundary(self):
         from multicharge_runtime_test.domain import Charger

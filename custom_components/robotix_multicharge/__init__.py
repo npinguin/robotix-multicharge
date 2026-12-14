@@ -345,6 +345,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         nonlocal dirty, planning_dirty, pending_quarter
         while dirty and runtime.active:
             dirty = False
+            await runtime.executor.reconcile_control_gaps()
+            if not runtime.active:
+                return
             full_refresh, planning_dirty = planning_dirty, False
             quarter, pending_quarter = pending_quarter, None
             at = utc_datetime.now(timezone.utc)
@@ -408,6 +411,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             old, new = event.data.get("old_state"), event.data.get("new_state")
             origins_changed = False
             for charger in runtime.configuration["chargers"]:
+                if entity == charger.get("control_entity"):
+                    runtime.executor.observe_control_source(charger, new)
                 connected = charger.get("connected_entity")
                 if connected == entity:
                     previous_origin = native_connection_origin(entity, old)

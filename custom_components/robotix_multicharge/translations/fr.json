@@ -385,6 +385,13 @@
       "grid_power_direction": {
         "name": "Sens du compteur réseau"
       },
+      "resident_access": {
+        "name": "Accès des résidents",
+        "state": {
+          "admin_only": "Administrateurs uniquement",
+          "ha_permissions": "Autorisé par les permissions Home Assistant"
+        }
+      },
       "control_owner": {
         "name": "Activation",
         "state": {

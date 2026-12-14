@@ -13,7 +13,22 @@ from homeassistant.exceptions import ServiceValidationError
 
 from .const import DOMAIN, NOMINAL_PHASE_COUNT, NOMINAL_PHASE_VOLTAGE_V
 from .history import receipt_overlaps, session_financial_evidence
-from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration, saved_configuration, configuration_revision
+from .configuration import WEEKDAYS, forecast_tariff_source, charger_operating_grid, effective_configuration, saved_configuration, configuration_revision, asset_selection_options
+
+
+def registered_owner_entity(registry, devices, entry_id, platform, kind, uid, field):
+    """Resolve the exact logical device's registered and enabled native entity."""
+    entity_id = registry.async_get_entity_id(
+        platform, DOMAIN, f"{DOMAIN}:{kind}:{uid}:{field}"
+    )
+    row = registry.async_get(entity_id) if entity_id else None
+    device = devices.async_get_device_by_identifier(
+        (DOMAIN, f"{kind}/{uid}"), entry_id,
+    )
+    if (row is None or row.config_entry_id != entry_id or row.disabled_by
+            or device is None or row.device_id != device.id):
+        return None
+    return entity_id
 
 
 def charger_setup_projection(hass, registry, runtime, charger):
@@ -194,9 +209,12 @@ async def websocket_get_plan(
             entry is not None and entry.data.get("source") == "json"
         )
         # Exact native Registry entity IDs: no guessed entity_id in the card.
+        from homeassistant.helpers import device_registry as dr
+        devices = dr.async_get(hass)
+
         def native_entity(platform, kind, uid, field):
-            return registry.async_get_entity_id(
-                platform, DOMAIN, f"{DOMAIN}:{kind}:{uid}:{field}"
+            return registered_owner_entity(
+                registry, devices, entry_id, platform, kind, uid, field,
             )
         def native_select(kind, uid, field):
             return native_entity("select", kind, uid, field)
@@ -220,6 +238,7 @@ async def websocket_get_plan(
             if not draft["control_entity"].startswith("switch."):
                 raise ValueError("native switch required")
             result["charger_setup_draft"] = charger_setup_projection(hass, registry, runtime, draft)
+        result["asset_selection_options"] = asset_selection_options(cfg["assets"])
         result["preference_entities"] = {
             "controller": {
                 field: native_select("controller", cfg["controller"]["id"], field)
@@ -256,7 +275,7 @@ async def websocket_get_plan(
                     },
                     **{
                         field: native_select("asset", row["id"], field)
-                        for field in ("plan_color", "ready_by_repeat", "continuous_charging", "maintain_soc_until_ready_by",
+                        for field in ("resident_access", "plan_color", "ready_by_repeat", "continuous_charging", "maintain_soc_until_ready_by",
                                       "opportunistic_kind", "kind",
                                       *(f"ready_day_{day}" for day in WEEKDAYS))
                     },
@@ -283,7 +302,7 @@ async def websocket_get_plan(
                     "name": native_entity("text", "charger", row["id"], "name"),
                     **{
                         field: native_select("charger", row["id"], field)
-                        for field in ("plan_color", "asset", "control_owner")
+                        for field in ("resident_access", "plan_color", "asset", "control_owner")
                     },
                     **{
                         field: native_entity("number", "charger", row["id"], field)
@@ -291,9 +310,11 @@ async def websocket_get_plan(
                                       "max_charging_power_kw",
                                       "set_charging_power_kw")
                     },
-                    "confirm_connection": native_entity(
-                        "button", "charger", row["id"], "confirm_connection"
-                    ),
+                    **{
+                        field: native_entity("button", "charger", row["id"], field)
+                        for field in ("confirm_connection", "start", "manual_stop",
+                                      "auto", "stop", "pause", "resume")
+                    },
                 }
                 for row in cfg["chargers"]
             },
@@ -301,6 +322,7 @@ async def websocket_get_plan(
 
         snapshot_at = datetime.now(timezone.utc)
         result["snapshot_at"] = snapshot_at.isoformat()
+        soc_previews = _soc_preview_snapshot(runtime, result)
         day_partition = None
         if msg.get("include_history", True):
             history_result = await _read_interval_history(
@@ -324,8 +346,18 @@ async def websocket_get_plan(
             connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
                                   "History changed while reading plan; refresh")
             return
+        if (any(value is None for value in soc_previews.values())
+                or soc_previews != _soc_preview_snapshot(runtime, result)):
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT,
+                                  "Session SoC evidence changed while reading plan; refresh")
+            return
         if binding_snapshot is not None:
             result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
+        controls = resident_control_projection(hass, entry, runtime, getattr(connection, "user", None))
+        result["resident_controls"] = {
+            group: {uid: sorted(fields) for uid, fields in rows.items()}
+            for group, rows in controls.items()
+        }
         if admin and entry.options.get("pending_configuration") is not None:
             desired = saved_configuration(entry)
             result["saved_configuration"] = desired
@@ -416,6 +448,16 @@ TECHNICAL_PLAN_SCHEMA = vol.Schema({
 })
 
 
+def _soc_preview_snapshot(runtime, result):
+    """Use exact current owner evidence across an awaited history read."""
+    at = datetime.now(timezone.utc)
+    return {
+        uid: runtime.session_soc_evidence(uid, meta["asset_id"], at)
+        for uid, meta in result.get("forecast_assumptions", {}).items()
+        if "soc_estimate_valid_until" in meta
+    }
+
+
 async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> dict:
     """Response-only native HA action; never schedules or issues a command.
 
@@ -443,6 +485,9 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             technical=True,
         ))
         snapshot_at = datetime.now(timezone.utc)
+        soc_estimate = runtime.session_soc_evidence(
+            data.get("charger_id"), data.get("asset_id"), snapshot_at)
+        soc_previews = _soc_preview_snapshot(runtime, result)
         if not data.get("include_history", True):
             actual, quality, observed, metrics = [], "NOT_REQUESTED", [], {}
         elif start >= snapshot_at:
@@ -462,6 +507,9 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             raise ServiceValidationError("Configuration changed while reading plan; retry")
         if history_identity != runtime._current_session_cost_identity():
             raise ServiceValidationError("History changed while reading plan; retry")
+        if (any(value is None for value in soc_previews.values())
+                or soc_previews != _soc_preview_snapshot(runtime, result)):
+            raise ServiceValidationError("Session SoC evidence changed while reading plan; retry")
         if binding_snapshot is not None:
             result["binding_receipt"] = runtime.binding_receipt(snapshot=binding_snapshot)
     except (ValueError, TypeError, KeyError, OverflowError) as exc:
@@ -490,12 +538,73 @@ async def async_get_technical_plan(hass: HomeAssistant, call: ServiceCall) -> di
             continue
         active[uid] = {**receipt, **metrics.get((uid, receipt["started_at"], None), {})}
     response["active_sessions"] = active
+    # Current-session advice is never historical and is vehicle-scoped.
+    # An awaited history read must not return a superseded estimate.
+    current_estimate = runtime.session_soc_evidence(
+        data.get("charger_id"), data.get("asset_id"), datetime.now(timezone.utc))
+    response["session_soc_estimate"] = (
+        soc_estimate if soc_estimate == current_estimate else None)
     response["completed_sessions"] = [
         {**receipt, **metrics.get((receipt["charger_id"], receipt["started_at"],
                                   receipt["ended_at"]), {})}
         for receipt in result["completed_sessions"]
     ]
     return response
+
+
+def resident_control_projection(hass, entry, runtime, user):
+    """One current native ACL projection for the dashboard and domain consumers."""
+    result = {"assets": {}, "chargers": {}}
+    cfg = runtime.configuration
+    if (user is None or not getattr(user, "is_active", False) or user.is_admin
+            or not runtime.active or effective_configuration(entry) != cfg
+            or saved_configuration(entry) != cfg):
+        return result
+    from homeassistant.helpers import entity_registry as er, device_registry as dr
+    from .command_query import RESIDENT_ASSET_FIELDS
+    registry, devices = er.async_get(hass), dr.async_get(hass)
+    asset_fields = {field: "number" for field in ("target_soc", "requested_kwh",
+                    "requested_duration_minutes", "requested_budget_amount")}
+    asset_fields.update({field: "datetime" for field in
+                         ("ready_by", "earliest_start_at", "expected_connection_at")})
+    asset_fields["ready_by_repeat"] = "select"
+    asset_fields.update({"ready_day_"+day: "select" for day in WEEKDAYS})
+    asset_fields.update({"charging_window_"+day: "text" for day in WEEKDAYS})
+    charger_fields = {field: "button" for field in ("start", "manual_stop", "auto", "pause", "resume")}
+    for group, kind, fields in (("chargers", "charger", charger_fields),
+                                ("assets", "asset", asset_fields)):
+        for row in cfg[group]:
+            if row.get("resident_access") != "ha_permissions":
+                continue
+            allowed = {}
+            for field, platform in fields.items():
+                if kind == "asset" and field not in RESIDENT_ASSET_FIELDS and not field.startswith(("ready_day_", "charging_window_")):
+                    continue
+                entity = registered_owner_entity(registry, devices, entry.entry_id, platform, kind, row["id"], field)
+                if entity and user.permissions.check_entity(entity, "control"):
+                    allowed[field] = entity
+            if allowed:
+                result[group][row["id"]] = allowed
+    return result
+
+
+async def async_get_resident_controls(hass, call):
+    """Response-only, authenticated caller; no plan/history or membership data."""
+    actor = getattr(call.context, "user_id", None)
+    user = await hass.auth.async_get_user(actor) if actor else None
+    if user is None or not getattr(user, "is_active", False):
+        from homeassistant.exceptions import Unauthorized
+        raise Unauthorized(context=call.context)
+    rows = list(hass.data.get(DOMAIN, {}).items())
+    if len(rows) != 1:
+        raise ServiceValidationError("Exactly one configured Controller required")
+    entry_id, runtime = rows[0]
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or not runtime.active or effective_configuration(entry) != runtime.configuration:
+        raise ServiceValidationError("Current controller unavailable")
+    return {"schema_major": 1, "controller_id": runtime.configuration["controller"]["id"],
+            "configuration_revision": configuration_revision(runtime.configuration),
+            "controls": resident_control_projection(hass, entry, runtime, user)}
 
 
 def register_plan_query(hass: HomeAssistant) -> None:
@@ -509,3 +618,10 @@ def register_plan_query(hass: HomeAssistant) -> None:
         DOMAIN, "get_plan", get_plan, schema=TECHNICAL_PLAN_SCHEMA,
         supports_response=SupportsResponse.ONLY,
     )
+
+    async def get_resident_controls(call: ServiceCall) -> dict:
+        return await async_get_resident_controls(hass, call)
+
+    hass.services.async_register(DOMAIN, "get_resident_controls", get_resident_controls,
+        schema=vol.Schema({}), supports_response=SupportsResponse.ONLY)
+

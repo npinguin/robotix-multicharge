@@ -165,30 +165,198 @@ def test_expert_reimport_rejects_live_writer_before_entry_mutation():
 
 
 @pytest.mark.asyncio
-async def test_native_pause_resume_never_bypass_admin_authorization():
-    """Admin-only native buttons may not turn a resident into a charger owner."""
+async def test_native_plug_confirmation_rejects_non_admin_before_executor():
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from custom_components.robotix_multicharge.button import _ConfirmCurrentAssetButton
+
+    charger = {"id": "charger-a", "name": "Charger A", "connected_entity": "binary_sensor.plug"}
+    confirm = Mock(return_value={"status": "confirmed", "reason": "CURRENT_PLUG_ASSET_CONFIRMED"})
+    runtime = SimpleNamespace(configuration={"chargers": [charger]},
+        executor=SimpleNamespace(_lock=asyncio.Lock(), confirm_current_connection=confirm),
+        refresh=Mock())
+    button = _ConfirmCurrentAssetButton(charger, runtime)
+    assert button.unique_id == f"{DOMAIN}:charger:charger-a:confirm_connection"
+    assert button.name == "Confirm connected vehicle"
+    assert button.icon == "mdi:car-connected"
+    assert button.device_info["identifiers"] == {(DOMAIN, "charger/charger-a")}
+    assert button.available
+    button.hass = SimpleNamespace(auth=SimpleNamespace(async_get_user=AsyncMock(
+        return_value=SimpleNamespace(is_admin=False))))
+    button._context = SimpleNamespace(user_id="resident")
+    with pytest.raises(RuntimeError, match="administrator"):
+        await button.async_press()
+    confirm.assert_not_called()
+    runtime.refresh.assert_not_called()
+    button._context.user_id = "admin"
+    button.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
+    await button.async_press()
+    confirm.assert_called_once_with("charger-a")
+    runtime.refresh.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("button_name,field,action", [
+    ("_StartButton", "start", "manual_start"),
+    ("_ResidentStopButton", "manual_stop", "manual_stop"),
+    ("_AutoButton", "auto", "auto"),
+    ("_PauseButton", "pause", "pause"),
+    ("_ResumeButton", "resume", "resume"),
+])
+async def test_native_resident_actions_reuse_exact_charger_and_admin_executor(button_name, field, action):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-    from custom_components.robotix_multicharge.button import (
-        _AdminChargeActionButton,
-    )
+    from custom_components.robotix_multicharge import button as buttons
 
-    fake = SimpleNamespace(
-        _context=SimpleNamespace(user_id="resident"),
-        hass=SimpleNamespace(auth=SimpleNamespace(
-            async_get_user=AsyncMock(
-                return_value=SimpleNamespace(is_admin=False)
-            )
-        )),
-    )
+    charger = {"id": "charger-a", "name": "Charger A", "control_owner": "multicharge", "physical_commissioned": True}
+    execute = AsyncMock(return_value={"status": "confirmed", "reason": "READBACK"})
+    runtime = SimpleNamespace(configuration={"chargers": [charger]}, executor=SimpleNamespace(execute=execute))
+    button = getattr(buttons, button_name)(charger, runtime)
+    button.hass = SimpleNamespace(auth=SimpleNamespace(async_get_user=AsyncMock(
+        return_value=SimpleNamespace(is_admin=False))))
+    button._context = SimpleNamespace(user_id="resident")
+    assert button.unique_id == f"robotix_multicharge:charger:charger-a:{field}"
+    expected_label, expected_icon = {
+        "start": ("Start charging", "mdi:play-circle-outline"),
+        "manual_stop": ("Stop charging", "mdi:stop-circle-outline"),
+        "auto": ("Return to automatic charging", "mdi:autorenew"),
+        "pause": ("Pause charging", "mdi:pause-circle-outline"),
+        "resume": ("Resume charging", "mdi:play-circle-outline"),
+    }[field]
+    assert (button.name, button.icon) == (expected_label, expected_icon)
+    assert button.device_info["identifiers"] == {(DOMAIN, "charger/charger-a")}
+    assert button.available
     with pytest.raises(RuntimeError, match="administrator"):
-        await _AdminChargeActionButton._require_admin_context(fake)
-    fake._context.user_id = None
+        await button.async_press()
+    button._context.user_id = None
     with pytest.raises(RuntimeError, match="administrator"):
-        await _AdminChargeActionButton._require_admin_context(fake)
-    fake._context.user_id = "admin"
-    fake.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
-    await _AdminChargeActionButton._require_admin_context(fake)
+        await button.async_press()
+    execute.assert_not_awaited()
+    button._context.user_id = "admin"
+    button.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)
+    runtime.configuration["chargers"] = []
+    with pytest.raises(RuntimeError, match="NOT_COMMISSIONED"):
+        await button.async_press()
+    execute.assert_not_awaited()
+    runtime.configuration["chargers"] = [charger]
+    original_context = button._context
+    async def concurrent_context_change(actor):
+        assert actor == "admin"
+        button._context = SimpleNamespace(user_id="resident")
+        return SimpleNamespace(is_admin=True)
+    button.hass.auth.async_get_user.side_effect = concurrent_context_change
+    await button.async_press()
+    execute.assert_awaited_once_with("charger-a", action, context=original_context)
+    button.hass.auth.async_get_user.side_effect = None
+    button._context = original_context
+    execute.return_value = {"status": "execution_unknown", "reason": "PHYSICAL_READBACK_TIMEOUT"}
+    with pytest.raises(RuntimeError, match="PHYSICAL_READBACK_TIMEOUT"):
+        await button.async_press()
+
+
+@pytest.mark.asyncio
+async def test_resident_atomic_settings_require_implicit_goal_and_changed_weekday_permissions(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.robotix_multicharge import command_query as query, plan_query
+    runtime = SimpleNamespace(configuration={"assets":[{
+        "id":"a","requested_budget_amount":12,"requested_budget_currency":"EUR",
+        "ready_by_weekdays":{"mon":"06:00","fri":"07:00"},
+        "charging_windows":{"mon":{"start":"22:00","end":"06:00"}}
+    }]})
+    user=SimpleNamespace(is_admin=False,is_active=True)
+    hass=SimpleNamespace(data={DOMAIN:{"entry":runtime}},
+        auth=SimpleNamespace(async_get_user=AsyncMock(return_value=user)))
+    monkeypatch.setattr(query.er,"async_get",lambda _:object())
+    monkeypatch.setattr(query.dr,"async_get",lambda _:object())
+    monkeypatch.setattr(plan_query,"registered_owner_entity",
+        lambda registry,devices,entry,platform,kind,uid,field: platform+"."+field)
+    permitted={"requested_kwh"}
+    checked=[]
+    async def authorize(hass,context,owner,kind,uid,platform,field,entity):
+        checked.append(field)
+        if field not in permitted:
+            raise RuntimeError("native entity permission required")
+        return "a"*20
+    monkeypatch.setattr(query,"require_native_actor",authorize)
+    context=SimpleNamespace(user_id="resident")
+    async def change(changes):
+        checked.clear()
+        return await query.native_asset_settings_authority(hass,context,runtime,"a",changes)
+    with pytest.raises(RuntimeError,match="permission"):
+        await change({"requested_kwh":10})
+    permitted.add("requested_budget_amount")
+    assert await change({"requested_kwh":10})=="a"*20
+    assert set(checked)=={"requested_kwh","requested_budget_amount"}
+    permitted.clear()
+    permitted.add("ready_day_mon")
+    assert await change({"ready_by_weekdays":{"mon":"08:00","fri":"07:00"}})=="a"*20
+    assert checked==["ready_day_mon"]
+    with pytest.raises(RuntimeError,match="permission"):
+        await change({"ready_by_repeat":"specific_days","ready_by_weekdays":{"mon":"08:00","fri":"07:00"}})
+    permitted.clear()
+    permitted.add("charging_window_fri")
+    assert await change({"charging_windows":{"mon":{"start":"22:00","end":"06:00"},
+                                             "fri":{"start":"23:00","end":"05:00"}}})=="a"*20
+    assert checked==["charging_window_fri"]
+
+
+@pytest.mark.asyncio
+async def test_resident_native_action_requires_exact_enabled_entity_and_current_policy(monkeypatch):
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.robotix_multicharge import command_query as query
+    from custom_components.robotix_multicharge import plan_query
+    from custom_components.robotix_multicharge.configuration import configuration_revision
+    cfg = validate_configuration({
+        "controller": {"id": "home", "name": "Home"},
+        "chargers": [{"id": "a", "name": "A", "kind": "on_off",
+                      "rated_power_kw": 2, "resident_access": "ha_permissions"},
+                     {"id": "b", "name": "B", "kind": "on_off", "rated_power_kw": 2}],
+    })
+    entry = SimpleNamespace(entry_id="entry", data={"configuration": cfg}, options={})
+    runtime = SimpleNamespace(active=True, configuration=cfg)
+    permitted = {"button.a_start", "button.a_stop"}
+    user = SimpleNamespace(is_admin=False, is_active=True,
+        permissions=SimpleNamespace(check_entity=lambda entity, policy: policy == "control" and entity in permitted))
+    hass = SimpleNamespace(data={DOMAIN: {"entry": runtime}},
+        config_entries=SimpleNamespace(async_get_entry=lambda _: entry),
+        auth=SimpleNamespace(async_get_user=AsyncMock(return_value=user)))
+    monkeypatch.setattr(query.er, "async_get", lambda _: object())
+    monkeypatch.setattr(query.dr, "async_get", lambda _: object())
+    monkeypatch.setattr(query, "effective_configuration", lambda _: cfg)
+    desired = deepcopy(cfg)
+    monkeypatch.setattr(query, "saved_configuration", lambda _: desired)
+    monkeypatch.setattr(plan_query, "registered_owner_entity",
+        lambda registry, devices, eid, platform, kind, uid, field: {
+            ("a", "start"): "button.a_start", ("a", "manual_stop"): "button.a_stop",
+            ("b", "start"): "button.b_start", ("a", "auto"): "button.a_auto",
+        }.get((uid, field)))
+    context = SimpleNamespace(user_id="resident")
+    async def authorize(uid, field, entity):
+        return await query.require_native_actor(hass, context, runtime, "charger", uid,
+                                                 "button", field, entity)
+    assert await authorize("a", "start", "button.a_start") == configuration_revision(cfg)
+    assert await authorize("a", "manual_stop", "button.a_stop") == configuration_revision(cfg)
+    for uid, field, entity in (("a", "start", "button.foreign"),
+                               ("b", "start", "button.b_start"),
+                               ("a", "auto", "button.a_auto"),
+                               ("a", "confirm_connection", "button.a_confirm")):
+        with pytest.raises(RuntimeError):
+            await authorize(uid, field, entity)
+    permitted.clear()
+    with pytest.raises(RuntimeError, match="permission"):
+        await authorize("a", "start", "button.a_start")
+    permitted.add("button.a_start")
+    desired["chargers"][0]["resident_access"] = "admin_only"
+    with pytest.raises(RuntimeError):
+        await authorize("a", "start", "button.a_start")
+    desired["chargers"][0]["resident_access"] = "ha_permissions"
+    user.is_active = False
+    with pytest.raises(RuntimeError):
+        await authorize("a", "start", "button.a_start")
 
 
 @pytest.mark.asyncio
@@ -209,6 +377,8 @@ async def test_all_native_owner_settings_deny_resident_service_bypass():
 
     fake = SimpleNamespace(
         _context=SimpleNamespace(user_id="resident"),
+        runtime=SimpleNamespace(active=False), entity_id="number.asset",
+        kind="asset", uid="asset", field="target_soc", day="mon",
         hass=SimpleNamespace(auth=SimpleNamespace(
             async_get_user=AsyncMock(
                 return_value=SimpleNamespace(is_admin=False)
@@ -334,8 +504,10 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert receipt["physical_stop_confirmed"] is False
     assert receipt["actual_energy_kwh"] is None
     # Actual installed HA websocket dispatch uses the same native writer.
+    from itertools import count
+    request_ids = count(100)
     client = await hass_ws_client(hass)
-    await client.send_json({"id": 100, "type": "robotix_multicharge/get_plan",
+    await client.send_json({"id": next(request_ids), "type": "robotix_multicharge/get_plan",
                             "day": "today", "include_history": False})
     projection = await client.receive_json()
     assert projection["success"], projection
@@ -343,33 +515,57 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     command = {"type": "robotix_multicharge/command", "charger_id": "plug",
                "action": "manual_start", "duration_minutes": 10,
                "request_id": f"mc1:{epoch}:native-start"}
-    await client.send_json({"id": 101, **command})
+    await client.send_json({"id": next(request_ids), **command})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
-    await client.send_json({"id": 102, **command})
+    await client.send_json({"id": next(request_ids), **command})
     duplicate = await client.receive_json()
     assert duplicate["success"] and duplicate["result"] == reply["result"]
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 103, **command, "duration_minutes": 11})
+    await client.send_json({"id": next(request_ids), **command, "duration_minutes": 11})
     conflict = await client.receive_json()
     assert not conflict["success"] and "different command" in conflict["error"]["message"]
     assert issued == ["turn_on", "turn_off", "turn_on"]
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Manual"
     original_session = runtime.executor.session_snapshot()["plug"]
-    await client.send_json({"id": 104, "type": "robotix_multicharge/command", "charger_id": "plug",
-                            "action": "manual_adjust", "session_started_at": original_session["started_at"],
-                            "duration_minutes": 20})
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    start_entity = registry.async_get_entity_id("button", DOMAIN, f"{DOMAIN}:charger:plug:start")
+    stop_entity = registry.async_get_entity_id("button", DOMAIN, f"{DOMAIN}:charger:plug:manual_stop")
+    revision = projection["result"]["configuration_revision"]
+    native = {"type": "call_service", "domain": DOMAIN, "service": "charging_action",
+              "target": {"entity_id": start_entity}, "return_response": True,
+              "service_data": {"action": "manual_adjust", "expected_revision": revision,
+                               "session_started_at": original_session["started_at"], "duration_minutes": 20}}
+    await client.send_json({"id": next(request_ids), **native, "target": {"entity_id": [start_entity, stop_entity]}})
+    rejected = await client.receive_json()
+    assert not rejected["success"] and "Select exactly one" in rejected["error"]["message"], rejected
+    await client.send_json({"id": next(request_ids), **native, "target": {"entity_id": [start_entity, "button.missing_foreign"]}})
+    mixed = await client.receive_json()
+    assert not mixed["success"] and "Select exactly one" in mixed["error"]["message"], mixed
+    await client.send_json({"id": next(request_ids), **native, "target": {"entity_id": stop_entity}})
+    wrong = await client.receive_json()
+    assert not wrong["success"] and "Select exactly one" in wrong["error"]["message"], wrong
+    await client.send_json({"id": next(request_ids), **native, "service_data": {**native["service_data"], "expected_revision": "stale"}})
+    stale = await client.receive_json()
+    assert stale["success"] and stale["result"]["response"]["reason"] == "STALE_SETTINGS_REFRESH", stale
+    assert runtime.executor.session_snapshot()["plug"]["requested_duration_minutes"] == original_session["requested_duration_minutes"]
+    await client.send_json({"id": next(request_ids), **native})
     reply = await client.receive_json()
-    assert reply["success"] and reply["result"]["status"] == "confirmed", reply
+    assert reply["success"] and reply["result"]["response"]["status"] == "confirmed", reply
+    assert reply["result"]["response"]["ha_context_id"] == reply["result"]["context"]["id"]
     amended = runtime.executor.session_snapshot()["plug"]
     assert amended["started_at"] == original_session["started_at"]
     assert amended["requested_duration_minutes"] == 20
     assert issued == ["turn_on", "turn_off", "turn_on"]
-    await client.send_json({"id": 105, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "manual_stop"})
+    await client.send_json({"id": next(request_ids), "type": "call_service", "domain": "button",
+                            "service": "press", "target": {"entity_id": stop_entity}})
     reply = await client.receive_json()
-    assert reply["success"] and reply["result"]["status"] == "confirmed"
+    assert reply["success"], reply
+    stopped = runtime.executor.snapshot()["plug"]
+    assert stopped["status"] == "confirmed" and stopped["ha_context_id"] == reply["result"]["context"]["id"]
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Stopped"
-    await client.send_json({"id": 106, "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
+    await client.send_json({"id": next(request_ids), "type": "robotix_multicharge/command", "charger_id": "plug", "action": "auto"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed"
     assert runtime.executor.capabilities()["plug"]["control_mode"] == "Automatic"
@@ -388,7 +584,7 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     # An idle owner rebind deliberately updates the existing runtime in place.
     # Its retry identity must still deduplicate, without any fresh actuation.
     assert runtime.executor.request_epoch == epoch
-    await client.send_json({"id": 107, **command})
+    await client.send_json({"id": next(request_ids), **command})
     rebound = await client.receive_json()
     assert rebound["success"] and rebound["result"] == duplicate["result"]
     assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
@@ -399,7 +595,7 @@ async def test_clean_ha_minimal_unassigned_charger_has_finite_manual_hold(
     assert runtime is not previous and not previous.active
     assert runtime.executor.request_epoch != epoch
     assert runtime.configuration["chargers"][0]["control_owner"] == "external"
-    await client.send_json({"id": 108, **command})
+    await client.send_json({"id": next(request_ids), **command})
     expired = await client.receive_json()
     assert not expired["success"] and "REQUEST_EPOCH_EXPIRED" in expired["error"]["message"]
     assert issued == ["turn_on", "turn_off", "turn_on", "turn_off"]
@@ -900,6 +1096,24 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     assert len(diagnostic["chargers"]) == 1
     assert diagnostic["integration"]["active"] is True
     runtime = hass.data[DOMAIN][entry.entry_id]
+    from unittest.mock import patch
+    from custom_components.robotix_multicharge.sensor import _LastSessionEnergySensor, _PlanStatusSensor
+    with patch.object(runtime.executor, "completed_sessions", return_value=[]) as receipts:
+        last_energy = _LastSessionEnergySensor(cfg["chargers"][0], runtime)
+        receipts.assert_called_once_with(limit=1, charger_id="charger")
+        assert last_energy.native_value is None
+    receipt = {"asset_id": "asset", "actual_energy_kwh": 0.0, "energy_quality": "measured",
+               "ended_at": "2026-11-22T12:00:00+00:00",
+               "cost": None, "currency": None, "cost_quality": "unknown"}
+    with patch.object(runtime.executor, "completed_sessions", return_value=[receipt]) as receipts:
+        last_energy._update_value()
+        receipts.assert_called_once_with(limit=1, charger_id="charger")
+        assert last_energy.native_value == 0.0
+        assert last_energy.extra_state_attributes["asset_id"] == "asset"
+    with patch.object(runtime, "summary", wraps=runtime.summary) as summary:
+        plan_sensor = _PlanStatusSensor(cfg["controller"], runtime)
+        summary.assert_called_once_with(include_details=False)
+        assert plan_sensor.native_value == runtime.assessment.plan.status
     original_plan = runtime.assessment
     hass.states.async_set("sensor.native_house", "1200", {"unit_of_measurement": "W"})
     await hass.async_block_till_done()
@@ -1221,14 +1435,14 @@ async def test_every_logical_device_auto_creates_own_native_inputs(hass: HomeAss
         ("charger", "socket"): {
             "select": ("plan_color", "asset", "control_owner"),
             "text": ("name",),
-            "button": ("confirm_connection", "stop", "pause", "resume"),
+            "button": ("confirm_connection", "start", "manual_stop", "auto", "stop", "pause", "resume"),
         },
         ("charger", "smart"): {
             "number": ("min_charging_power_kw", "max_charging_power_kw",
                        "set_charging_power_kw"),
             "select": ("plan_color", "asset", "control_owner"),
             "text": ("name",),
-            "button": ("confirm_connection", "stop", "pause", "resume"),
+            "button": ("confirm_connection", "start", "manual_stop", "auto", "stop", "pause", "resume"),
         },
     }
     for (kind, uid), platforms in expected.items():
@@ -1244,6 +1458,8 @@ async def test_every_logical_device_auto_creates_own_native_inputs(hass: HomeAss
                 assert entity_id is not None, (kind, uid, field)
                 assert registry.async_get(entity_id).device_id == device.id
                 assert not entity_id.startswith("input_")
+    vehicle = registry.async_get_entity_id("select", DOMAIN, f"{DOMAIN}:charger:smart:asset")
+    assert hass.states.get(vehicle).attributes["asset_ids_by_option"] == {"none": None, "Car": "car"}
     for field in ("min_charging_power_kw", "max_charging_power_kw",
                   "set_charging_power_kw"):
         uid = f"{DOMAIN}:charger:smart:{field}"
@@ -2564,6 +2780,33 @@ async def test_installed_late_native_controls_recover_without_reload(hass: HomeA
     await hass.async_block_till_done()
     assert cap()["resident_start_allowed"]
     assert commands == ["turn_on", "turn_off"]
+
+    # Real HA state events, including source loss and return before the
+    # coalesced reconcile, must retire an owned session, not adopt it.
+    started = await runtime.executor.execute("peer", "manual_start",
+                                            manual_request={"duration_minutes": 5})
+    assert started["status"] == "confirmed", started["reason"]
+    hass.states.async_set("switch.peer_drive", "unavailable")
+    await hass.async_block_till_done()
+    peer = runtime.executor.capabilities()["peer"]
+    assert peer["control_source_reason"] == "CONTROL_SOURCE_UNAVAILABLE"
+    assert peer["recovery_required"]
+    assert peer["stop_request_allowed"] and not peer["stop_allowed"]
+    assert "peer" not in runtime.executor.session_snapshot()
+    stopped = await runtime.executor.execute("peer", "manual_stop")
+    assert stopped["status"] == "execution_unknown" and not stopped["service_sent"]
+    assert commands == ["turn_on", "turn_off", "turn_on"]
+    hass.states.async_set("switch.peer_drive", "on")
+    await hass.async_block_till_done()
+    assert commands == ["turn_on", "turn_off", "turn_on", "turn_off"]
+    receipt = runtime.executor.completed_sessions()[-1]
+    assert receipt["continuity_quality"] == "unknown"
+    assert receipt["actual_energy_kwh"] is None
+    assert receipt["recovery_stop_confirmed"]
+    assert runtime.executor.capabilities()["peer"]["paused"]
+    assert not runtime.executor.capabilities()["peer"]["recovery_required"]
+    assert hass.data[DOMAIN][entry.entry_id] is runtime
+    assert registry.async_get_entity_id("sensor", DOMAIN, uid) == entity
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -4093,6 +4336,37 @@ async def test_native_ha_service_injects_context_for_real_vehicle_quick_action(
         await hass.async_block_till_done()
         assert entry.options["configuration"]["controller"]["power_adjustment_interval_minutes"] == 7
         assert float(hass.states.get(interval).state) == 7
+
+        access = ids.async_get_entity_id("select", DOMAIN, f"{DOMAIN}:asset:b:resident_access")
+        charger_access = ids.async_get_entity_id("select", DOMAIN, f"{DOMAIN}:charger:c:resident_access")
+        other = ids.async_get_entity_id("number", DOMAIN, f"{DOMAIN}:asset:a:target_soc")
+        assert access and charger_access and other
+        assert hass.states.get(access).state == "admin_only"
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("number", "set_value", {"entity_id": target, "value": 82},
+                blocking=True, context=Context(user_id="resident"))
+        await hass.services.async_call("select", "select_option", {"entity_id": access, "option": "ha_permissions"},
+            blocking=True, context=Context(user_id="admin"))
+        await hass.async_block_till_done()
+        assert hass.states.get(access).state == "ha_permissions"
+        await hass.services.async_call("number", "set_value", {"entity_id": target, "value": 82},
+            blocking=True, context=Context(user_id="resident"))
+        await hass.async_block_till_done()
+        assert entry.options["configuration"]["assets"][1]["target_soc"] == 82
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("number", "set_value", {"entity_id": other, "value": 60},
+                blocking=True, context=Context(user_id="resident"))
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("select", "select_option", {"entity_id": charger_access, "option": "ha_permissions"},
+                blocking=True, context=Context(user_id="resident"))
+        await hass.services.async_call("select", "select_option", {"entity_id": access, "option": "admin_only"},
+            blocking=True, context=Context(user_id="admin"))
+        await hass.async_block_till_done()
+        assert hass.states.get(access).state == "admin_only"
+        with pytest.raises(RuntimeError, match="administrator"):
+            await hass.services.async_call("number", "set_value", {"entity_id": target, "value": 81},
+                blocking=True, context=Context(user_id="resident"))
+        assert entry.options["configuration"]["assets"][1]["target_soc"] == 82
 
         for user_id in ("resident", None):
             with pytest.raises(RuntimeError, match="administrator"):

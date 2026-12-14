@@ -385,6 +385,13 @@
       "grid_power_direction": {
         "name": "Richting netmeter"
       },
+      "resident_access": {
+        "name": "Toegang bewoners",
+        "state": {
+          "admin_only": "Alleen beheerders",
+          "ha_permissions": "Toegestaan via Home Assistant-rechten"
+        }
+      },
       "control_owner": {
         "name": "Activatie",
         "state": {

@@ -119,6 +119,151 @@ def rig(*, owner="multicharge", commissioned=True, group_kw=4.0,
 
 
 class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scoped_command_snapshot_keeps_original_owner_and_copy(self):
+        rt, _, _ = rig()
+        rt.executor._outcomes.update({"evse": {"status": "confirmed"}, "other": {"status": "rejected"}})
+        scoped = rt.executor.snapshot(charger_id="evse")
+        self.assertEqual(scoped, {"evse": {"status": "confirmed"}})
+        scoped["evse"]["status"] = "changed"
+        self.assertEqual(rt.executor.snapshot()["evse"]["status"], "confirmed")
+        self.assertEqual(rt.executor.snapshot(charger_id="missing"), {})
+
+
+    async def test_finance_attribution_window_tracks_observed_session_only(self):
+        rt, sources, _ = rig()
+        rt.executor._finance_meter_identity = lambda source: "registry-meter-a"
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        now = datetime.now(timezone.utc)
+        from multicharge_physical_execution_test.source_evidence import number, connection
+        def observe(at, value):
+            sources["sensor.meter"].state = str(value)
+            for key in ("sensor.meter", "sensor.actual_power", "binary_sensor.cable"):
+                sources[key].last_updated = at
+            rt.executor.observe_finance_window(charger, at,
+                number(rt.hass, charger["power_entity"], "power", at),
+                connection(rt.hass, charger["connected_entity"], at))
+            return rt.executor.finance_window("evse", at)
+        # Explicit source outage clears any observation made by START's own refresh.
+        self.assertIsNone(observe(now, "unavailable"))
+        first = now + timedelta(seconds=1)
+        self.assertIsNone(observe(first, 5))
+        later = now + timedelta(seconds=30)
+        window = observe(later, 5.1)
+        self.assertEqual(window["asset_id"], "car")
+        self.assertEqual(window["meter_registry_id"], "registry-meter-a")
+        self.assertEqual(window["start_at"], first.isoformat())
+        self.assertEqual(window["end_at"], later.isoformat())
+        self.assertEqual(window["phase"], "active")
+        self.assertNotIn("_finance_window", rt.executor.session_snapshot()["evse"])
+        self.assertIsNone(rt.executor.finance_window("evse", later+timedelta(minutes=2)))
+        self.assertIsNone(observe(later+timedelta(seconds=1), 5.05))
+        self.assertIsNone(observe(later+timedelta(seconds=2), 5.2))
+        resumed = observe(later+timedelta(seconds=3), 5.3)
+        self.assertEqual(resumed["start_at"], (later+timedelta(seconds=2)).isoformat())
+        self.assertEqual(resumed["activity_id"], window["activity_id"])
+        sources["binary_sensor.cable"].state = "off"
+        self.assertIsNone(observe(later+timedelta(seconds=4), 5.4))
+
+
+
+    async def test_same_session_soc_advice_does_not_replace_actual_soc(self):
+        rt, sources, services = rig()
+        asset = rt.configuration["assets"][0]
+        asset.update(soc_entity="sensor.car_soc", capacity_kwh=50.0, charge_efficiency=0.9)
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        now = datetime.now(timezone.utc)
+        sources["sensor.car_soc"] = state(40, "%")
+        sources["sensor.car_soc"].last_updated = now
+        sources["sensor.meter"].last_updated = now
+        from multicharge_physical_execution_test.source_evidence import soc_with_health
+        reading = soc_with_health(rt.hass, asset["soc_entity"], None, now)
+        self.assertIsNone(rt.executor.observe_session_soc(charger, asset, now, reading))
+        later = now + timedelta(minutes=1)
+        sources["sensor.car_soc"].state = "unavailable"
+        sources["sensor.car_soc"].last_updated = later
+        sources["sensor.meter"].state = "6"
+        sources["sensor.meter"].last_updated = later
+        reading = soc_with_health(rt.hass, asset["soc_entity"], None, later)
+        advice = rt.executor.observe_session_soc(charger, asset, later, reading)
+        self.assertEqual(advice["estimated_soc_pct"], 41.8)
+        self.assertEqual(advice["delivered_grid_kwh"], 1)
+        self.assertIs(advice["execution_authorized"], False)
+        self.assertEqual(reading.quality, "unavailable")
+        self.assertNotIn("_planning_soc_anchor", rt.executor.session_snapshot()["evse"])
+        # A meter reset above its original baseline must still invalidate the anchor.
+        sources["sensor.meter"].state = "5.5"
+        sources["sensor.meter"].last_updated = later + timedelta(seconds=1)
+        self.assertIsNone(rt.executor.observe_session_soc(
+            charger, asset, later + timedelta(seconds=1), reading))
+        sources["sensor.meter"].state = "7"
+        sources["sensor.meter"].last_updated = later + timedelta(seconds=2)
+        self.assertIsNone(rt.executor.observe_session_soc(
+            charger, asset, later + timedelta(seconds=2), reading))
+        self.assertEqual(len([c for c in services.calls if c[1] == "turn_on"]), 1)
+
+
+    async def test_session_soc_fallback_enters_only_indicative_planner(self):
+        rt, sources, _ = rig()
+        asset = rt.configuration["assets"][0]
+        asset.pop("requested_kwh")
+        asset.update(soc_entity="sensor.car_soc", target_soc=80.0,
+                     capacity_kwh=50.0, charge_efficiency=0.9)
+        sources["sensor.car_soc"] = state(40, "%")
+        # A real confirmed session supplies the anchor; no physical action
+        # can be derived from the later advisory fallback.
+        self.assertEqual((await rt.executor.execute("evse", "start"))["status"], "confirmed")
+        now = datetime.now(timezone.utc)
+        sources["sensor.car_soc"].last_updated = now
+        sources["sensor.meter"].last_updated = now
+        rt.refresh(now)
+        later = now + timedelta(minutes=1)
+        sources["sensor.car_soc"].state = "unavailable"
+        sources["sensor.car_soc"].last_updated = later
+        sources["sensor.meter"].state = "6"
+        sources["sensor.meter"].last_updated = later
+        rt.refresh(later)
+        self.assertFalse(rt.assessment.plan.slots)
+        self.assertEqual(rt.forecast_assumptions["evse"]["assumption"],
+                         "IF_SESSION_SOC_ESTIMATE_CONFIRMED")
+        self.assertIs(rt.forecast_assumptions["evse"]["may_execute"], False)
+        self.assertIs(rt.forecast_assumptions["evse"]["reserves_capacity"], False)
+        self.assertIs(rt.goal_assessments["evse"]["conditional"], True)
+        self.assertNotEqual(rt.goal_assessments["evse"]["status"], "target_met")
+
+    async def test_native_terminal_outcome_preserves_actual_timestamp_and_scope(self):
+        rt, sources, services = rig()
+        before = datetime.now(timezone.utc)
+        context = SimpleNamespace(id="native-action-context", user_id="admin")
+        outcome = await rt.executor.execute("evse", "start", context=context)
+        after = datetime.now(timezone.utc)
+        self.assertEqual(outcome["status"], "confirmed")
+        self.assertEqual(outcome["controller_id"], "site")
+        self.assertEqual(outcome["charger_id"], "evse")
+        self.assertEqual(outcome["action"], "start")
+        self.assertTrue(before <= datetime.fromisoformat(outcome["outcome_at"]) <= after)
+        self.assertEqual(outcome["request_id"], rt.executor.snapshot()["evse"]["request_id"])
+        self.assertEqual(outcome["outcome_at"], rt.executor.snapshot()["evse"]["outcome_at"])
+        self.assertEqual(outcome["ha_context_id"], context.id)
+        self.assertEqual(rt.executor.snapshot()["evse"]["ha_context_id"], context.id)
+        later = await rt.executor.execute("evse", "stop")
+        self.assertNotIn("ha_context_id", later)
+
+    async def test_native_goal_evidence_bounded_to_current_plan_and_configuration(self):
+        rt, sources, services = rig()
+        now = datetime.now(timezone.utc)
+        rt.refresh(now)
+        evidence = rt.current_goal_evidence("evse", "car", now)
+        self.assertEqual(evidence["asset_id"], "car")
+        self.assertEqual(evidence["charger_id"], "evse")
+        self.assertEqual(evidence["revision"], rt.assessment.plan.revision)
+        self.assertEqual(datetime.fromisoformat(evidence["valid_until"]), now+timedelta(minutes=2))
+        self.assertIsNone(rt.current_goal_evidence("evse", "other", now))
+        self.assertIsNone(rt.current_goal_evidence("evse", "car", now+timedelta(minutes=2)))
+        rt.configuration["controller"]["name"] = "Changed configuration"
+        self.assertIsNone(rt.current_goal_evidence("evse", "car", now))
+
     async def test_unapplied_file_source_keeps_original_protective_stop_owner(self):
         rt, states, services = rig()
         rt.file_source_verified = False
@@ -688,6 +833,31 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(asset, original)
         self.assertEqual(rt.configuration["controller"]["mode"], "Automatic")
         self.assertEqual([call[1] for call in services.calls], ["turn_on"])
+
+    async def test_restored_soc_blocks_native_default_start_until_real_report(self):
+        for value in (50, 92):
+            with self.subTest(value=value):
+                rt, sources, services = rig(mode="Automatic")
+                asset = rt.configuration["assets"][0]
+                asset.pop("requested_kwh")
+                asset.update(soc_entity="sensor.soc", target_soc=90,
+                             capacity_kwh=20, charge_efficiency=0.9)
+                sources["sensor.soc"] = state(value, "%")
+                sources["sensor.soc"].attributes["restored"] = True
+                sources["sensor.soc"].last_reported = datetime.now(timezone.utc)
+                rt = MultiChargeRuntime(rt.hass, rt.configuration)
+                rt.refresh()
+                cap = rt.executor.capabilities()["evse"]
+                self.assertEqual(cap["resident_default_kind"], "goal")
+                self.assertNotEqual(cap["resident_default_reason"], "READY")
+                outcome = await rt.executor.execute("evse", "manual_start")
+                self.assertEqual(outcome["status"], "rejected", outcome)
+                self.assertEqual(services.calls, [])
+                sources["sensor.soc"].attributes.pop("restored")
+                rt.refresh()
+                cap = rt.executor.capabilities()["evse"]
+                self.assertEqual(cap["resident_default_kind"], "duration" if value == 92 else "goal")
+                self.assertEqual(cap["resident_default_reason"], "READY")
 
     async def test_resident_default_completed_soc_does_not_override_unknown_or_disconnected(self):
         for soc, connected in (("unavailable", "on"), (92, "off")):
@@ -2650,6 +2820,111 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         states[switch_id] = original[switch_id]
         self.assertTrue(capability()["resident_start_allowed"])
         self.assertEqual(services.calls, [])
+
+    async def test_control_loss_is_transition_logged_and_recovers_idle_without_write(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        switch_id = "switch.evse_control"
+        sources.pop(switch_id)
+        with self.assertLogs(ex.__class__.__module__, level="INFO") as logs:
+            await ex.supervise()
+            await ex.supervise()
+            sources[switch_id] = state("unavailable")
+            await ex.supervise()
+            await ex.supervise()
+            sources[switch_id] = state("unknown")
+            await ex.supervise()
+            sources[switch_id] = state("invalid")
+            await ex.supervise()
+            sources[switch_id] = state("off")
+            await ex.supervise()
+        self.assertEqual(len(logs.records), 5)
+        self.assertEqual(services.calls, [])
+        self.assertTrue(ex.capabilities()["evse"]["start_allowed"])
+
+    async def test_owned_control_gap_with_source_return_preserves_unknown_interruption(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        sources["switch.evse_control"] = state("unavailable")
+        ex.observe_control_source(charger, sources["switch.evse_control"])
+        # Both events may be coalesced before supervision runs. Do not recover
+        # the previous live session merely because the same ON state returns.
+        sources["switch.evse_control"] = state("on")
+        sources["sensor.meter"] = state(5.5, "kWh")
+        self.assertEqual(ex.session_snapshot(), {})
+        self.assertIsNotNone(ex.export_state()["interrupted_sessions"]["evse"]["control_lost_at"])
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(ex.session_snapshot(), {})
+        receipt = ex.completed_sessions()[-1]
+        self.assertEqual(receipt["continuity_quality"], "unknown")
+        self.assertIsNone(receipt["actual_energy_kwh"])
+        self.assertTrue(receipt["recovery_stop_confirmed"])
+        await ex.supervise()
+        self.assertEqual(len(services.calls), 2)
+
+    async def test_resident_stop_during_control_loss_preserves_hold_and_reconciles(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        sources["switch.evse_control"] = state("unavailable")
+        outcome = await ex.execute("evse", "manual_stop")
+        self.assertEqual(outcome["status"], "execution_unknown")
+        self.assertFalse(outcome["service_sent"])
+        self.assertEqual(ex.export_state()["paused"], ["evse"])
+        self.assertIn("evse", ex.export_state()["interrupted_sessions"])
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on"])
+        sources["switch.evse_control"] = state("on")
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(ex.export_state()["paused"], ["evse"])
+        self.assertEqual(ex.completed_sessions()[-1]["continuity_quality"], "unknown")
+
+    async def test_control_loss_checkpoint_restart_requires_post_gap_readback(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        sources["switch.evse_control"] = state("unavailable")
+        ex.observe_control_source(charger, sources["switch.evse_control"])
+        await ex.supervise()
+        snapshot = ex.export_state()
+        restored = MultiChargeRuntime(rt.hass, rt.configuration)
+        restored.executor.restore_state(snapshot)
+        self.assertTrue(restored.executor._persistence_verified)
+        self.assertEqual(restored.executor.session_snapshot(), {})
+        await restored.executor.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on"])
+        # The provider offers OFF and zero, but both observations predate the
+        # detected gap. The existing STOP executor must obtain new readback.
+        sources["switch.evse_control"] = state("off")
+        sources["sensor.actual_power"] = state(0, "W")
+        await restored.executor.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+        receipt = restored.executor.completed_sessions()[-1]
+        self.assertEqual(receipt["continuity_quality"], "unknown")
+        self.assertIsNone(receipt["duration_minutes"])
+        self.assertFalse(restored.executor.capabilities()["evse"]["recovery_required"])
+
+    async def test_control_loss_fresh_idle_recovery_needs_no_duplicate_stop(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        sources["switch.evse_control"] = state("unavailable")
+        ex.observe_control_source(charger, sources["switch.evse_control"])
+        await ex.supervise()
+        for key, value, unit in (("switch.evse_control", "off", None),
+                                 ("sensor.actual_power", 0, "W")):
+            sources[key] = state(value, unit)
+            sources[key].last_updated = datetime.now(timezone.utc)
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on"])
+        self.assertTrue(ex.completed_sessions()[-1]["recovery_stop_confirmed"])
+        self.assertFalse(ex.capabilities()["evse"]["recovery_required"])
 
     async def test_unselected_connection_never_queries_native_state_with_none(self):
         rt, states, services = rig()

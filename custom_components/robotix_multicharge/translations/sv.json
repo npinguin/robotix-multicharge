@@ -385,6 +385,13 @@
       "grid_power_direction": {
         "name": "Nätmätarens riktning"
       },
+      "resident_access": {
+        "name": "Boendeåtkomst",
+        "state": {
+          "admin_only": "Endast administratörer",
+          "ha_permissions": "Tillåtet via Home Assistant-behörigheter"
+        }
+      },
       "control_owner": {
         "name": "Aktivering",
         "state": {

@@ -8,9 +8,9 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .command_query import apply_native_preference, require_native_admin
+from .command_query import apply_native_preference, require_native_admin, native_preference_authority
 from .const import DOMAIN
-from .configuration import WEEKDAYS
+from .configuration import WEEKDAYS, saved_configuration, configuration_revision
 
 
 async def async_setup_entry(
@@ -218,10 +218,13 @@ class _AssetWindowText(TextEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_value(self, value: str):
-        await require_native_admin(self.hass, self._context)
+        field = "charging_window_" + self.day
+        await native_preference_authority(self, "asset", self.uid, "text", field)
         if not isinstance(value, str) or len(value) > 11:
             raise ValueError("window_format_invalid")
-        asset = next((a for a in self.runtime.configuration["assets"]
+        desired = saved_configuration(self.entry)
+        revision = configuration_revision(desired)
+        asset = next((a for a in desired["assets"]
                       if a["id"] == self.uid), None)
         if asset is None:
             raise ValueError("asset_not_found")
@@ -233,7 +236,12 @@ class _AssetWindowText(TextEntity):
             windows[self.day] = {"start": parts[0], "end": parts[1]}
         else:
             windows.pop(self.day, None)
+        changes = {"charging_windows": windows or None}
+        authority = await native_preference_authority(self, "asset", self.uid, "text", field,
+            changes=changes)
+        if authority.pop("expected_revision", revision) != revision:
+            raise ValueError("stale_settings")
         await apply_native_preference(
-            self.hass, self.entry, self.runtime, "asset", self.uid,
-            {"charging_windows": windows or None},
+            self.hass, self.entry, self.runtime, "asset", self.uid, changes,
+            expected_revision=revision, **authority,
         )

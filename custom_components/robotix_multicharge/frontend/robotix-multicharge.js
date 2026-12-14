@@ -60,7 +60,7 @@ const MC_REASONS={
   BATTERY_CAPACITY_NOT_CONFIGURED:"Set battery capacity",CHARGE_EFFICIENCY_NOT_CONFIGURED:"Set charging efficiency",
   SOC_SOURCE_UNAVAILABLE:"Battery level unavailable",INSUFFICIENT_CAPACITY_OR_TIME:"Limited power",
   SOURCE_NOT_SELECTED:"No source",BINDING_CAPACITY_UNAVAILABLE:"No capacity",
-  SOURCE_STALE:"Data not up to date",SOURCE_UNAVAILABLE:"Unavailable",
+  SOURCE_STALE:"Data not up to date",SOURCE_RESTORED:"Data not up to date",SOURCE_UNAVAILABLE:"Unavailable",
   SOURCE_MISSING:"No source",CHARGER_SOURCE_UNAVAILABLE:"Charger unavailable",
   PHASE_WIRING_UNVERIFIED:"Wiring unknown",NO_ASSIGNED_ASSET:"No vehicle",
   VARIABLE_CURRENT_CAPABILITY_UNVERIFIED:"Check charger current range and wiring",
@@ -89,6 +89,8 @@ const MC_REASONS={
   BUDGET_MEASURED_PROGRESS_UNAVAILABLE:"Previous progress unknown",
   PHYSICAL_PHASES_UNVERIFIED:"Wiring unknown",
   NATIVE_SWITCH_UNAVAILABLE:"Charger unavailable",
+  CONTROL_SOURCE_MISSING:"No source",CONTROL_SOURCE_UNKNOWN:"Unknown",
+  CONTROL_SOURCE_UNAVAILABLE:"Charger unavailable",CONTROL_SOURCE_INVALID:"Charger control missing",
   SESSION_CHANGED_REOPEN_CHARGING:"Session changed; reopen charging options",
   MANUAL_ONE_OFF_NOT_AVAILABLE:"Unavailable"
 
@@ -1223,7 +1225,7 @@ const MC_OWNER_GROUPS = {
   ],
   asset: [
     ["Vehicle identity & lifetime",[
-      "id","name","kind","temporary","expires_at","plan_color"
+      "id","name","kind","temporary","expires_at","plan_color","resident_access"
     ]],
     ["Goal & timing",[
       "target_soc","requested_kwh","requested_duration_minutes",
@@ -1245,7 +1247,7 @@ const MC_OWNER_GROUPS = {
   charger: [
     ["Identity & ownership",[
       "id","name","kind","asset","plan_color",
-      "control_owner"
+      "control_owner","resident_access"
     ]],
     ["Connection & meter sources",[
       "control_entity","connected_entity","connected_states",
@@ -1307,7 +1309,7 @@ const MC_OWNER_NAMES = {
   capacity_kwh:"Usable battery capacity",
   max_charge_kw:"Vehicle charging limit",
   charge_efficiency:"Charging efficiency",
-  control_owner:"Activation",
+  control_owner:"Activation",resident_access:"Resident access",
   physical_commissioned:"Physical commissioning",
   control_entity:"Native Charger control switch",
   connected_entity:"Cable/connection sensor",
@@ -1354,6 +1356,7 @@ const MC_EDIT_BOOLEAN=new Set(["temporary","continuous_charging","maintain_soc_u
 const MC_EDIT_DATES=new Set(["ready_by","expires_at","earliest_start_at","expected_connection_at"]);
 const MC_EDIT_ENUM={
   control_owner:["external","multicharge"],
+  resident_access:["admin_only","ha_permissions"],
   mode:["Automatic","Solar","Economy","Ready By","Force Charge","Off"],
   plan_label_mode:["vehicle","charger","both"],
   plan_color_by:["vehicle","charger"],
@@ -1376,6 +1379,11 @@ for(const key of [
  "home_power_entity","grid_power_entity","site_power_entity","binding_entity"
 ])MC_EDIT_SOURCE_DOMAINS[key]=["sensor"];
 const MC_DAYS=["mon","tue","wed","thu","fri","sat","sun"];
+// Exact native entity fields; protective STOP remains administrator-only.
+const MC_CHARGE_FIELDS=Object.freeze({
+  manual_start:"start",manual_adjust:"start",manual_stop:"manual_stop",
+  auto:"auto",stop:"stop",pause:"pause",resume:"resume"
+});
 
 function mcAssetGoalText(a){
   if(a.requested_budget_amount!==undefined)
@@ -1463,8 +1471,18 @@ for(const [locale,labels] of Object.entries({
   de:["Geplante Ladekosten","Indikative Ladekosten"],
   es:["Coste de carga previsto","Coste de carga indicativo"]
 }))for(const [i,key] of ["Planned charging cost","Indicative charging cost"].entries())MC_TEXT[locale][key]=labels[i];
+for(const [locale,labels] of Object.entries({
+  nl:["Toegang bewoners","Alleen beheerders","Toegestaan via Home Assistant-rechten"],
+  fr:["Accès des résidents","Administrateurs uniquement","Autorisé par les permissions Home Assistant"],
+  da:["Beboeradgang","Kun administratorer","Tilladt via Home Assistant-rettigheder"],
+  nb:["Beboertilgang","Bare administratorer","Tillatt via Home Assistant-rettigheter"],
+  sv:["Boendeåtkomst","Endast administratörer","Tillåtet via Home Assistant-behörigheter"],
+  de:["Bewohnerzugriff","Nur Administratoren","Über Home Assistant-Berechtigungen erlaubt"],
+  es:["Acceso de residentes","Solo administradores","Permitido por permisos de Home Assistant"]
+}))for(const [i,key] of ["Resident access","Administrators only","Allowed by Home Assistant permissions"].entries())MC_TEXT[locale][key]=labels[i];
 function mcOwnerReadValue(value,field,timeZone){
   if(field==="control_owner")return mcTr(value==="multicharge"?"Active":"Inactive");
+  if(field==="resident_access")return mcTr(value==="ha_permissions"?"Allowed by Home Assistant permissions":"Administrators only");
   if(value===undefined||value===null||value==="")return mcTr("Not configured");
   if(field==="plan_label_mode")return mcTr(({vehicle:"Vehicle",charger:"Charger",both:"Vehicle + Charger"})[value]||value);
   if(field==="plan_color_by")return mcTr(({vehicle:"Vehicle",charger:"Charger"})[value]||value);
@@ -1558,6 +1576,33 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   canManage(){return this._hass?.user?.is_admin===true&&!this._error;}
   canEditSettings(){return this.canManage()&&Boolean(this._data)&&!this._data.configuration_managed_by_yaml;}
+  residentField(scope,id,field){
+    return !this._error&&Boolean(this._hass?.user?.id)&&
+      this._dataActor===this._hass.user.id&&
+      (this._data?.resident_controls?.[scope==="charger"?"chargers":"assets"]?.[id]||[]).includes(field);
+  }
+  canCharge(id,action){
+    if(this.canManage())return true;
+    const field=MC_CHARGE_FIELDS[action];
+    return action!=="stop"&&typeof field==="string"&&this.residentField("charger",id,field);
+  }
+  canEditDailyAsset(id,group){
+    if(this.canEditSettings())return true;
+    if(!this._data||this._data.configuration_managed_by_yaml)return false;
+    const fields=group==="goal"?["target_soc","requested_kwh","requested_duration_minutes","requested_budget_amount"]:
+      ["ready_by","ready_by_repeat",...MC_DAYS.map(day=>"ready_day_"+day)];
+    return fields.every(field=>this.residentField("asset",id,field));
+  }
+  canSaveDailyAsset(id,changes){
+    const map={target_soc:["target_soc"],requested_kwh:["requested_kwh"],
+      requested_duration_minutes:["requested_duration_minutes"],requested_budget_amount:["requested_budget_amount"],
+      requested_budget_currency:["requested_budget_amount"],ready_by:["ready_by"],ready_by_local:["ready_by"],
+      ready_by_repeat:["ready_by_repeat"],ready_by_weekdays:MC_DAYS.map(day=>"ready_day_"+day),
+      charging_windows:MC_DAYS.map(day=>"charging_window_"+day),earliest_start_at:["earliest_start_at"],
+      expected_connection_at:["expected_connection_at"]};
+    return !this._data?.configuration_managed_by_yaml&&Object.keys(changes).length>0&&
+      Object.keys(changes).every(key=>map[key]?.every(field=>this.residentField("asset",id,field)));
+  }
   restoreViewPreferences(hass){
     // Browser-only display choices: never persist commands, goals or sources.
     const id=hass?.user?.id;
@@ -1732,8 +1777,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._hass=value;
     this.restoreViewPreferences(value);
     if(this._detached)return;
-    if(this._pendingNative&&value?.states?.[this._pendingNative.entity]?.state===
-        this._pendingNative.expected){
+    if(this._pendingNative&&this.nativePreferenceConfirmed(this._pendingNative,value)){
       const pending=this._pendingNative;
       this._pendingNative=null;
       if(pending.editorKey&&this._editingField===pending.editorKey&&!this._unsavedInput)this._editingField="";
@@ -1748,12 +1792,12 @@ class RobotixMultiChargeCard extends HTMLElement {
       id=>before.states?.[id]!==value.states?.[id]):[];
     if(!showDisplay&&changedIds.some(id=>displayOnly.has(id)))this._displayRefreshPending=true;
     const changed=changedIds.some(id=>showDisplay||!displayOnly.has(id));
-    if(changed)this.scheduleSourceRefresh();
+    if(changed||(before&&before.user?.id!==value?.user?.id))this.scheduleSourceRefresh();
     else if(!this._loading&&(!this._last||Date.now()-this._last>60000))this.load();
     else if(this._data && before?.locale?.language!==value?.locale?.language)this.passiveRender();
   }
   historyIdentity(data){
-    return data?JSON.stringify([data.start,data.end,data.configuration_revision,data.history_revision,
+    return data?JSON.stringify([data.controller_id,data.timezone,data.start,data.end,data.configuration_revision,data.history_revision,
       Object.entries(data.active_sessions||{}).map(([uid,row])=>[uid,row.started_at,row.asset_id]).sort((a,b)=>a[0].localeCompare(b[0]))]):"";
   }
   mergeHistory(target,source){
@@ -1780,28 +1824,37 @@ class RobotixMultiChargeCard extends HTMLElement {
   requestHistory(cmd,key,epoch){
     if(this._historyPending||this._detached||!this._data)return;
     const identity=this.historyIdentity(this._data);
-    const token={identity,key,epoch};
+    const actor=this._hass?.user?.id;
+    const token={identity,key,epoch,actor};
     this._historyPending=token;
+    const sameScope=()=>!this._detached&&this._viewEpoch===epoch&&
+      this._historyPending===token&&this._hass?.user?.id===actor&&this._dataActor===actor&&
+      this.historyIdentity(this._data)===identity&&this._snapshotDay+"|"+this._queryScope===key&&
+      this._day+"|"+(this._tab==="Charging Plan"?this._filter:"")===key;
     const started=Date.now();
     void (async()=>{
+      let changed=false;
       try{
         const history=await this._hass.callWS({...cmd,include_history:true});
-        if(this._detached||this._viewEpoch!==epoch||this._historyPending!==token||
-           this.historyIdentity(this._data)!==identity||this.historyIdentity(history)!==identity||
-           this._snapshotDay+"|"+this._queryScope!==key)return;
+        if(!sameScope()||this.historyIdentity(history)!==identity)return;
         this.mergeHistory(this._data,history);
+        changed=true;
         this._historyKey=key;this._historyFetchedAt=Date.now();
         this._historyLastDuration=Date.now()-started;
       }catch(error){
-        if(!this._detached&&this._viewEpoch===epoch&&this.historyIdentity(this._data)===identity){
-          if(!this._data.history_snapshot_at)this._data.actual_history_quality="HISTORY_READ_FAILED";
+        if(sameScope()){
+          if(!this._data.history_snapshot_at){
+            this._data.actual_history_quality="HISTORY_READ_FAILED";
+            changed=true;
+          }
           this._historyKey=key;this._historyFetchedAt=Date.now();
         }
       }finally{
         if(this._historyPending===token)this._historyPending=null;
         if(!this._detached){
-          this.passiveRender();
-          if(this._snapshotDay+"|"+this._queryScope!==key||this.historyIdentity(this._data)!==identity)this.scheduleSourceRefresh();
+          if(changed)this.passiveRender();
+          if(this._snapshotDay+"|"+this._queryScope!==key||this.historyIdentity(this._data)!==identity||
+             this._hass?.user?.id!==actor||this._day+"|"+(this._tab==="Charging Plan"?this._filter:"")!==key)this.scheduleSourceRefresh();
         }
       }
     })();
@@ -1814,17 +1867,19 @@ class RobotixMultiChargeCard extends HTMLElement {
     const requestedDay=this._day,requestedFilter=this._filter,requestedTab=this._tab;
     // A personal plan filter must not hide other vehicles' status/history.
     const queryFilter=requestedTab==="Charging Plan"?requestedFilter:"";
+    const actor=this._hass?.user?.id;
+    const currentScope=()=>requestedDay===this._day&&
+      queryFilter===(this._tab==="Charging Plan"?this._filter:"")&&actor===this._hass?.user?.id;
     try {
       const historyKey=requestedDay+"|"+queryFilter;
       const wantsHistory=["Overview","Charging Plan","Chargeable Assets","Chargers"].includes(this._tab);
-      const beforeData=this._data;
+      const beforeData=this._data,beforeActor=this._dataActor;
       const cmd={type:"robotix_multicharge/get_plan",day:requestedDay,include_history:false};
       if(queryFilter.startsWith("charger:"))cmd.charger_id=queryFilter.slice(8);
       if(queryFilter.startsWith("asset:"))cmd.asset_id=queryFilter.slice(6);
       const nextData=await this._hass.callWS(cmd);
       if(epoch!==this._viewEpoch)return;
-      if(requestedDay!==this._day||
-          queryFilter!==(this._tab==="Charging Plan"?this._filter:"")){
+      if(!currentScope()){
         this._refreshPending=true;return;
       }
       this._error="";this._noEntry=false;
@@ -1838,7 +1893,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       }else if(!this.validViewFilter(this._filter,nextData.configuration)){
         this._filter="";this.rememberViewPreferences();this._refreshPending=true;
       }
-      if(beforeData&&this._historyKey===historyKey&&this.historyIdentity(beforeData)===this.historyIdentity(nextData)&&
+      if(beforeData&&beforeActor===actor&&this._historyKey===historyKey&&this.historyIdentity(beforeData)===this.historyIdentity(nextData)&&
           !["NOT_REQUESTED","HISTORY_LOADING"].includes(beforeData.actual_history_quality)&&nextData.actual_history_quality==="NOT_REQUESTED"){
         this.mergeHistory(nextData,beforeData);
       }else if(wantsHistory&&nextData.actual_history_quality==="NOT_REQUESTED"){
@@ -1860,7 +1915,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       const assetIds=new Set((nextData.configuration?.assets||[]).map(a=>a.id));
       for(const [drafts,ids] of [[this._manualDrafts,chargerIds],[this._goalDrafts,assetIds],[this._calendarDrafts,assetIds],[this._batteryDrafts,assetIds]])
         for(const id of Object.keys(drafts))if(!ids.has(id))delete drafts[id];
+      this._dataActor=actor;
       this._data=nextData;
+      this.reconcileNativeCommandFeedback(nextData);
       this._queryScope=queryFilter;
       this._snapshotDay=requestedDay;
       if(wantsHistory&&(nextData.actual_history_quality==="HISTORY_LOADING"||this._historyKey!==historyKey||Date.now()-this._historyFetchedAt>=30000))this.requestHistory(cmd,historyKey,epoch);
@@ -1909,6 +1966,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this._last=Date.now();
     }catch(error){
       if(epoch!==this._viewEpoch)return;
+      if(!currentScope()){this._refreshPending=true;return;}
       this._error=error && (error.message||error.code) ? String(error.message||error.code) : "Read access unavailable";
       this._noEntry=this._error.includes("NO_CONFIG_ENTRY");
       if(this._noEntry)this._data=null;
@@ -1936,8 +1994,61 @@ class RobotixMultiChargeCard extends HTMLElement {
     return ["stop","manual_stop"].includes(action)?
       pending.some(row=>["stop","manual_stop"].includes(row.action)):pending.length>0;
   }
+  reconcileNativeCommandFeedback(data){
+    for(const [charger,waiting] of Object.entries(this._commandFeedback)){
+      const receipt=data?.command_outcomes?.[charger];
+      const scoped=Boolean(data?.controller_id&&data?.configuration_revision)&&
+        receipt?.charger_id===charger&&receipt.controller_id===data.controller_id&&
+        receipt.configuration_revision===data.configuration_revision;
+      if(waiting.status==="execution_unknown"){
+        const recovery=data?.command_capabilities?.[charger]?.recovery_required;
+        const recoveryScoped=scoped&&Boolean(receipt.request_id);
+        if(recovery===true&&recoveryScoped&&!waiting.recoveryScope){
+          waiting.recoveryScope={controller:receipt.controller_id,revision:receipt.configuration_revision,request:receipt.request_id};
+        }else if(recovery===false&&recoveryScoped&&waiting.recoveryScope&&
+                 waiting.recoveryScope.controller===receipt.controller_id&&waiting.recoveryScope.revision===receipt.configuration_revision&&
+                 waiting.recoveryScope.request!==receipt.request_id&&receipt.status==="confirmed"&&["stop","pause"].includes(receipt.action)){
+          // A subsequent recovery receipt supersedes the stale local alert.
+          // It does not retroactively confirm the original failed request.
+          delete this._commandFeedback[charger];
+        }
+        continue;
+      }
+      if(waiting.status!=="accepted_unconfirmed"||!waiting.ha_context_id)continue;
+      if(scoped&&receipt.ha_context_id===waiting.ha_context_id&&
+         receipt.controller_id===waiting.controller_id&&
+         receipt.configuration_revision===waiting.configuration_revision&&
+         ["confirmed","rejected","execution_unknown"].includes(receipt.status)){
+        this._commandFeedback[charger]=receipt;
+        if(receipt.status==="confirmed"){
+          if(this._manualEditor===charger)this._manualEditor="";
+          delete this._manualDrafts[charger];
+        }
+      }else if(Date.now()-waiting.requestedAt>=15000){
+        // A superseded or missing receipt is not a successful physical action.
+        this._commandFeedback[charger]={status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
+      }
+    }
+  }
+  nativeCommandEntity(charger,action){
+    const field=MC_CHARGE_FIELDS[action];
+    const entity=field&&this.ownerEntity("charger",charger,field);
+    return typeof entity==="string"&&entity.startsWith("button.")?entity:null;
+  }
   async command(charger,action,manualRequest=null){
-    if(this.commandBusy(charger,action)||!this._hass||!this.canManage())return;
+    if(this.commandBusy(charger,action)||!this._hass||!this.canCharge(charger,action))return;
+    // Ordinary controls use the exact native owning Charger device.
+    // A structured one-off request remains a single authorized transaction.
+    const native=manualRequest===null&&["manual_start","manual_stop","auto","stop","pause","resume"].includes(action);
+    const structured=manualRequest!==null&&["manual_start","manual_adjust"].includes(action);
+    const entity=this.nativeCommandEntity(charger,action);
+    const revision=this._data?.configuration_revision;
+    const controller=this._data?.controller_id;
+    if(!entity||(!native&&!structured)||(native&&typeof this._hass.callService!=="function")||
+       (structured&&(!revision||typeof this._hass.callWS!=="function"))){
+      this._commandFeedback[charger]={status:"rejected",reason:"SOURCE_NOT_SELECTED"};
+      this.passiveRender();return;
+    }
     const token={action};
     const pending=this._commandPending[charger]||(this._commandPending[charger]=[]);
     pending.push(token);this._latestCommand[charger]=token;
@@ -1945,14 +2056,32 @@ class RobotixMultiChargeCard extends HTMLElement {
     const submittedManualEditor=this._manualEditor===charger&&["manual_start","manual_adjust","manual_stop","auto"].includes(action);
     this.passiveRender();
     try {
-      const request={type:"robotix_multicharge/command",charger_id:charger,action};
-      if(manualRequest)Object.assign(request,manualRequest);
-      // STOP is a new explicit user action, never automatically replayed.
-      // It must remain available independently of the retry registry.
-      const epoch=this._data?.command_request_epoch;
-      if(!["stop","manual_stop","pause"].includes(action)&&typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
-        request.request_id=epoch?"mc1:"+epoch+":"+crypto.randomUUID():crypto.randomUUID();
-      const outcome=await this._hass.callWS(request);
+      let outcome;
+      if(native){
+        // A native HA service acknowledgement is not itself physical proof.
+        // Match the exact HA context against the existing owner receipt.
+        const response=await this._hass.callService("button","press",{entity_id:entity});
+        const ha_context_id=response?.context?.id;
+        outcome=typeof ha_context_id==="string"&&ha_context_id?
+          {status:"accepted_unconfirmed",reason:"Pending",ha_context_id,
+            controller_id:controller,configuration_revision:revision,requestedAt:Date.now()}:
+          {status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
+      }else{
+        // HA's native response-bearing entity action retains the full atomic
+        // one-off intent and exact session identity, without a custom WS route.
+        const service_data={...manualRequest,action,expected_revision:revision};
+        const epoch=this._data?.command_request_epoch;
+        if(typeof crypto!=="undefined"&&typeof crypto.randomUUID==="function")
+          service_data.request_id=epoch?"mc1:"+epoch+":"+crypto.randomUUID():crypto.randomUUID();
+        const reply=await this._hass.callWS({type:"call_service",domain:"robotix_multicharge",
+          service:"charging_action",target:{entity_id:entity},service_data,return_response:true});
+        const receipt=reply?.response;
+        outcome=receipt&&reply?.context?.id&&receipt.ha_context_id===reply.context.id&&
+          receipt.charger_id===charger&&receipt.controller_id===controller&&
+          (receipt.configuration_revision===revision||(receipt.status==="rejected"&&receipt.reason==="STALE_SETTINGS_REFRESH"))&&
+          ["confirmed","rejected","execution_unknown"].includes(receipt.status)?
+          receipt:{status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
+      }
       // A late response from the preempted action cannot overwrite STOP.
       if(this._latestCommand[charger]===token){
         this._commandFeedback[charger]=outcome;
@@ -1961,17 +2090,15 @@ class RobotixMultiChargeCard extends HTMLElement {
           delete this._manualDrafts[charger];
         }
       }
-      if(outcome.status==="confirmed"){
-        this._last=0;
-        if(this._loading)this._refreshPending=true;else await this.load();
-      }
+      if(native)this.reconcileNativeCommandFeedback(this._data);
+      await this.refreshCommandEvidence();
     }catch(error){
       const retryBoundary=/REQUEST_EPOCH_EXPIRED|REQUEST_RETRY_CAPACITY/.test(String(error?.message||error));
       if(this._latestCommand[charger]===token)this._commandFeedback[charger]={
-        status:"rejected",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
+        status:retryBoundary?"rejected":"execution_unknown",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
       };
       // Refresh evidence only. Never automatically dispatch a new identity.
-      if(retryBoundary){this._last=0;if(this._loading)this._refreshPending=true;else await this.load();}
+      await this.refreshCommandEvidence();
     }finally{
       const index=pending.indexOf(token);if(index>=0)pending.splice(index,1);
       if(!pending.length){delete this._commandPending[charger];delete this._latestCommand[charger];}
@@ -1979,10 +2106,16 @@ class RobotixMultiChargeCard extends HTMLElement {
       else this.passiveRender();
     }
   }
+  async refreshCommandEvidence(){
+    this._last=0;
+    if(this._loading)this._refreshPending=true;
+    else await this.load();
+  }
   settingsRevision(){return this._data?.saved_configuration_revision||this._data?.configuration_revision;}
   savedConfig(){return this._data?.saved_configuration||this._data?.configuration;}
   async saveSettings(scope,targetId,changes,action,structural=false,expectedRevision=this.settingsRevision(),errorTarget=null){
-    if(this._settingsBusy||this._pendingSettings||!this._hass||!this._data||!this.canEditSettings())return;
+    if(this._settingsBusy||this._pendingSettings||!this._hass||!this._data||
+       !(this.canEditSettings()||scope==="asset"&&(action||"save")==="save"&&!structural&&this.canSaveDailyAsset(targetId,changes)))return;
     const preserveDraft=this.editingInProgress();
     if(expectedRevision!==this.settingsRevision()){
       this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
@@ -2059,7 +2192,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     // a JSON document, separate settings store or native HA Options detour.
     // Optional Asset policy fields use the authoritative effective defaults
     // already published by the runtime; opening a form never persists them.
-    const prior=record[field]??(scope==="asset"?this._data?.asset_policy_defaults?.[field]:undefined);
+    const prior=record[field]??(field==="resident_access"?"admin_only":scope==="asset"?this._data?.asset_policy_defaults?.[field]:undefined);
     if(field==="phase_limits_a"||field==="ready_by_weekdays"||
        field==="charging_windows"){
       const inputs={};
@@ -2174,7 +2307,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     else options=MC_EDIT_ENUM[field]||null;
     if(MC_EDIT_BOOLEAN.has(field))options=prior===undefined?["","true","false"]:["true","false"];
     if(options){
-      const captions={plan_label_mode:{vehicle:"Vehicle",charger:"Charger",both:"Vehicle + Charger"},plan_color_by:{vehicle:"Vehicle",charger:"Charger"},show_indicative_forecast:{true:"Show (not reserved)",false:"Hide"},solar_source_kind:{none:"Not configured",intervals:"Qualified Solar intervals",grid_export:"Measured grid export",direct_surplus:"Measured solar surplus"},grid_power_direction:{import_positive:"Import is positive",export_positive:"Export is positive"}};
+      const captions={resident_access:{admin_only:"Administrators only",ha_permissions:"Allowed by Home Assistant permissions"},plan_label_mode:{vehicle:"Vehicle",charger:"Charger",both:"Vehicle + Charger"},plan_color_by:{vehicle:"Vehicle",charger:"Charger"},show_indicative_forecast:{true:"Show (not reserved)",false:"Hide"},solar_source_kind:{none:"Not configured",intervals:"Qualified Solar intervals",grid_export:"Measured grid export",direct_surplus:"Measured solar surplus"},grid_power_direction:{import_positive:"Import is positive",export_positive:"Export is positive"}};
       const pairs=options.map(key=>[key,field==="control_owner"?(key==="multicharge"?mcTr("Active"):mcTr("Inactive")):
         MC_EDIT_BOOLEAN.has(field)&&field!=="show_indicative_forecast"?mcTr(key==="true"?"Yes":key==="false"?"No":"Not configured"):
         field==="asset"||field==="dedicated_asset_id"?((this._data?.configuration?.assets||[]).find(row=>row.id===key)?.name||key||mcTr("No vehicle")):
@@ -2297,6 +2430,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       scope==="asset"?prefs.assets?.[uid]:prefs.chargers?.[uid];
     return group?.[field]||null;
   }
+  nativePreferenceConfirmed(pending,hass=this._hass){
+    const state=hass?.states?.[pending.entity];
+    if(!state||state.state!==pending.expected)return false;
+    if(!Object.hasOwn(pending,"assetId"))return true;
+    const ids=state.attributes?.asset_ids_by_option;
+    return Boolean(ids&&Object.hasOwn(ids,state.state)&&ids[state.state]===pending.assetId);
+  }
   async nativeSelect(scope,uid,field,option,errorTarget=null){
     const entity=this.ownerEntity(scope,uid,field);
     if(!this.canEditSettings()||!entity||!this._hass?.callService){
@@ -2309,13 +2449,23 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!preserveDraft)this.render();
     try{
       const expected=field==="mode"?MC_MODE_SELECT[option]||option:option;
+      const isAssignment=scope==="charger"&&field==="asset";
+      const pending={entity,expected,editorKey:isAssignment?"charger:"+uid+":asset":null};
+      if(isAssignment){
+        const nativeIds=this._hass?.states?.[entity]?.attributes?.asset_ids_by_option;
+        const ids=this._data?.asset_selection_options||nativeIds;
+        if(!ids||!Object.hasOwn(ids,expected)||
+           (nativeIds&&(!Object.hasOwn(nativeIds,expected)||nativeIds[expected]!==ids[expected])))
+          throw Error("Settings changed; refresh and retry");
+        pending.assetId=ids[expected];
+      }
       await this._hass.callService("select","select_option",{
         entity_id:entity,option:expected
       });
-      this._pendingNative={entity,expected,editorKey:scope==="charger"&&field==="asset"?"charger:"+uid+":asset":null};
+      this._pendingNative=pending;
       this._last=0;
       await this.load();
-      if(this._hass?.states?.[entity]?.state===expected){
+      if(this.nativePreferenceConfirmed(pending)){
         this._pendingNative=null;
         this._settingsFeedback={status:"confirmed",message:"Saved"};
       }else{
@@ -2327,7 +2477,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   async nativeText(scope,uid,field,value){
     const entity=this.ownerEntity(scope,uid,field);
-    if(!this.canEditSettings()||!entity||!this._hass?.callService||this._settingsBusy)
+    if(!(this.canEditSettings()||scope==="asset"&&field.startsWith("charging_window_")&&this.residentField(scope,uid,field))||!entity||!this._hass?.callService||this._settingsBusy)
       return;
     const preserveDraft=this._unsavedInput;
     this._settingsBusy=true;
@@ -2447,7 +2597,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     container.append(row);
   }
   nativeRepeatEditor(container,asset){
-    if(!this.canEditSettings())return;
+    if(!this.canEditDailyAsset(asset.id,"schedule"))return;
     const zone=this._data?.timezone||"UTC";
     const parts=instant=>Object.fromEntries(new Intl.DateTimeFormat("en-CA",{
       timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit",
@@ -2572,7 +2722,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const panel=mcEl("div","details");
     for(const [day,label] of Object.entries(MC_DAY_NAMES)){
       const field="charging_window_"+day;
-      if(!this.ownerEntity("asset",asset.id,field))continue;
+      if(!this.ownerEntity("asset",asset.id,field)||!(this.canEditSettings()||this.residentField("asset",asset.id,field)))continue;
       const window=asset.charging_windows?.[day];
       const enabled=this.field(panel,mcTr(label),
         window?"on":"off",null,[
@@ -3289,26 +3439,20 @@ class RobotixMultiChargeCard extends HTMLElement {
     select.setAttribute("data-quick-assignment",charger.id);
     select.setAttribute("aria-label",mcTr("Selected vehicle")+" · "+charger.name);
     const assets=this._data?.configuration?.assets||[];
-    const names=new Map();
-    assets.forEach(a=>names.set(a.name,(names.get(a.name)||0)+1));
-    const display=a=>names.get(a.name)>1?
-      a.name+" ("+a.id+")":a.name;
-    // HA Entity supplies the canonical choices. Source-derived names are
-    // only a cold-start display fallback, never a second assignment writer.
     const state=entity?this._hass?.states?.[entity]:null;
-    const nativeOptions=state?.attributes?.options;
-    const options=Array.isArray(nativeOptions)&&nativeOptions.length?
-      nativeOptions:["none",...assets.map(display)];
+    // Native entity and read-only plan project the SAME owner mapping.
+    const mapping=this._data?.asset_selection_options||state?.attributes?.asset_ids_by_option;
+    const options=mapping?Object.keys(mapping):[];
     const selected=assets.find(a=>a.id===charger.asset);
-    const expected=selected?display(selected):"none";
-    const current=options.includes(state?.state)?state.state:expected;
+    const expected=options.find(label=>mapping[label]===(charger.asset||null));
+    const current=expected??selected?.name??"none";
     for(const option of options){
       const item=mcEl("option","",option==="none"?
         mcTr("No vehicle"):option);
       item.value=option;select.append(item);
     }
     select.value=options.includes(current)?current:"none";
-    select.disabled=!this.canEditSettings()||!entity||this._settingsBusy;
+    select.disabled=!this.canEditSettings()||!entity||!mapping||this._settingsBusy;
     const wrap=mcEl("div","quick-assignment");
     const label=mcEl("label","",mcTr("Selected vehicle"));
     const id="mc-vehicle-"+charger.id.replace(/[^a-z0-9_-]/gi,"-");
@@ -3322,6 +3466,12 @@ class RobotixMultiChargeCard extends HTMLElement {
         select.disabled=true;
         wrap.append(mcEl("p","pending small",mcTr("Awaiting native state")),mcButton("Close",close));
       }else this.stageNativeEdit(wrap,[select],async()=>{
+        const liveMap=this._data?.asset_selection_options||this._hass?.states?.[entity]?.attributes?.asset_ids_by_option;
+        if(!mapping||!liveMap||!Object.hasOwn(mapping,select.value)||!Object.hasOwn(liveMap,select.value)||
+           mapping[select.value]!==liveMap[select.value]){
+          this._settingsFeedback={status:"rejected",message:"Settings changed; refresh and retry"};
+          this.showEditError(wrap);return;
+        }
         await this.nativeSelect("charger",charger.id,"asset",select.value,wrap);
         if(this._settingsFeedback?.status==="confirmed")close();
       },!select.disabled,close);
@@ -3697,8 +3847,14 @@ class RobotixMultiChargeCard extends HTMLElement {
       const planning=mcEl("div","topic-actions planning-controls");
       this.assetPlanControls(planning,controls,asset);result.append(planning);
       if(controls.children.length)foldBody.append(controls);
-    }else if(missingSoc&&sourceAsset.soc_entity)
-      mcPair(foldBody,mcTr(MC_OWNER_NAMES.soc_entity),mcEntityReference(sourceAsset.soc_entity));
+    }else{
+      const controls=mcEl("div","configuration-rows"),planning=mcEl("div","topic-actions planning-controls");
+      this.assetPlanControls(planning,controls,asset);
+      if(planning.children.length)result.append(planning);
+      if(controls.children.length)foldBody.append(controls);
+      if(missingSoc&&sourceAsset.soc_entity)
+        mcPair(foldBody,mcTr(MC_OWNER_NAMES.soc_entity),mcEntityReference(sourceAsset.soc_entity));
+    }
     const tariffDetails=mcEl("div");foldBody.append(tariffDetails);
     const socGoal=asset.target_soc!==undefined&&
       ["requested_kwh","requested_duration_minutes","requested_budget_amount"].every(k=>asset[k]==null);
@@ -3840,7 +3996,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       kind==="energy"?asset.requested_kwh:asset.target_soc;
     const stored=this._goalDrafts[asset.id];
     const draft=stored||{mode:kind,value:original===undefined?"":String(original),revision:this.settingsRevision()};
-    if(!this.canEditSettings())return;
+    if(!this.canEditDailyAsset(asset.id,"goal"))return;
     const form=mcEl("section","quick-goal");
     form.append(mcEl("h4","",mcTr("Set charging goal")));
     const controls=mcEl("div","goal-controls");
@@ -3900,7 +4056,8 @@ class RobotixMultiChargeCard extends HTMLElement {
     card.append(form);
   }
   assetPlanControls(actions,editorTarget,asset){
-    if(!this.canEditSettings())return;
+    const canGoal=this.canEditDailyAsset(asset.id,"goal"),canSchedule=this.canEditDailyAsset(asset.id,"schedule");
+    if(!canGoal&&!canSchedule)return;
     const toggle=kind=>{
       if(this._unsavedInput||this._settingsBusy||this._pendingSettings)return;
       this._goalEditor=kind==="goal"&&this._goalEditor!==asset.id?asset.id:"";
@@ -3911,9 +4068,10 @@ class RobotixMultiChargeCard extends HTMLElement {
     const goal=mcButton("Set charging goal",()=>toggle("goal"));
     const schedule=mcButton(this._scheduleEditor===asset.id?"Hide charging schedule":"Schedule charging",()=>toggle("schedule"));
     goal.disabled=this._settingsBusy;schedule.disabled=this._settingsBusy;
-    actions.append(goal,schedule);
-    if(this._goalEditor===asset.id)this.assetGoalEditor(editorTarget,asset);
-    if(this._scheduleEditor===asset.id){
+    if(canGoal)actions.append(goal);
+    if(canSchedule)actions.append(schedule);
+    if(canGoal&&this._goalEditor===asset.id)this.assetGoalEditor(editorTarget,asset);
+    if(canSchedule&&this._scheduleEditor===asset.id){
       const schedulePanel=mcEl("div","details schedule-editor");
       schedulePanel.append(mcEl("h4","",mcTr("When should the vehicle be ready?")));
       this.nativeRepeatEditor(schedulePanel,asset);editorTarget.append(schedulePanel);
@@ -3922,7 +4080,7 @@ class RobotixMultiChargeCard extends HTMLElement {
   assetDailyActions(card,a,charger,chargers,showPlan,assignment,assessed=false){
     const block=mcEl("div","topic-quick");
     const controls=mcEl("div","topic-actions charge-controls");
-    if(charger&&this.canManage())this.chargingQuickActions(controls,charger,a.id);
+    if(charger)this.chargingQuickActions(controls,charger,a.id);
     if(controls.children.length)block.append(controls);
     const planning=mcEl("div","topic-actions planning-controls");
     const editors=mcEl("div");
@@ -3941,24 +4099,25 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(editors.children.length)card.append(editors);
   }
   chargingQuickActions(controls,charger,assetId=null){
-    if(!this.canManage())return;
+    if(!["manual_start","manual_stop","auto"].some(action=>this.canCharge(charger.id,action)))return;
     const actions=[["Start charging","manual_start"],["Stop charging","manual_stop"],["Auto","auto"]];
     const buttons=actions.map(([label,action])=>{
       const button=mcButton(label,()=>{
-        if(button.disabled||!this.liveCharger(charger,assetId)||!this.canManage())return;
+        if(button.disabled||!this.liveCharger(charger,assetId)||!this.canCharge(charger.id,action))return;
         this.command(charger.id,action);
       });
       button.setAttribute("data-mc-live-command",action);controls.append(button);return button;
     });
     this.liveUpdate(()=>{
       const current=this.liveCharger(charger,assetId),capability=this._data.command_capabilities?.[charger.id]||{};
-      const unavailable=!current||!this.canManage()||current.control_owner==="external";
+      const unavailable=!current||current.control_owner==="external";
       const reason=capability.resident_default_reason||"SOURCE_NOT_SELECTED";
       const [start,stop,auto]=buttons;
-      start.disabled=unavailable||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
+      start.disabled=unavailable||!this.canCharge(charger.id,"manual_start")||!this.nativeCommandEntity(charger.id,"manual_start")||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
       start.title=reason!=="READY"?mcReason(reason):"";
-      stop.disabled=unavailable||this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed;
-      auto.disabled=unavailable||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
+      stop.disabled=unavailable||!this.canCharge(charger.id,"manual_stop")||!this.nativeCommandEntity(charger.id,"manual_stop")||this.commandBusy(charger.id,"manual_stop")||!(capability.stop_request_allowed??capability.stop_allowed);
+      stop.title=capability.stop_allowed?"":mcReason(capability.control_source_reason||"NATIVE_SWITCH_UNAVAILABLE");
+      auto.disabled=unavailable||!this.canCharge(charger.id,"auto")||!this.nativeCommandEntity(charger.id,"auto")||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
         (capability.automation_enabled===true&&!capability.resident_manual_active)||capability.control_mode==="Automatic"&&!capability.resident_manual_active;
       const active=Boolean(this._data.active_sessions?.[charger.id])||this._data.charger_states?.[charger.id]?.operational_status?.status==="charging";
       start.setAttribute("data-primary-action",String(!active&&!start.disabled));
@@ -3975,9 +4134,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       const bad=["rejected","execution_unknown"].includes(outcome?.status);
       const pending=["requested","accepted_unconfirmed"].includes(outcome?.status);
       const changed=!this.liveCharger(charger,assetId);
-      status.hidden=!bad&&!pending&&!changed;
-      status.className="small command-feedback"+(bad||changed?" error":pending?" pending":"");
-      status.textContent=changed?mcTr("Settings changed; refresh and retry"):bad?mcReason(outcome.reason):pending?mcTr("Pending"):"";
+      const cap=this._data.command_capabilities?.[charger.id]||{};
+      const recovery=cap.recovery_required===true;
+      status.hidden=!bad&&!pending&&!changed&&!recovery;
+      status.className="small command-feedback"+(bad||changed?" error":pending||recovery?" pending":"");
+      status.textContent=changed?mcTr("Settings changed; refresh and retry"):recovery?mcReason("PREVIOUS_COMMAND_UNCONFIRMED"):bad?mcReason(outcome.reason):pending?mcTr("Pending"):"";
       status.setAttribute("role",bad||changed?"alert":"status");
     });
   }
@@ -4008,7 +4169,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         mcPair(summary,mcTr("Session power limit (kW)"),Number.isFinite(kw)&&kw>0?kw.toFixed(2)+" kW":freshSession.target_current_a+" A");
       }
     });
-    if((!session||adjusting)&&this.canManage()&&charger.control_owner!=="external"){
+    if((!session||adjusting)&&this.canCharge(charger.id,adjusting?"manual_adjust":"manual_start")&&charger.control_owner!=="external"){
       // Explicit optional pre-start intent remains available; ordinary Start
       // uses the backend-owned default without a form.
       const options=mcButton(adjusting?"Adjust charging":"Charging options",()=>{
@@ -4022,7 +4183,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       this.liveUpdate(()=>{
         const fresh=this._data.command_capabilities?.[charger.id]||{},active=this._data.active_sessions?.[charger.id];
         const current=this.liveCharger(charger,assetId);
-        options.disabled=!current||!this.canManage()||current.control_owner==="external"||Boolean(active?.resident_override)!==adjusting||Boolean(active&&!active.resident_override)||this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!fresh.resident_adjust_allowed);
+        options.disabled=!current||!this.canCharge(charger.id,adjusting?"manual_adjust":"manual_start")||current.control_owner==="external"||Boolean(active?.resident_override)!==adjusting||Boolean(active&&!active.resident_override)||this.commandBusy(charger.id,adjusting?"manual_adjust":"manual_start")||(adjusting&&!fresh.resident_adjust_allowed);
         // A qualified alternative is an invitation to choose a goal, not
         // permission to silently replace the backend's default START intent.
         const alternativeReady = !adjusting && !active && !options.disabled &&
@@ -4032,7 +4193,7 @@ class RobotixMultiChargeCard extends HTMLElement {
         note.textContent=note.hidden?"":mcTr("Start unavailable")+" · "+mcReason(fresh.resident_default_reason);
       });
     }
-    if((session&&!adjusting)||this._manualEditor!==charger.id||!this.canManage()||charger.control_owner==="external")return;
+    if((session&&!adjusting)||this._manualEditor!==charger.id||!this.canCharge(charger.id,adjusting?"manual_adjust":"manual_start")||charger.control_owner==="external")return;
     card.className+=" expanded";
     const editor=mcEl("section","manual-editor quick-goal");
     editor.append(mcEl("h4","",mcTr(adjusting?"Adjust charging":"Manual charging")),
@@ -4088,7 +4249,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const sameOwner=()=>this._data?.configuration?.chargers?.some(c=>c.id===charger.id&&c.asset===charger.asset&&c.control_owner!=="external");
     const action=adjusting?"manual_adjust":"manual_start";
     const sameSession=()=>!adjusting||this._data?.active_sessions?.[charger.id]?.started_at===draft.sessionStartedAt;
-    const allowed=()=>this.canManage()&&sameOwner()&&sameSession()&&(adjusting?live().resident_adjust_allowed===true:live().resident_start_allowed===true)&&reason()==="READY"&&!this.commandBusy(charger.id,action);
+    const allowed=()=>this.canCharge(charger.id,action)&&Boolean(this.nativeCommandEntity(charger.id,action)&&this._data?.configuration_revision)&&sameOwner()&&sameSession()&&(adjusting?live().resident_adjust_allowed===true:live().resident_start_allowed===true)&&reason()==="READY"&&!this.commandBusy(charger.id,action);
     const submit=mcButton(adjusting?"Apply charging adjustment":"Start manual charging",()=>{const req=payload();if(req&&allowed())this.command(charger.id,action,req);});
     const feedback=mcEl("p","muted small");
     const update=()=>{submit.disabled=!allowed()||payload()===null;feedback.textContent=!sameOwner()||!sameSession()?mcTr("Configuration changed; reopen manual charging"):reason()==="READY"?"":mcReason(reason());};

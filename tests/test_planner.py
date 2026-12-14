@@ -53,6 +53,22 @@ def demand(i, kwh=1.0, priority=1, deadline=None):
 
 
 class PlannerTests(unittest.TestCase):
+    def test_saved_asset_occurrence_uses_same_calendar_and_one_off_semantics(self):
+        from multicharge_plan_test.planner import resolve_asset_ready_by
+        zone = "Europe/Brussels"
+        anchor = NOW + timedelta(hours=2)
+        self.assertEqual(resolve_asset_ready_by({}, NOW, None), (None, "ONE_OFF"))
+        self.assertEqual(resolve_asset_ready_by({"ready_by": anchor.isoformat()}, NOW, None),
+                         (anchor, "ONE_OFF"))
+        for repeat in ("daily", "weekly", "specific_days"):
+            asset = {"ready_by_repeat": repeat, "ready_by": anchor.isoformat(),
+                     "ready_by_weekdays": {"mon": "06:00"}}
+            self.assertEqual(resolve_asset_ready_by(asset, NOW, zone),
+                             resolve_recurring_ready_by(anchor, NOW, repeat, zone,
+                                                        asset["ready_by_weekdays"]))
+        with self.assertRaises(ValueError):
+            resolve_asset_ready_by({"ready_by_repeat": "daily"}, NOW, zone)
+
     def test_alternative_selection_keeps_service_currency_and_ownership(self):
         quarter = timedelta(minutes=15)
         request = demand(0, kwh=2)

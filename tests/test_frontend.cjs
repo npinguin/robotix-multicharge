@@ -230,6 +230,7 @@ const fixture={
   },
   live:{active_chargers:1,connected_chargers:1,charging_chargers:1,actual_power_kw:2.3},
   plan_palette:{pink:"#B05D81",green:"#32816E",blue:"#3779B9"},
+  asset_selection_options:{none:null,"Family car":"car"},
   preference_entities:{
     controller:{name:"text.site_name",mode:"select.site_mode",
                 max_parallel:"number.site_parallel",max_power_kw:"number.site_kw",
@@ -239,7 +240,7 @@ const fixture={
     assets:{car:{plan_color:"select.car_color",target_soc:"number.car_target",
                  ready_by:"datetime.car_ready_by",ready_by_repeat:"select.car_repeat",
                  priority:"number.car_priority"}},
-    chargers:{drive:{plan_color:"select.drive_color",asset:"select.drive_vehicle"}}
+    chargers:{drive:{plan_color:"select.drive_color",asset:"select.drive_vehicle",start:"button.registered_drive_start",manual_stop:"button.registered_drive_stop",auto:"button.registered_drive_auto"}}
   },
   observations:{
     assets:{car:{soc:{quality:"ok",value:20,reason:"OK"}}},
@@ -314,21 +315,76 @@ function content(node){
 async function main(){
   // Pending UI readback is not a cross-charger lock. STOP can preempt
   // its own START too; duplicate STOP and late START feedback are guarded.
+  const permissionsCard=new Card();
+  permissionsCard._hass={user:{id:"resident",is_admin:false}};
+  permissionsCard._dataActor="resident";
+  permissionsCard._data={resident_controls:{chargers:{a:["start","manual_stop","auto","pause","resume","stop"]}}};
+  for(const action of ["manual_start","manual_adjust","manual_stop","auto","pause","resume"])
+    assert.equal(permissionsCard.canCharge("a",action),true);
+  assert.equal(permissionsCard.canCharge("a","stop"),false,"Protective STOP remains administrator-only");
+  assert.equal(permissionsCard.canCharge("a","unknown"),false);
+  assert.equal(permissionsCard.canCharge("b","manual_start"),false);
+
   const concurrent=new Card(), pendingCommands=[];
   concurrent.render=()=>{};concurrent.load=async()=>{};
-  concurrent._hass={user:{is_admin:true},callWS:req=>new Promise(resolve=>pendingCommands.push({req,resolve}))};
+  concurrent._data={controller_id:"site",configuration_revision:"concurrent-revision",preference_entities:{chargers:{a:{start:"button.registered_a_start",manual_stop:"button.registered_a_stop"},b:{manual_stop:"button.registered_b_stop"}}}};
+  concurrent._hass={user:{is_admin:true},
+    callWS:req=>new Promise(resolve=>pendingCommands.push({req,resolve})),
+    callService:(domain,service,args)=>new Promise(resolve=>pendingCommands.push({req:{domain,service,...args},resolve}))};
   const starting=concurrent.command("a","manual_start",{duration_minutes:30});
   const otherStop=concurrent.command("b","manual_stop");
   const ownStop=concurrent.command("a","manual_stop");
   await concurrent.command("a","manual_stop");
   await concurrent.command("a","manual_start",{duration_minutes:30});
-  assert.deepEqual(pendingCommands.map(x=>[x.req.charger_id,x.req.action]),[["a","manual_start"],["b","manual_stop"],["a","manual_stop"]]);
-  pendingCommands[2].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await ownStop;
+  assert.deepEqual(pendingCommands.map(x=>x.req.entity_id||x.req.target?.entity_id),["button.registered_a_start","button.registered_b_stop","button.registered_a_stop"]);
+  assert.equal(pendingCommands[0].req.type,"call_service");
+  assert.equal(pendingCommands[0].req.service,"charging_action");
+  assert.equal(pendingCommands[0].req.service_data.expected_revision,"concurrent-revision");
+  assert.deepEqual(pendingCommands[2].req,{domain:"button",service:"press",entity_id:"button.registered_a_stop"});
+  concurrent._data.command_outcomes={a:{charger_id:"a",controller_id:"site",configuration_revision:"concurrent-revision",ha_context_id:"ctx-a-stop",status:"confirmed",reason:"STOP_CONFIRMED"}};
+  pendingCommands[2].resolve({context:{id:"ctx-a-stop"}});await ownStop;
   assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED");
-  pendingCommands[0].resolve({status:"rejected",reason:"START_PREEMPTED"});await starting;
+  pendingCommands[0].resolve({context:{id:"ctx-start"},response:{charger_id:"a",controller_id:"site",configuration_revision:"concurrent-revision",ha_context_id:"ctx-start",status:"rejected",reason:"START_PREEMPTED"}});await starting;
   assert.equal(concurrent._commandFeedback.a.reason,"STOP_CONFIRMED","late START must not overwrite newer STOP");
-  pendingCommands[1].resolve({status:"confirmed",reason:"STOP_CONFIRMED"});await otherStop;
+  pendingCommands[1].resolve({context:{id:"ctx-b-stop"}});await otherStop;
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Service acknowledgement without exact receipt is not physical proof");
+  concurrent.reconcileNativeCommandFeedback({command_outcomes:{b:{charger_id:"b",ha_context_id:"wrong-context",status:"confirmed"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","An unrelated native receipt cannot confirm this command");
+  const bReceipt={charger_id:"b",controller_id:"site",configuration_revision:"concurrent-revision",
+    ha_context_id:"ctx-b-stop",status:"confirmed",reason:"STOP_CONFIRMED"};
+  concurrent.reconcileNativeCommandFeedback({command_outcomes:{b:{charger_id:"b",ha_context_id:"ctx-b-stop",status:"confirmed",reason:"STOP_CONFIRMED"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Missing scope is not exact readback");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"foreign",configuration_revision:"concurrent-revision",
+    command_outcomes:{b:{...bReceipt,controller_id:"foreign"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Different Controller cannot confirm");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"site",configuration_revision:"new-revision",
+    command_outcomes:{b:{...bReceipt,configuration_revision:"new-revision"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","New revision cannot confirm old request");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"site",configuration_revision:"concurrent-revision",
+    command_outcomes:{b:{...bReceipt,configuration_revision:"new-revision"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Receipt revision must match current snapshot");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"site",configuration_revision:"concurrent-revision",
+    command_outcomes:{b:bReceipt}});
+  assert.equal(concurrent._commandFeedback.b.reason,"STOP_CONFIRMED");
   assert.deepEqual(concurrent._commandPending,{});
+  // Later authoritative STOP recovery must retire an unresolved local alert,
+  // but neither an unchanged receipt nor another configuration may do so.
+  concurrent._commandFeedback.a={status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
+  const recoveryData={controller_id:"site",configuration_revision:"concurrent-revision",
+    command_capabilities:{a:{recovery_required:true}},
+    command_outcomes:{a:{charger_id:"a",controller_id:"site",configuration_revision:"concurrent-revision",request_id:"lost",action:"stop",status:"execution_unknown"}}};
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  recoveryData.command_capabilities.a.recovery_required=false;
+  recoveryData.command_outcomes.a.status="confirmed";
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  assert.equal(concurrent._commandFeedback.a.status,"execution_unknown");
+  recoveryData.command_outcomes.a.request_id="new-stop";
+  recoveryData.configuration_revision="different-revision";
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  assert.equal(concurrent._commandFeedback.a.status,"execution_unknown");
+  recoveryData.configuration_revision="concurrent-revision";
+  concurrent.reconcileNativeCommandFeedback(recoveryData);
+  assert.equal(concurrent._commandFeedback.a,undefined,"New exact-owner recovery STOP supersedes stale local alert");
 
   // A slow Recorder request must not hold live controls, command readback
   // or configuration refresh behind history. Reject obsolete enrichments.
@@ -354,11 +410,53 @@ async function main(){
   liveRevision=2;
   await slowHistoryCard.load();
   assert.equal(slowHistoryCard._data.history_revision,2,"New receipt revision delivered while old history is pending");
+  let obsoleteRenders=0;
+  slowHistoryCard.passiveRender=()=>{obsoleteRenders++;};
   historyResolve();
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(obsoleteRenders,0,"Discarded history must not rebuild the current view");
   assert.equal(slowHistoryCard._data.history_revision,2);
   assert.ok(!slowHistoryCard._data.actual_slots.some(x=>x.marker==="old"),"Obsolete history cannot overwrite current snapshot");
   slowHistoryCard.disconnectedCallback();
+  // A stale failed read is just as obsolete as a successful response.
+  for(const boundary of ["filter","actor","controller","timezone"]){
+    const staleCard=new Card();
+    let rejectHistory;
+    staleCard._hass={user:{id:"original",is_admin:true},states:{},callWS:async message=>{
+      if(message.include_history)return new Promise((_resolve,reject)=>{rejectHistory=reject;});
+      return snapshot();
+    }};
+    staleCard._tab="Charging Plan";
+    await staleCard.load();
+    assert.equal(staleCard._data.actual_history_quality,"HISTORY_LOADING");
+    if(boundary==="filter"){staleCard._filter="charger:drive";staleCard._queryScope="charger:drive";}
+    if(boundary==="actor"){staleCard._hass.user={id:"new",is_admin:true};staleCard._dataActor="new";}
+    if(boundary==="controller")staleCard._data.controller_id="other";
+    if(boundary==="timezone")staleCard._data.timezone="UTC";
+    rejectHistory(new Error("obsolete"));
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(staleCard._data.actual_history_quality,"HISTORY_LOADING","Old history failure cannot update "+boundary);
+    staleCard.disconnectedCallback();
+  }
+  const actorHistoryCard=new Card();
+  let resolveActorHistory;
+  actorHistoryCard._hass={user:{id:"first",is_admin:true},states:{},callWS:async message=>{
+    if(message.include_history)return new Promise(resolve=>{resolveActorHistory=resolve;});
+    return snapshot();
+  }};
+  await actorHistoryCard.load();
+  resolveActorHistory({...snapshot(),actual_history_quality:"MEASURED",actual_slots:[{marker:"first-actor"}]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actorHistoryCard._data.actual_history_quality,"MEASURED");
+  assert.equal(actorHistoryCard._data.actual_slots[0].marker,"first-actor");
+  actorHistoryCard._hass.user={id:"second",is_admin:true};
+  await actorHistoryCard.load();
+  assert.equal(actorHistoryCard._data.actual_history_quality,"HISTORY_LOADING");
+  assert.deepEqual(actorHistoryCard._data.actual_slots,[],"Never reuse previous actor's history");
+  resolveActorHistory({...snapshot(),actual_history_quality:"MEASURED",actual_slots:[]});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(actorHistoryCard._data.actual_history_quality,"MEASURED");
+  actorHistoryCard.disconnectedCallback();
   // UX-OWNER-01 one canonical object, complete settings and no second store.
   const owners=JSON.parse(JSON.stringify(fixture));
   Object.assign(owners.configuration.controller,{
@@ -991,6 +1089,7 @@ async function main(){
   // qualified native sources exist; no fake smart-plug cable evidence.
   const minimalData=JSON.parse(JSON.stringify(fixture));
   minimalData.configuration_revision="minimal-rev-a";
+  minimalData.preference_entities.chargers.plug={start:"button.registered_plug_start"};
   minimalData.configuration.assets=[];
   minimalData.configuration.chargers=[{
     id:"plug",name:"Simple charger",kind:"on_off",rated_power_kw:1.8,
@@ -1009,8 +1108,13 @@ async function main(){
     user:{is_admin:true},states:{},
     callWS:async request=>{
       manualWS.push(request);
-      return request.type==="robotix_multicharge/command"?
-        {status:"confirmed",action:"start"}:JSON.parse(JSON.stringify(minimalData));
+      if(request.type==="robotix_multicharge/command")throw Error("Legacy physical route is forbidden");
+      if(request.type==="call_service"&&request.service==="charging_action"){
+        const id="ctx-plug-"+manualWS.length;
+        return {context:{id},response:{status:"confirmed",action:"start",charger_id:"plug",
+          controller_id:minimalData.controller_id,configuration_revision:minimalData.configuration_revision,ha_context_id:id}};
+      }
+      return JSON.parse(JSON.stringify(minimalData));
     }
   };
   await new Promise(resolve=>setImmediate(resolve));
@@ -1019,10 +1123,10 @@ async function main(){
   assert.ok(standaloneCard,"Basic Overview includes a charger without an asset");
   assert.ok(find(standaloneCard,"button","Start charging").disabled,"Unknown connection remains a real admission blocker");
   assert.ok(content(standaloneCard).includes("Connection not verified"));
-  const writesBeforeOverview=manualWS.filter(r=>r.type==="robotix_multicharge/command").length;
+  const writesBeforeOverview=manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length;
   find(standaloneCard,"button","Charging options").click();
   assert.ok(find(minimalCard.shadowRoot,"button","Start manual charging").disabled);
-  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,writesBeforeOverview,"Opening a local goal editor never writes");
+  assert.equal(manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length,writesBeforeOverview,"Opening a local goal editor never writes");
   find(minimalCard.shadowRoot,"button","Cancel").click();
   find(minimalCard.shadowRoot,"button","Chargers").click();
   find(minimalCard.shadowRoot,"button","Charging options").click();
@@ -1046,7 +1150,7 @@ async function main(){
   minimalCard.render();
   assert.equal(finiteInput(minimalCard,"Time limit (minutes)").value,"15",
     "Non-executed user draft survives a normal source repaint");
-  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,0,
+  assert.equal(manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length,0,
     "No physical command may originate from a disabled manual setup");
 
   minimalData.command_capabilities.plug.manual_one_off_allowed=true;
@@ -1060,8 +1164,8 @@ async function main(){
     "Existing safe executor remains reachable once qualification succeeds");
   enabledStart.click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(manualWS.some(r=>r.type==="robotix_multicharge/command"&&
-    r.charger_id==="plug"&&r.action==="manual_start"&&r.duration_minutes===15),
+  assert.ok(manualWS.some(r=>r.type==="call_service"&&r.service==="charging_action"&&
+    r.target.entity_id==="button.registered_plug_start"&&r.service_data.action==="manual_start"&&r.service_data.duration_minutes===15&&r.service_data.expected_revision==="minimal-rev-a"),
     "Only a bounded real executor request can start an eligible manual session");
 
   // GUEST-UX-02: the selected objective alone determines readiness and request.
@@ -1078,15 +1182,15 @@ async function main(){
   assert.ok(moneyDraft);
   moneyDraft.value="10";moneyDraft.events.input();
   assert.equal(find(minimalCard.shadowRoot,"button","Start manual charging").disabled,true);
-  const beforeMoney=manualWS.filter(r=>r.type==="robotix_multicharge/command").length;
-  assert.equal(manualWS.filter(r=>r.type==="robotix_multicharge/command").length,beforeMoney);
+  const beforeMoney=manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length;
+  assert.equal(manualWS.filter(r=>r.type==="call_service"&&r.service==="charging_action").length,beforeMoney);
   minimalData.command_capabilities.plug.resident_goal_reasons.budget="READY";
   await minimalCard.load();
   assert.equal(finiteInput(minimalCard,"Budget limit (€)").value,"10");
   find(minimalCard.shadowRoot,"button","Start manual charging").click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(manualWS.some(r=>r.type==="robotix_multicharge/command"&&
-    r.action==="manual_start"&&r.cost_amount===10&&r.currency==="EUR"&&r.duration_minutes===undefined),
+  assert.ok(manualWS.some(r=>r.type==="call_service"&&r.service==="charging_action"&&
+    r.service_data.action==="manual_start"&&r.service_data.cost_amount===10&&r.service_data.currency==="EUR"&&r.service_data.duration_minutes===undefined),
     "Only the selected €10 objective reaches the owner-protected executor");
 
   // GUEST-UX-01: an ordinary Guest is created with an amount and relative
@@ -2071,17 +2175,28 @@ async function main(){
   find(card.shadowRoot,"button","Chargers").click();
   assert.ok(content(card.shadowRoot).includes("Driveway"));
   assert.ok(content(card.shadowRoot).includes("2.30 kW"));
+  const residentNativeCalls=[];
+  card._hass.callService=async(domain,service,args)=>{residentNativeCalls.push({domain,service,...args});};
   fixture.command_capabilities={drive:{
     pause_allowed:true,stop_allowed:true,paused:false,control_mode:"Automatic"
   }};
   card.render();
   assert.ok(!find(card.shadowRoot,"button","Pause charging"),"Pause is a technical transition, not a resident quick action");
+  fixture.command_capabilities.drive={stop_allowed:false,stop_request_allowed:true,
+    resident_default_reason:"NATIVE_SWITCH_UNAVAILABLE",control_mode:"Unknown",
+    control_source_reason:"CONTROL_SOURCE_UNAVAILABLE",recovery_required:true};
+  card.render();
+  assert.ok(find(card.shadowRoot,"button","Start charging").disabled,"Control loss cannot authorize START");
+  assert.ok(!find(card.shadowRoot,"button","Stop charging").disabled,"Authorized STOP hold remains available without physical confirmation");
+  assert.ok(content(card.shadowRoot).includes("Previous command unresolved"));
+  assert.equal(residentNativeCalls.length,0);
+  fixture.command_capabilities.drive={pause_allowed:true,stop_allowed:true,paused:false,control_mode:"Automatic"};
+  card.render();
   const pause=find(card.shadowRoot,"button","Stop charging");
   assert.ok(pause&&!pause.disabled,"Resident Stop uses durable hold");
   pause.click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&
-    c.action==="manual_stop"&&c.charger_id==="drive"));
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_stop"});
   fixture.command_capabilities={drive:{
     resume_allowed:true,paused:true,start_allowed:false,auto_allowed:true,control_mode:"Stopped"
   }};
@@ -2090,8 +2205,7 @@ async function main(){
   assert.ok(resume&&!resume.disabled,"Stopped Charger exposes Auto");
   resume.click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&
-    c.action==="auto"&&c.charger_id==="drive"));
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_auto"});
   fixture.command_capabilities={};
   card.render();
   const addCharger=find(card.shadowRoot,"button","Add charger");
@@ -2199,7 +2313,7 @@ async function main(){
   // Preserve the independent native Charger-side workflow.
   card._tab="Chargers";card._open="";card.render();
   assert.equal(card._editingField,"charger:drive:asset","Do not close a pending native selection as if confirmed");
-  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"none",attributes:{options:["none","Family car"]}}}};
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"none",attributes:{options:["none","Family car"],asset_ids_by_option:{none:null,"Family car":"car"}}}}};
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(card._editingField,"","Actual native readback closes the assignment editor");
   assignmentEdit().click();
@@ -2211,8 +2325,13 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(fixture.configuration.chargers[0].asset,"car",
     "Native Charger selection persists in the canonical object");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"],asset_ids_by_option:{none:null,"Family car":"different-car"}}}}};
+  assert.equal(card._settingsFeedback.status,"accepted_unconfirmed","A matching label with a different stable ID cannot confirm assignment");
   card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"]}}}};
+  assert.equal(card._settingsFeedback.status,"accepted_unconfirmed","Missing identity evidence cannot confirm assignment");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"],asset_ids_by_option:{none:null,"Family car":"car"}}}}};
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(card._settingsFeedback.status,"confirmed","Matching native ID confirms assignment");
   card._tab="Chargers";card._open="";card.render();
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
   fixture.configuration_revision="charger-color-before";
@@ -2364,35 +2483,52 @@ async function main(){
   card._tab="Chargers";card._last=0;
   await card.load();
   assert.ok(find(card.shadowRoot,"button","Start charging"));
-  const beforeStart=commands.filter(c=>c.type==="robotix_multicharge/command").length;
+  card._hass.callService=async(domain,service,args)=>{
+    residentNativeCalls.push({domain,service,...args});
+    const id="ctx-"+residentNativeCalls.length;
+    fixture.command_outcomes={drive:{charger_id:"drive",controller_id:fixture.controller_id,
+      configuration_revision:fixture.configuration_revision,ha_context_id:id,status:"confirmed",reason:"INDEPENDENT_POWER_READBACK"}};
+    return {context:{id}};
+  };
+  const beforeStart=residentNativeCalls.length;
+  const beforeLegacy=commands.filter(c=>c.type==="robotix_multicharge/command").length;
   find(card.shadowRoot,"button","Start charging").click();
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeStart+1,"One click dispatches one authorized backend-default command");
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).duration_minutes,undefined,"The frontend does not select a default duration");
-  assert.match(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).request_id,/^mc1:test-runtime-epoch:/);
+  assert.equal(residentNativeCalls.length,beforeStart+1,"One click dispatches one native Charger action");
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_start"});
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeLegacy,"Ordinary action never invokes legacy command transport");
   assert.equal(find(card.shadowRoot,"button","Start manual charging"),undefined,"Direct Start requires no second confirmation");
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_start"),
-            "Start button must invoke real native WS command API");
+  assert.equal(card._commandFeedback.drive.status,"confirmed","Native service completed after verified outcome");
   assert.ok(content(card.shadowRoot).includes("Charging"),
             "display only a returned physical confirmation");
   assert.ok(find(card.shadowRoot,"button","Stop charging"),
             "physically admitted Stop action is present");
   find(card.shadowRoot,"button","Stop charging").click();
   await new Promise(resolve=>setImmediate(resolve));
-  assert.ok(commands.some(c=>c.type==="robotix_multicharge/command"&&c.action==="manual_stop"),
-            "Stop button must invoke real native WS command API");
-  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").at(-1).request_id,undefined,"STOP does not depend on retry capacity");
+  assert.deepEqual(residentNativeCalls.at(-1),{domain:"button",service:"press",entity_id:"button.registered_drive_stop"});
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeLegacy);
+  const oldNativeStart=fixture.preference_entities.chargers.drive.start;
+  delete fixture.preference_entities.chargers.drive.start;
+  card.render();
+  assert.equal(find(card.shadowRoot,"button","Start charging").disabled,true);
+  await card.command("drive","manual_start");
+  assert.equal(residentNativeCalls.length,beforeStart+2,"Missing native action must not dispatch");
+  assert.equal(commands.filter(c=>c.type==="robotix_multicharge/command").length,beforeLegacy,"Missing native action must not fall back");
+  fixture.preference_entities.chargers.drive.start=oldNativeStart;
+  card.render();
   const staleRequests=[];
   card._hass.callWS=async req=>{
     staleRequests.push(req);
-    if(req.type==="robotix_multicharge/command"){
+    if(req.type==="call_service"&&req.service==="charging_action"){
       fixture.command_request_epoch="new-runtime-epoch";
       throw Error("REQUEST_EPOCH_EXPIRED: refresh before a new explicit command");
     }
     return fixture;
   };
-  await card.command("drive","manual_start");
-  assert.equal(staleRequests.filter(req=>req.type==="robotix_multicharge/command").length,1,"Expired identity never automatically replays");
+  fixture.configuration_revision=fixture.configuration_revision||"source-fixture-revision";
+  card._data.configuration_revision=fixture.configuration_revision;
+  await card.command("drive","manual_start",{duration_minutes:30});
+  assert.equal(staleRequests.filter(req=>req.type==="call_service"&&req.service==="charging_action").length,1,"Expired identity never automatically replays");
   assert.ok(staleRequests.some(req=>req.type==="robotix_multicharge/get_plan"));
   assert.equal(card._data.command_request_epoch,"new-runtime-epoch");
   // UC14/21/22: a dirty owner form must not suppress native live
@@ -2413,8 +2549,11 @@ async function main(){
   liveCard.hass={user:{is_admin:true},language:"en",states:{},
     callWS:async req=>{
       liveRequests.push(req);
-      if(req.type==="robotix_multicharge/command")return new Promise(resolve=>{finishStop=resolve;});
+      if(req.type==="robotix_multicharge/command")throw Error("Ordinary STOP must not use legacy transport");
       return liveData;
+    },callService:(domain,service,args)=>{
+      liveRequests.push({domain,service,...args});
+      return new Promise(resolve=>{finishStop=resolve;});
     }};
   await new Promise(resolve=>setImmediate(resolve));
   liveCard._tab="Chargeable Assets";liveCard._open="asset:car";liveCard.render();
@@ -2444,14 +2583,17 @@ async function main(){
   assert.ok(content(liveCard.shadowRoot).includes("1.75 kWh"),"Live session metrics update while draft is preserved");
   assert.equal(liveStop.disabled,false);
   liveStop.click();
-  assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/command").length,1);
+  assert.equal(liveRequests.filter(r=>r.type==="robotix_multicharge/command").length,0);
+  assert.deepEqual(liveRequests.filter(r=>r.domain==="button"),[{domain:"button",service:"press",entity_id:"button.registered_drive_stop"}]);
   assert.ok(content(liveCard.shadowRoot).includes("Pending"));
   liveData.observations.chargers.drive.power_kw={quality:"ok",value:0};
   liveData.charger_states.drive.asset_operational_status={status:"ready",reason:"TARGET_MET"};
   liveData.charger_states.drive.operational_status={status:"idle"};
   liveData.command_capabilities.drive={control_mode:"Stopped",automation_enabled:false,resident_manual_active:false,stop_allowed:true,auto_allowed:true,resident_default_reason:"READY"};
   liveData.active_sessions={};
-  finishStop({status:"confirmed",reason:"STOP_CONFIRMED"});
+  liveData.command_outcomes={drive:{charger_id:"drive",controller_id:liveData.controller_id,
+    configuration_revision:liveData.configuration_revision,ha_context_id:"native-draft-stop",status:"confirmed",reason:"STOP_CONFIRMED"}};
+  finishStop({context:{id:"native-draft-stop"}});
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(liveCard.shadowRoot.children,beforeNodes,"Confirmed STOP must not replace owner editor");
   assert.equal(liveName.value,"Unsaved vehicle name");
