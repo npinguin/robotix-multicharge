@@ -2353,9 +2353,11 @@ class MultiChargeRuntime:
                 "sources": dict(self.observations.get("sources", {})),
             },
             "read_only": True,
+            # Same qualified capability snapshot as command_capabilities;
+            # a read-only summary must not perform a second admission pass.
             "physical_actuation_authorized": any(
                 x["start_allowed"] or x["stop_allowed"]
-                for x in self.projected_capabilities().values()
+                for x in capabilities.values()
             ),
         })
         return result

@@ -1198,7 +1198,13 @@ class RuntimeTests(unittest.TestCase):
         )
         rt.refresh(NOW)
         end = NOW+timedelta(hours=2)
-        dashboard = rt.read_plan(NOW, end, charger_id="drive")
+        with patch.object(rt.executor, "capabilities", wraps=rt.executor.capabilities) as capability_read:
+            dashboard = rt.read_plan(NOW, end, charger_id="drive")
+        capability_read.assert_called_once_with()
+        self.assertEqual(dashboard["physical_actuation_authorized"], any(
+            row["start_allowed"] or row["stop_allowed"]
+            for row in dashboard["command_capabilities"].values()
+        ))
         with patch.object(rt.executor, "capabilities", side_effect=AssertionError("UI capability query")), \
                 patch.object(rt.executor, "connection_confirmation", side_effect=AssertionError("UI identity reconciliation")), \
                 patch.object(rt, "live_state", side_effect=AssertionError("UI aggregate query")):

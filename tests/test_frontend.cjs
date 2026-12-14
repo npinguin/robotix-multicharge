@@ -340,7 +340,21 @@ async function main(){
   assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Service acknowledgement without exact receipt is not physical proof");
   concurrent.reconcileNativeCommandFeedback({command_outcomes:{b:{charger_id:"b",ha_context_id:"wrong-context",status:"confirmed"}}});
   assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","An unrelated native receipt cannot confirm this command");
+  const bReceipt={charger_id:"b",controller_id:"site",configuration_revision:"concurrent-revision",
+    ha_context_id:"ctx-b-stop",status:"confirmed",reason:"STOP_CONFIRMED"};
   concurrent.reconcileNativeCommandFeedback({command_outcomes:{b:{charger_id:"b",ha_context_id:"ctx-b-stop",status:"confirmed",reason:"STOP_CONFIRMED"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Missing scope is not exact readback");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"foreign",configuration_revision:"concurrent-revision",
+    command_outcomes:{b:{...bReceipt,controller_id:"foreign"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Different Controller cannot confirm");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"site",configuration_revision:"new-revision",
+    command_outcomes:{b:{...bReceipt,configuration_revision:"new-revision"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","New revision cannot confirm old request");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"site",configuration_revision:"concurrent-revision",
+    command_outcomes:{b:{...bReceipt,configuration_revision:"new-revision"}}});
+  assert.equal(concurrent._commandFeedback.b.status,"accepted_unconfirmed","Receipt revision must match current snapshot");
+  concurrent.reconcileNativeCommandFeedback({controller_id:"site",configuration_revision:"concurrent-revision",
+    command_outcomes:{b:bReceipt}});
   assert.equal(concurrent._commandFeedback.b.reason,"STOP_CONFIRMED");
   assert.deepEqual(concurrent._commandPending,{});
   // Later authoritative STOP recovery must retire an unresolved local alert,

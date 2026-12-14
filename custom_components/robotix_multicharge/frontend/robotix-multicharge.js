@@ -1981,13 +1981,15 @@ class RobotixMultiChargeCard extends HTMLElement {
   reconcileNativeCommandFeedback(data){
     for(const [charger,waiting] of Object.entries(this._commandFeedback)){
       const receipt=data?.command_outcomes?.[charger];
+      const scoped=Boolean(data?.controller_id&&data?.configuration_revision)&&
+        receipt?.charger_id===charger&&receipt.controller_id===data.controller_id&&
+        receipt.configuration_revision===data.configuration_revision;
       if(waiting.status==="execution_unknown"){
         const recovery=data?.command_capabilities?.[charger]?.recovery_required;
-        const scoped=receipt?.charger_id===charger&&receipt.controller_id===data?.controller_id&&
-          receipt.configuration_revision===data?.configuration_revision&&Boolean(receipt.request_id);
-        if(recovery===true&&scoped&&!waiting.recoveryScope){
+        const recoveryScoped=scoped&&Boolean(receipt.request_id);
+        if(recovery===true&&recoveryScoped&&!waiting.recoveryScope){
           waiting.recoveryScope={controller:receipt.controller_id,revision:receipt.configuration_revision,request:receipt.request_id};
-        }else if(recovery===false&&scoped&&waiting.recoveryScope&&
+        }else if(recovery===false&&recoveryScoped&&waiting.recoveryScope&&
                  waiting.recoveryScope.controller===receipt.controller_id&&waiting.recoveryScope.revision===receipt.configuration_revision&&
                  waiting.recoveryScope.request!==receipt.request_id&&receipt.status==="confirmed"&&["stop","pause"].includes(receipt.action)){
           // A subsequent recovery receipt supersedes the stale local alert.
@@ -1997,8 +1999,9 @@ class RobotixMultiChargeCard extends HTMLElement {
         continue;
       }
       if(waiting.status!=="accepted_unconfirmed"||!waiting.ha_context_id)continue;
-      if(receipt?.ha_context_id===waiting.ha_context_id&&receipt.charger_id===charger&&
-         receipt.controller_id===data.controller_id&&receipt.configuration_revision===data.configuration_revision&&
+      if(scoped&&receipt.ha_context_id===waiting.ha_context_id&&
+         receipt.controller_id===waiting.controller_id&&
+         receipt.configuration_revision===waiting.configuration_revision&&
          ["confirmed","rejected","execution_unknown"].includes(receipt.status)){
         this._commandFeedback[charger]=receipt;
         if(receipt.status==="confirmed"){
@@ -2044,7 +2047,8 @@ class RobotixMultiChargeCard extends HTMLElement {
         const response=await this._hass.callService("button","press",{entity_id:entity});
         const ha_context_id=response?.context?.id;
         outcome=typeof ha_context_id==="string"&&ha_context_id?
-          {status:"accepted_unconfirmed",reason:"Pending",ha_context_id,requestedAt:Date.now()}:
+          {status:"accepted_unconfirmed",reason:"Pending",ha_context_id,
+            controller_id:controller,configuration_revision:revision,requestedAt:Date.now()}:
           {status:"execution_unknown",reason:"COMMAND_REQUEST_FAILED"};
       }else{
         // HA's native response-bearing entity action retains the full atomic
@@ -2070,24 +2074,26 @@ class RobotixMultiChargeCard extends HTMLElement {
           delete this._manualDrafts[charger];
         }
       }
-      if(native||structured||outcome.status==="confirmed"){
-        if(native)this.reconcileNativeCommandFeedback(this._data);
-        this._last=0;
-        if(this._loading)this._refreshPending=true;else await this.load();
-      }
+      if(native)this.reconcileNativeCommandFeedback(this._data);
+      await this.refreshCommandEvidence();
     }catch(error){
       const retryBoundary=/REQUEST_EPOCH_EXPIRED|REQUEST_RETRY_CAPACITY/.test(String(error?.message||error));
       if(this._latestCommand[charger]===token)this._commandFeedback[charger]={
         status:retryBoundary?"rejected":"execution_unknown",reason:retryBoundary?"Settings changed; refresh and retry":"COMMAND_REQUEST_FAILED"
       };
       // Refresh evidence only. Never automatically dispatch a new identity.
-      if(native||structured||retryBoundary){this._last=0;if(this._loading)this._refreshPending=true;else await this.load();}
+      await this.refreshCommandEvidence();
     }finally{
       const index=pending.indexOf(token);if(index>=0)pending.splice(index,1);
       if(!pending.length){delete this._commandPending[charger];delete this._latestCommand[charger];}
       if(submittedManualEditor&&!this._manualEditor&&!this._ownerDraftDirty)this.render();
       else this.passiveRender();
     }
+  }
+  async refreshCommandEvidence(){
+    this._last=0;
+    if(this._loading)this._refreshPending=true;
+    else await this.load();
   }
   settingsRevision(){return this._data?.saved_configuration_revision||this._data?.configuration_revision;}
   savedConfig(){return this._data?.saved_configuration||this._data?.configuration;}
