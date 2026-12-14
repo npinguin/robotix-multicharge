@@ -1539,9 +1539,16 @@ async function main(){
   const editorCard=new Card();
   editorCard.setConfig({});
   editorCard.hass={user:{is_admin:true},states:{
-    "sensor.live_price":{state:"0.23"}
+    "sensor.live_price":{state:"0.23"},
+    "switch.evse_a":{state:"off"},"switch.evse_b":{state:"off"},
+    "binary_sensor.evse_a":{state:"off"},"binary_sensor.evse_b":{state:"on"},
+    "sensor.evse_a_power":{state:"0"},"sensor.manual_power":{state:"0"}
   },callWS:async request=>{
     dashboardCalls.push(request);
+    if(request.discover_charger){
+      const a=request.discover_charger.control_entity==="switch.evse_a";
+      return {charger_setup_draft:{device_matched:true,proposed_missing:{connected_entity:a?"binary_sensor.evse_a":"binary_sensor.evse_b",power_entity:"sensor.evse_a_power"}}};
+    }
     if(request.type==="robotix_multicharge/get_plan")return editorFixture;
     if(request.type==="robotix_multicharge/yaml_configuration"){
       assert.equal(request.expected_revision,"98765432109876543210");
@@ -1598,6 +1605,22 @@ async function main(){
     "Common source selection is directly available without opening specialist settings");
   assert.ok(createForms[0].children.some(node=>node.tagName==="DETAILS"&&!node.open),
     "Specialist wiring details are optional for ordinary on/off setup");
+  const createField=label=>{
+    let input;visit(createForms[0],node=>{if(node.className==="field"&&node.children[0]?.textContent===label)input=node.children[1];});return input;
+  };
+  const switchInput=createField("Native Charger control switch"),connectionInput=createField("Cable/connection sensor"),powerInput=createField("Actual Charger power meter");
+  assert.ok(switchInput&&connectionInput&&powerInput,"Native setup fields are directly accessible");
+  const writesBeforeDiscovery=dashboardCalls.filter(x=>x.type==="robotix_multicharge/update_settings").length;
+  switchInput.value="switch.evse_a";switchInput.events.change();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(connectionInput.value,"binary_sensor.evse_a");
+  assert.equal(powerInput.value,"sensor.evse_a_power");
+  powerInput.value="sensor.manual_power";powerInput.events.change();
+  switchInput.value="switch.evse_b";switchInput.events.change();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(connectionInput.value,"binary_sensor.evse_b");
+  assert.equal(powerInput.value,"sensor.manual_power");
+  assert.equal(dashboardCalls.filter(x=>x.type==="robotix_multicharge/update_settings").length,writesBeforeDiscovery,"Discovery does not save or actuate");
   assert.ok(!dashboardCalls.some(x=>
     String(x.type).includes("yaml_configuration")||
     String(x.type).includes("dashboard_config")),

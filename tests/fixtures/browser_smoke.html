@@ -687,11 +687,21 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     const unavailable=button("Start charging");
     const visibleBlocked=!!unavailable&&unavailable.disabled&&!!unavailable.title&&unavailable.getBoundingClientRect().height>0;
     unavailable?.click();
+    // A verified disconnected vehicle is a normal idle state, not a fault.
+    const priorConnection=data.charger_states[c.id].connection_state;
+    data.charger_states[c.id].connection_state="no_asset_connected";
+    cap.resident_default_reason="PHYSICAL_CONNECTION_UNVERIFIED";
+    await card.load();
+    if(!button("Start charging")?.disabled||!root.textContent.includes("Vehicle not connected"))throw Error("Disconnected vehicle must remain a neutral waiting state");
+    data.charger_states[c.id].connection_state=priorConnection;
     // Recover a qualified duration without silently replacing the SoC goal.
     cap.resident_start_allowed=true;
     cap.resident_default_reason="SOC_SOURCE_UNAVAILABLE";
     cap.resident_goal_reasons.goal="SOC_SOURCE_UNAVAILABLE";
+    const priorSoc=observations.assets[a.id].soc;
+    observations.assets[a.id].soc={quality:"stale",value:null,last_value:42,last_value_at:"2026-11-28T09:00:00+01:00",reason:"SOURCE_STALE"};
     await card.load();
+    if(!root.textContent.includes("42%")||!root.textContent.includes("Data not up to date"))throw Error("Stale SoC must remain visible as a warning");
     const options=button("Charging options"),startAlternative=button("Start charging");
     const promoted=!!options&&!options.disabled&&
       options.getAttribute("data-primary-action")==="false"&&!!startAlternative&&!startAlternative.disabled&&
@@ -704,6 +714,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     if(!alternateCancel||alternateCancel.disabled)throw Error("Alternative Cancel unavailable");
     alternateCancel.click();
     if(root.querySelector(".manual-editor")||commands.length)throw Error("Alternative Cancel must not write");
+    observations.assets[a.id].soc=priorSoc;
     cap.resident_goal_reasons.goal="READY";
     cap.resident_start_allowed=true;cap.resident_default_reason="READY";
     await card.load();
