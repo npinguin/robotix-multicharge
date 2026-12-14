@@ -668,6 +668,9 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
   }
   if(view==="manual"){
     const c=devices[0],a=assets[0];
+    // This journey exercises the configured SoC goal, not a simultaneous finite-energy goal.
+    delete a.requested_kwh;
+    Object.assign(a,{soc_entity:"sensor.native_vehicle_soc",capacity_kwh:50,charge_efficiency:0.9});
     Object.assign(c,{control_owner:"multicharge",kind:"variable_current",phase_count:1,voltage_v:230,min_current_a:6,max_current_a:16,current_step_a:1});
     data.configuration.controller.mode="Automatic";
     data.charger_states[c.id].activation="active";
