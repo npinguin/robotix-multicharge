@@ -241,6 +241,53 @@ async def test_native_resident_actions_reuse_exact_charger_and_admin_executor(bu
 
 
 @pytest.mark.asyncio
+async def test_resident_atomic_settings_require_implicit_goal_and_changed_weekday_permissions(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from custom_components.robotix_multicharge import command_query as query, plan_query
+    runtime = SimpleNamespace(configuration={"assets":[{
+        "id":"a","requested_budget_amount":12,"requested_budget_currency":"EUR",
+        "ready_by_weekdays":{"mon":"06:00","fri":"07:00"},
+        "charging_windows":{"mon":{"start":"22:00","end":"06:00"}}
+    }]})
+    user=SimpleNamespace(is_admin=False,is_active=True)
+    hass=SimpleNamespace(data={DOMAIN:{"entry":runtime}},
+        auth=SimpleNamespace(async_get_user=AsyncMock(return_value=user)))
+    monkeypatch.setattr(query.er,"async_get",lambda _:object())
+    monkeypatch.setattr(query.dr,"async_get",lambda _:object())
+    monkeypatch.setattr(plan_query,"registered_owner_entity",
+        lambda registry,devices,entry,platform,kind,uid,field: platform+"."+field)
+    permitted={"requested_kwh"}
+    checked=[]
+    async def authorize(hass,context,owner,kind,uid,platform,field,entity):
+        checked.append(field)
+        if field not in permitted:
+            raise RuntimeError("native entity permission required")
+        return "a"*20
+    monkeypatch.setattr(query,"require_native_actor",authorize)
+    context=SimpleNamespace(user_id="resident")
+    async def change(changes):
+        checked.clear()
+        return await query.native_asset_settings_authority(hass,context,runtime,"a",changes)
+    with pytest.raises(RuntimeError,match="permission"):
+        await change({"requested_kwh":10})
+    permitted.add("requested_budget_amount")
+    assert await change({"requested_kwh":10})=="a"*20
+    assert set(checked)=={"requested_kwh","requested_budget_amount"}
+    permitted.clear()
+    permitted.add("ready_day_mon")
+    assert await change({"ready_by_weekdays":{"mon":"08:00","fri":"07:00"}})=="a"*20
+    assert checked==["ready_day_mon"]
+    with pytest.raises(RuntimeError,match="permission"):
+        await change({"ready_by_repeat":"specific_days","ready_by_weekdays":{"mon":"08:00","fri":"07:00"}})
+    permitted.clear()
+    permitted.add("charging_window_fri")
+    assert await change({"charging_windows":{"mon":{"start":"22:00","end":"06:00"},
+                                             "fri":{"start":"23:00","end":"05:00"}}})=="a"*20
+    assert checked==["charging_window_fri"]
+
+
+@pytest.mark.asyncio
 async def test_resident_native_action_requires_exact_enabled_entity_and_current_policy(monkeypatch):
     from copy import deepcopy
     from types import SimpleNamespace
