@@ -255,6 +255,19 @@ async def native_asset_settings_authority(hass, context, runtime, uid, changes):
         affected.update(key for key in ("requested_kwh","requested_duration_minutes") if asset.get(key) is not None)
     elif changes.get("requested_kwh") is not None or changes.get("requested_duration_minutes") is not None:
         affected.update(key for key in ("requested_budget_amount","requested_budget_currency") if asset.get(key) is not None)
+    # A native weekday editor sends the retained complete map through the
+    # one owner transaction. Only the changed days require additional ACLs;
+    # invalid maps still go through the full native validation below.
+    for key, platform, prefix in (("ready_by_weekdays","select","ready_day_"),
+                                  ("charging_windows","text","charging_window_")):
+        if key not in affected:
+            continue
+        previous, candidate = asset.get(key) or {}, changes.get(key)
+        if candidate is None:
+            candidate = {}
+        if isinstance(previous,dict) and isinstance(candidate,dict):
+            changed = [day for day in WEEKDAYS if previous.get(day) != candidate.get(day)]
+            fields[key] = [(platform,prefix+day) for day in changed] or fields[key]
     checks = {ref for key in affected for ref in fields[key]}
     revisions = set()
     for platform, field in sorted(checks):
