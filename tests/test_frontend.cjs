@@ -1589,6 +1589,15 @@ async function main(){
     "Chargers can be created without opening Home Assistant Options");
   addChargerInDashboard.click();
   assert.ok(content(editorCard.shadowRoot).includes("Stable charger ID"));
+  const createForms=[];visit(editorCard.shadowRoot,node=>{
+    if(node.className==="card dashboard-create")createForms.push(node);
+  });
+  assert.equal(createForms.length,1);
+  // Ordinary connection and metering inputs are outside advanced folds.
+  assert.ok(createForms[0].children.some(node=>node.className==="owner-fields"),
+    "Common source selection is directly available without opening specialist settings");
+  assert.ok(createForms[0].children.some(node=>node.tagName==="DETAILS"&&!node.open),
+    "Specialist wiring details are optional for ordinary on/off setup");
   assert.ok(!dashboardCalls.some(x=>
     String(x.type).includes("yaml_configuration")||
     String(x.type).includes("dashboard_config")),

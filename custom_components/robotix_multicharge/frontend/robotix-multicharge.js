@@ -2295,9 +2295,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       const choice=this.field(container,MC_OWNER_NAMES[field]||field,prior??"",null,pairs);
       const reference=mcEl("div","owner-field-value");
       const updateReference=()=>reference.replaceChildren(...(choice.value?[mcEntityReference(choice.value)]:[]));
-      choice.addEventListener("change",updateReference);
+      let afterChange;
+      choice.addEventListener("change",()=>{updateReference();afterChange?.();});
       container.append(reference);updateReference();
       const read=()=>choice.value||null;
+      read.onChange=callback=>{afterChange=callback;};
       read.setValue=value=>{
         if(value&&!pairs.some(pair=>pair[0]===value)&&domains.includes(String(value).split(".")[0])){
           const opt=mcEl("option","",value+" · "+mcTr("Unavailable"));opt.value=value;choice.append(opt);pairs.push([value,value]);
@@ -4558,36 +4560,48 @@ class RobotixMultiChargeCard extends HTMLElement {
       "min_current_a","max_current_a","current_step_a","fixed_current_a","circuit_id","circuit_limit_a"])
       readers[field]=this.dashboardFieldControl(advancedPanel,"charger",draft,field);
     panel.append(electrical,advanced);tech.append(panel);
-    // Backend-supplied nominal values are editable setup proposals only.
-    kind.addEventListener("change",()=>{
-      if(kind.value!=="variable_current")return;
-      for(const [field,value] of Object.entries(this._data?.nominal_setup_defaults||{})){
-        if(readers[field]?.setValue&&readers[field]()===null)readers[field].setValue(value);
-      }
-      tech.open=true;
-    });
+    // The existing native discovery supplies draft suggestions on selection.
+    // Save is the only approval/write; user-entered values are never overwritten.
     const discovery=mcEl("div","small muted");
-    const discover=mcButton("Discover native sources",async()=>{
-      const control=readSwitch();
-      if(!control){discovery.textContent="Select the native charger switch first.";return;}
-      const selectedKind=kind.value;
+    let selection="",generation=0,suggested={};
+    const applySuggestions=proposals=>{
+      let count=0;
+      for(const [field,value] of Object.entries(proposals||{})){
+        if(readers[field]?.setValue&&readers[field]()===null){
+          readers[field].setValue(value);suggested[field]=value;count++;
+        }
+      }
+      return count;
+    };
+    const refreshDiscovery=async()=>{
+      const control=readSwitch(),selectedKind=kind.value;
+      const key=JSON.stringify([control,selectedKind]),request=++generation;
+      if(selection!==key){
+        for(const [field,value] of Object.entries(suggested))
+          if(readers[field]()===value)readers[field].setValue(null);
+        suggested={};selection=key;
+      }
+      if(selectedKind==="variable_current")tech.open=true;
+      if(!control){
+        if(selectedKind==="variable_current")applySuggestions(this._data?.nominal_setup_defaults);
+        discovery.textContent="";discover.disabled=false;return;
+      }
       discover.disabled=true;
       try{
         const response=await this._hass.callWS({type:"robotix_multicharge/get_plan",
           day:this._day,include_history:false,discover_charger:{control_entity:control,kind:selectedKind}});
-        if(readSwitch()!==control||kind.value!==selectedKind)return;
+        if(request!==generation)return;
         const setup=response.charger_setup_draft;
         if(!setup)throw Error("Native discovery unavailable");
-        let count=0;
-        for(const [field,value] of Object.entries(setup.proposed_missing||{})){
-          if(readers[field]?.setValue&&readers[field]()===null){readers[field].setValue(value);count++;}
-        }
+        const count=applySuggestions(setup.proposed_missing);
         discovery.textContent=setup.device_matched?count+" suggested fields populated. Review before Save.":
           "No native device match. Select the source entities manually.";
-        tech.open=true;
-      }catch(error){discovery.textContent=String(error?.message||"Native discovery unavailable");}
-      finally{discover.disabled=false;}
-    });
+      }catch(error){if(request===generation)discovery.textContent=String(error?.message||"Native discovery unavailable");}
+      finally{if(request===generation)discover.disabled=false;}
+    };
+    const discover=mcButton("Discover native sources",refreshDiscovery);
+    readSwitch.onChange(refreshDiscovery);
+    kind.addEventListener("change",refreshDiscovery);
     box.append(discover,discovery,common,tech);
     const actions=mcEl("div","dashboard-edit-actions");
     const save=mcButton(mcTr("Add charger"),async()=>{
