@@ -105,7 +105,6 @@ class _AssetNumber(NumberEntity):
         await super().async_will_remove_from_hass()
 
     async def async_set_native_value(self, value: float):
-        authority = await native_preference_authority(self, "asset", self.uid, "number", self.field)
         if self.field in ("priority", "requested_duration_minutes"):
             if not float(value).is_integer():
                 raise ValueError("whole_number_required")
@@ -129,6 +128,8 @@ class _AssetNumber(NumberEntity):
             changes["requested_budget_currency"] = "EUR" if value > 0 else None
             if value == 0:
                 changes["requested_budget_amount"] = None
+        authority = await native_preference_authority(self, "asset", self.uid, "number", self.field,
+            changes=changes)
         await apply_native_preference(
             self.hass, self.entry, self.runtime, "asset", self.uid, changes, **authority
         )
