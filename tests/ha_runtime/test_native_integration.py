@@ -1103,7 +1103,7 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
         receipts.assert_called_once_with(limit=1, charger_id="charger")
         assert last_energy.native_value is None
     receipt = {"asset_id": "asset", "actual_energy_kwh": 0.0, "energy_quality": "measured",
-               "ended_at": datetime.now(timezone.utc).isoformat(),
+               "ended_at": "2026-11-22T12:00:00+00:00",
                "cost": None, "currency": None, "cost_quality": "unknown"}
     with patch.object(runtime.executor, "completed_sessions", return_value=[receipt]) as receipts:
         last_energy._update_value()
