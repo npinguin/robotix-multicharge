@@ -2819,6 +2819,8 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         # the previous live session merely because the same ON state returns.
         sources["switch.evse_control"] = state("on")
         sources["sensor.meter"] = state(5.5, "kWh")
+        self.assertEqual(ex.session_snapshot(), {})
+        self.assertIsNotNone(ex.export_state()["interrupted_sessions"]["evse"]["control_lost_at"])
         await ex.supervise()
         self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
         self.assertEqual(ex.session_snapshot(), {})

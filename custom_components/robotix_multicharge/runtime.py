@@ -1799,6 +1799,8 @@ class MultiChargeRuntime:
                 "reason": reason,
                 "goal_reason": goal_reason,
                 "switch_state": switch.state if switch is not None else None,
+                "control_source_reason": capability.get("control_source_reason"),
+                "recovery_required": capability.get("recovery_required", False),
             }
         return states
 

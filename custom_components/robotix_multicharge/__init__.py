@@ -344,8 +344,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async def reconcile():
         nonlocal dirty, planning_dirty, pending_quarter
         while dirty and runtime.active:
-            await runtime.executor.reconcile_control_gaps()
             dirty = False
+            await runtime.executor.reconcile_control_gaps()
+            if not runtime.active:
+                return
             full_refresh, planning_dirty = planning_dirty, False
             quarter, pending_quarter = pending_quarter, None
             at = utc_datetime.now(timezone.utc)

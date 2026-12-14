@@ -551,14 +551,16 @@ class NativeSwitchExecutor:
         """Persist only facts needed to reconcile an interrupted owned session."""
         result = deepcopy(self._interrupted_sessions)
         chargers = {row["id"]: row for row in self.runtime.configuration["chargers"]}
-        for uid, session in self.session_snapshot().items():
+        for uid, session in self.session_snapshot(include_unqualified=True).items():
             charger = chargers.get(uid)
             if charger is None:
                 continue
             result[uid] = {
                 "session": session,
                 "sources": {key: charger.get(key) for key in self._RECOVERY_SOURCES},
-                "switch_on_since": session.get("switch_on_since"),
+                "switch_on_since": None if uid in self._control_gaps else session.get("switch_on_since"),
+                **({"control_lost_at": self._control_gaps[uid].isoformat()}
+                   if uid in self._control_gaps else {}),
             }
         return result
 
@@ -868,7 +870,7 @@ class NativeSwitchExecutor:
     def owned_session(self, charger_id):
         """Read-only copy of the executor-owned session, preserving native times."""
         session = self._sessions.get(charger_id)
-        return deepcopy(session) if session is not None else None
+        return deepcopy(session) if session is not None and charger_id not in self._control_gaps else None
 
     def manual_capacity_reservations(self, chargers, at):
         """Reserve the authorized ceiling, never forecast measured draw."""
@@ -894,14 +896,15 @@ class NativeSwitchExecutor:
                 cursor += timedelta(minutes=15)
         return reservations
 
-    def session_snapshot(self):
-        """Only observed active sessions. ISO timestamps allow native HA consumers."""
+    def session_snapshot(self, *, include_unqualified=False):
+        """Publish observed sessions; only the durable checkpoint retains a gap."""
         return {
             uid: {
                 key: value.isoformat() if isinstance(value, datetime) else value
                 for key, value in record.items() if key not in ("_planning_soc_anchor", "_finance_window")
             }
             for uid, record in self._sessions.items()
+            if include_unqualified or uid not in self._control_gaps
         }
 
     def completed_sessions(self, *, limit=None, charger_id=None, asset_id=None,
@@ -1133,12 +1136,20 @@ class NativeSwitchExecutor:
                 reason_local = self._resident_start_reason(charger, at, request)
                 resident_goals[goal] = reason_local or "READY"
             default_kind = self._resident_default_kind(charger, resident_goals["goal"])
-            control = ("Unknown" if not self._persistence_verified or uid in self._quarantine or uid in self._interrupted_sessions else
+            native_switch, control_reason = self._switch_evidence(self.runtime.hass, charger.get("control_entity"))
+            recovery_required = uid in self._control_gaps or uid in self._quarantine or uid in self._interrupted_sessions
+            control = ("Unknown" if not self._persistence_verified or recovery_required
+                       or (charger_is_active(charger) and native_switch is None) else
                        "Manual" if self._sessions.get(uid, {}).get("manual_mode") is not None else
                        "Stopped" if uid in self._paused else "Automatic")
             result[uid] = {
                 "control_mode": control,
-                "automation_enabled": (uid not in self._paused if control != "Unknown" else None),
+                "control_source_reason": control_reason,
+                "recovery_required": recovery_required,
+                "stop_request_allowed": (not self._stopped and charger_is_active(charger)
+                                         and charger.get("kind") in ("on_off", "variable_current")
+                                         and str(charger.get("control_entity", "")).startswith("switch.")),
+                "automation_enabled": (False if uid in self._paused else True if control != "Unknown" else None),
                 "resident_manual_active": bool(self._sessions.get(uid, {}).get("resident_override")),
                 "resident_goal_reasons": resident_goals,
                 "resident_default_kind": default_kind,
@@ -1341,7 +1352,9 @@ class NativeSwitchExecutor:
             return
         uid = charger["id"]
         if uid in self._sessions or uid in (self._start_pending | self._current_pending | self._stop_pending):
-            self._control_gaps.setdefault(uid, at or datetime.now(timezone.utc))
+            lost = self._control_gaps.setdefault(uid, at or datetime.now(timezone.utc))
+            self._close_accepted_history(uid, lost)
+            self._accepted.pop(uid, None)
             self._grants.pop(uid, None)
             if uid in (self._start_pending | self._current_pending):
                 self._stop_requested.add(uid)
@@ -1350,6 +1363,11 @@ class NativeSwitchExecutor:
         """Under the existing writer lock, retire live authority, not its receipt."""
         session = self._sessions.get(uid)
         if session is None:
+            row = self._interrupted_sessions.get(uid)
+            if row is not None and not row.get("pending") and not row.get("control_lost_at"):
+                row["switch_on_since"] = None
+                row["control_lost_at"] = at.isoformat()
+                return True
             return False
         checkpoint = self._recovery_checkpoints()[uid]
         # An observed gap can never requalify the original ON epoch.
@@ -1361,6 +1379,7 @@ class NativeSwitchExecutor:
         self._close_accepted_history(uid, at)
         self._accepted.pop(uid, None)
         self._grants.pop(uid, None)
+        _LOGGER.warning("Owned charger operation interrupted by native control loss: %s", uid)
         return True
 
     async def reconcile_control_gaps(self):
@@ -1375,19 +1394,23 @@ class NativeSwitchExecutor:
             if changed and not await self.runtime.persist_control_state():
                 self._persistence_verified = False
 
-    def _report_control_source(self, charger, state, reason, at):
+    def _report_control_source(self, charger, reason, at):
         uid = charger["id"]
         previous = self._control_status.get(uid)
         if reason == "OK":
-            if previous is not None and previous != "OK":
-                _LOGGER.info("Native charger control recovered: %s (%s)", uid, previous)
-        elif previous != reason:
+            current = (reason, False)
+            if previous is not None and previous[0] != "OK":
+                _LOGGER.info("Native charger control recovered: %s (%s)", uid, previous[0])
+        else:
             unresolved = (uid in self._sessions or uid in self._interrupted_sessions
                           or uid in self._quarantine or uid in self._control_gaps)
             power = number(self.runtime.hass, charger.get("power_entity"), "power", at)
-            severity = _LOGGER.error if unresolved or (power.quality == "ok" and power.value > stop_power_limit(charger)) else _LOGGER.warning
-            severity("Native charger control unavailable: %s (%s)", uid, reason)
-        self._control_status[uid] = reason
+            critical = unresolved or (power.quality == "ok" and power.value > stop_power_limit(charger))
+            current = (reason, critical)
+            if previous != current:
+                severity = _LOGGER.error if critical else _LOGGER.warning
+                severity("Native charger control unavailable: %s (%s)", uid, reason)
+        self._control_status[uid] = current
 
     def _qualified_budget_price(self, at, currency):
         """One covered, actual effective native tariff, never spot/reference."""
@@ -1600,8 +1623,8 @@ class NativeSwitchExecutor:
         if not self._persistence_verified:
             return "CONTROL_STATE_UNVERIFIED"
         interrupted = self._interrupted_sessions.get(charger["id"])
-        if interrupted is not None and not (
-                own_intent and charger["id"] in self._start_pending and interrupted.get("pending")):
+        if charger["id"] in self._control_gaps or (interrupted is not None and not (
+                own_intent and charger["id"] in self._start_pending and interrupted.get("pending"))):
             return "UNRESOLVED_PREVIOUS_CHARGE_INTENT"
         if charger["id"] in self._paused and not resident:
             return "USER_PAUSED"
@@ -2712,6 +2735,7 @@ class NativeSwitchExecutor:
                 or not session.get("connection_epoch") or session.get("switch_only")
                 or session.get("starting_energy_kwh") is None
                 or uid in self._quarantine or uid in self._start_pending or uid in self._stop_pending
+                or uid in self._control_gaps
                 or not session["confirmed_at"] <= at < session["hard_stop_at"]
                 or cable.quality != "ok" or cable.value is not True
                 or switch is None or switch.state != "on"
@@ -2752,7 +2776,7 @@ class NativeSwitchExecutor:
         """No current observation is synthesized when a consumer reads."""
         session = self._sessions.get(charger_id)
         window = session.get("_finance_window") if session else None
-        if not window or not window["start"] < window["end"] <= at:
+        if charger_id in self._control_gaps or not window or not window["start"] < window["end"] <= at:
             return None
         expires = min(window["end"] + timedelta(minutes=2), session["hard_stop_at"])
         if at >= expires or window["configuration_revision"] != configuration_revision(self.runtime.configuration):
@@ -2762,6 +2786,9 @@ class NativeSwitchExecutor:
                 or charger.get("asset") != session["asset_id"]
                 or charger.get("energy_entity") != window["meter_entity"]
                 or self._finance_meter_identity(window["meter_entity"]) != window["meter_registry_id"]):
+            return None
+        switch = self._switch(self.runtime.hass, charger.get("control_entity"))
+        if switch is None or switch.state != "on" or self._switch_epoch_changed(charger, session, switch):
             return None
         controller_id = self.runtime.configuration["controller"]["id"]
         activity_id = sha256(dumps([controller_id, charger_id, session["asset_id"],
@@ -2789,7 +2816,7 @@ class NativeSwitchExecutor:
         capacity, efficiency = asset.get("capacity_kwh"), asset.get("charge_efficiency")
         if (session.get("asset_id") != asset["id"] or charger.get("asset") != asset["id"]
                 or not charger_is_active(charger) or uid in self._quarantine
-                or uid in self._start_pending or uid in self._stop_pending
+                or uid in self._start_pending or uid in self._stop_pending or uid in self._control_gaps
                 or not session.get("connection_epoch") or session.get("starting_energy_kwh") is None
                 or not session["confirmed_at"] <= at < session["hard_stop_at"]
                 or type(capacity) not in (int, float) or not isfinite(capacity) or capacity <= 0
@@ -3731,7 +3758,7 @@ class NativeSwitchExecutor:
                         or not charger_is_active(c)):
                     continue
                 state, reason = self._switch_evidence(self.runtime.hass, c.get("control_entity"))
-                self._report_control_source(c, state, reason, at)
+                self._report_control_source(c, reason, at)
                 self.observe_control_source(c, state, at=at)
                 if c["id"] in self._control_gaps:
                     await self.reconcile_control_gaps()
@@ -4110,6 +4137,11 @@ class NativeSwitchExecutor:
                         return result("execution_unknown",
                                       "CURRENT_HISTORY_NOT_PERSISTED" + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
                                       service_sent=True)
+                    if charger_id in self._control_gaps:
+                        protective = await self._protective_stop(charger, context)
+                        return result("execution_unknown", "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
+                                      + (";PROTECTIVE_STOP_SENT" if protective else ";PROTECTIVE_STOP_UNCONFIRMED"),
+                                      service_sent=True)
                     if resident_adjust:
                         # The checkpoint write yielded after physical readback. A
                         # concurrent STOP or changed physical evidence wins.
@@ -4191,9 +4223,11 @@ class NativeSwitchExecutor:
             charger = next((c for c in cfg["chargers"] if c["id"] == charger_id), None)
             recovered_session = None
             def result(status, reason, **extras):
+                nonlocal recovered_session
                 record_readback()
                 if status == "confirmed" and action in ("stop", "pause") and charger_id in self._control_gaps:
                     self._interrupt_control_gap(charger_id, self._control_gaps.pop(charger_id))
+                    recovered_session = None
                 recorded = self._publish(charger_id, request_id, action, status,
                                          reason, at, recovered_session=recovered_session,
                                          completion=completion, stop_decision=stop_decision if action in ("stop", "pause") else None,
@@ -4503,9 +4537,10 @@ class NativeSwitchExecutor:
                     power = number(self.runtime.hass, charger.get("power_entity"),
                                    "power", at)
                     checkpoint = self._interrupted_sessions.get(charger_id)
-                    since = (datetime.fromisoformat(checkpoint["control_lost_at"] or checkpoint["session"]["started_at"])
-                             if checkpoint and "control_lost_at" in checkpoint else
-                             datetime.fromisoformat(checkpoint["session"]["started_at"]) if checkpoint else None)
+                    since = (datetime.fromisoformat(checkpoint["session"]["started_at"])
+                             if checkpoint else None)
+                    if checkpoint and checkpoint.get("control_lost_at"):
+                        since = max(since, datetime.fromisoformat(checkpoint["control_lost_at"]))
                     # An old idle sample cannot clear a later unknown command.
                     previous = self._outcomes.get(charger_id, {})
                     if (charger_id in self._quarantine
@@ -4519,7 +4554,9 @@ class NativeSwitchExecutor:
                                          observed_at=switch_at)
                         return await persist_confirmed_stop(outcome)
                     if (power.quality == "ok" and power.value <= stop_power_limit(charger)
-                            and (since is None or power.observed_at is not None and power.observed_at >= since)):
+                            and (since is None or power.observed_at is not None and power.observed_at >= since)
+                            and (not checkpoint or not checkpoint.get("control_lost_at")
+                                 or switch_at is not None and switch_at >= since)):
                         outcome = result("confirmed", "ALREADY_PHYSICALLY_STOPPED",
                                          observed_at=power.observed_at,
                                          measured_kw=power.value)

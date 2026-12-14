@@ -2747,6 +2747,33 @@ async def test_installed_late_native_controls_recover_without_reload(hass: HomeA
     await hass.async_block_till_done()
     assert cap()["resident_start_allowed"]
     assert commands == ["turn_on", "turn_off"]
+
+    # Real HA state events, including source loss and return before the
+    # coalesced reconcile, must retire an owned session, not adopt it.
+    started = await runtime.executor.execute("peer", "manual_start",
+                                            manual_request={"duration_minutes": 5})
+    assert started["status"] == "confirmed", started["reason"]
+    hass.states.async_set("switch.peer_drive", "unavailable")
+    await hass.async_block_till_done()
+    peer = runtime.executor.capabilities()["peer"]
+    assert peer["control_source_reason"] == "CONTROL_SOURCE_UNAVAILABLE"
+    assert peer["recovery_required"]
+    assert peer["stop_request_allowed"] and not peer["stop_allowed"]
+    assert "peer" not in runtime.executor.session_snapshot()
+    stopped = await runtime.executor.execute("peer", "manual_stop")
+    assert stopped["status"] == "execution_unknown" and not stopped["service_sent"]
+    assert commands == ["turn_on", "turn_off", "turn_on"]
+    hass.states.async_set("switch.peer_drive", "on")
+    await hass.async_block_till_done()
+    assert commands == ["turn_on", "turn_off", "turn_on", "turn_off"]
+    receipt = runtime.executor.completed_sessions()[-1]
+    assert receipt["continuity_quality"] == "unknown"
+    assert receipt["actual_energy_kwh"] is None
+    assert receipt["recovery_stop_confirmed"]
+    assert runtime.executor.capabilities()["peer"]["paused"]
+    assert not runtime.executor.capabilities()["peer"]["recovery_required"]
+    assert hass.data[DOMAIN][entry.entry_id] is runtime
+    assert registry.async_get_entity_id("sensor", DOMAIN, uid) == entity
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

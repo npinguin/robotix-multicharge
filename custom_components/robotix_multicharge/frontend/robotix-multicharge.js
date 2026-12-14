@@ -89,6 +89,8 @@ const MC_REASONS={
   BUDGET_MEASURED_PROGRESS_UNAVAILABLE:"Previous progress unknown",
   PHYSICAL_PHASES_UNVERIFIED:"Wiring unknown",
   NATIVE_SWITCH_UNAVAILABLE:"Charger unavailable",
+  CONTROL_SOURCE_MISSING:"No source",CONTROL_SOURCE_UNKNOWN:"Unknown",
+  CONTROL_SOURCE_UNAVAILABLE:"Charger unavailable",CONTROL_SOURCE_INVALID:"Charger control missing",
   SESSION_CHANGED_REOPEN_CHARGING:"Session changed; reopen charging options",
   MANUAL_ONE_OFF_NOT_AVAILABLE:"Unavailable"
 
@@ -4076,7 +4078,8 @@ class RobotixMultiChargeCard extends HTMLElement {
       const [start,stop,auto]=buttons;
       start.disabled=unavailable||!this.canCharge(charger.id,"manual_start")||!this.nativeCommandEntity(charger.id,"manual_start")||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
       start.title=reason!=="READY"?mcReason(reason):"";
-      stop.disabled=unavailable||!this.canCharge(charger.id,"manual_stop")||!this.nativeCommandEntity(charger.id,"manual_stop")||this.commandBusy(charger.id,"manual_stop")||!capability.stop_allowed;
+      stop.disabled=unavailable||!this.canCharge(charger.id,"manual_stop")||!this.nativeCommandEntity(charger.id,"manual_stop")||this.commandBusy(charger.id,"manual_stop")||!(capability.stop_request_allowed??capability.stop_allowed);
+      stop.title=capability.stop_allowed?"":mcReason(capability.control_source_reason||"NATIVE_SWITCH_UNAVAILABLE");
       auto.disabled=unavailable||!this.canCharge(charger.id,"auto")||!this.nativeCommandEntity(charger.id,"auto")||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
         (capability.automation_enabled===true&&!capability.resident_manual_active)||capability.control_mode==="Automatic"&&!capability.resident_manual_active;
       const active=Boolean(this._data.active_sessions?.[charger.id])||this._data.charger_states?.[charger.id]?.operational_status?.status==="charging";
@@ -4094,9 +4097,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       const bad=["rejected","execution_unknown"].includes(outcome?.status);
       const pending=["requested","accepted_unconfirmed"].includes(outcome?.status);
       const changed=!this.liveCharger(charger,assetId);
-      status.hidden=!bad&&!pending&&!changed;
-      status.className="small command-feedback"+(bad||changed?" error":pending?" pending":"");
-      status.textContent=changed?mcTr("Settings changed; refresh and retry"):bad?mcReason(outcome.reason):pending?mcTr("Pending"):"";
+      const cap=this._data.command_capabilities?.[charger.id]||{};
+      const recovery=cap.recovery_required===true;
+      status.hidden=!bad&&!pending&&!changed&&!recovery;
+      status.className="small command-feedback"+(bad||changed?" error":pending||recovery?" pending":"");
+      status.textContent=changed?mcTr("Settings changed; refresh and retry"):recovery?mcReason("PREVIOUS_COMMAND_UNCONFIRMED"):bad?mcReason(outcome.reason):pending?mcTr("Pending"):"";
       status.setAttribute("role",bad||changed?"alert":"status");
     });
   }
