@@ -244,7 +244,18 @@ async def native_asset_settings_authority(hass, context, runtime, uid, changes):
     matches = [eid for eid, owner in hass.data.get(DOMAIN, {}).items() if owner is runtime]
     if len(matches) != 1:
         raise RuntimeError("MultiCharge native owner unavailable")
-    checks = {ref for key in changes for ref in fields[key]}
+    # A finite-goal edit may implicitly clear the other finite goals.
+    # Require native control permission on every field that actually changes,
+    # including changes made by normalization rather than the request body.
+    asset = next((row for row in runtime.configuration["assets"] if row["id"] == uid), None)
+    if asset is None:
+        raise RuntimeError("MultiCharge native asset unavailable")
+    affected = set(changes)
+    if changes.get("requested_budget_amount") is not None:
+        affected.update(key for key in ("requested_kwh","requested_duration_minutes") if asset.get(key) is not None)
+    elif changes.get("requested_kwh") is not None or changes.get("requested_duration_minutes") is not None:
+        affected.update(key for key in ("requested_budget_amount","requested_budget_currency") if asset.get(key) is not None)
+    checks = {ref for key in affected for ref in fields[key]}
     revisions = set()
     for platform, field in sorted(checks):
         entity = registered_owner_entity(er.async_get(hass), dr.async_get(hass),
@@ -256,12 +267,17 @@ async def native_asset_settings_authority(hass, context, runtime, uid, changes):
     return revisions.pop()
 
 
-async def native_preference_authority(entity, kind, uid, platform, field):
+async def native_preference_authority(entity, kind, uid, platform, field, *, changes=None):
     """Reuse the native actor check for the owning entity's sole settings writer."""
     context = entity._context
     async def authorize():
-        return await require_native_actor(entity.hass, context, entity.runtime,
+        revision = await require_native_actor(entity.hass, context, entity.runtime,
             kind, uid, platform, field, entity.entity_id)
+        if revision is not None and kind == "asset" and changes is not None:
+            grouped = await native_asset_settings_authority(entity.hass, context, entity.runtime, uid, changes)
+            if grouped != revision:
+                raise RuntimeError("MultiCharge native settings changed")
+        return revision
     revision = await authorize()
     return ({"expected_revision": revision, "authorize": authorize}
             if revision is not None else {})
