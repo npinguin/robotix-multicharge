@@ -537,9 +537,13 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       "switch.native_evse":{state:"on",attributes:{friendly_name:"Native Charger"}},
       "sensor.native_power":{state:"2000",attributes:{friendly_name:"Native power",unit_of_measurement:"W"}},
       "number.native_current":{state:"16",attributes:{friendly_name:"Native current",min:6,max:32,step:1}},
-      "switch.unrelated":{state:"off",attributes:{friendly_name:"Unrelated switch"}}
+      "switch.unrelated":{state:"off",attributes:{friendly_name:"Unrelated switch"}},
+      "sensor.new_vehicle_soc":{state:"42",attributes:{unit_of_measurement:"%"}},
+      "binary_sensor.new_connected":{state:"off",attributes:{device_class:"plug"}},
+      "sensor.new_power":{state:"0",attributes:{unit_of_measurement:"W"}}
     },
       callWS:async msg=>{
+        if(msg.discover_charger)return {charger_setup_draft:{device_matched:true,proposed_missing:{connected_entity:"binary_sensor.new_connected",power_entity:"sensor.new_power"}}};
         if(msg.finance_start&&msg.finance_end)return {finance_start:msg.finance_start,finance_end:msg.finance_end,configuration_revision:data.configuration_revision,snapshot_at:data.snapshot_at,period_costs:{},period_reconciliation:{},finance_slices:[]};
         if(msg.history_date){historyDate=msg.history_date;return {...data,actual_history_quality:"SESSION_HISTORY"};}
         if(msg.type==="robotix_multicharge/update_settings"){
@@ -630,11 +634,35 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       c.control_owner==="multicharge"&&!activation.isConnected&&confirmed?.value==="multicharge"&&
       ownerEditor()?.querySelector(".owner-draft-actions button")?.disabled&&
       root.textContent.includes("Active")&&root.textContent.includes("Saved");
+    // Ordinary onboarding is not another technical configuration journey.
+    const input=(form,label)=>[...form.querySelectorAll(".field")].find(node=>node.querySelector("label")?.textContent===label)?.querySelector("input,select");
+    const visible=node=>!!node&&node.getBoundingClientRect().height>0;
+    btn("Add charger").click();
+    const createCharger=root.querySelector("section.dashboard-create");
+    const chargerSwitch=input(createCharger,"Native Charger control switch");
+    const cable=input(createCharger,"Cable/connection sensor"),meter=input(createCharger,"Actual Charger power meter");
+    const everydayCharger=visible(chargerSwitch)&&visible(cable)&&visible(meter)&&
+      !visible(input(createCharger,"Stable charger ID"));
+    chargerSwitch.value="switch.unrelated";chargerSwitch.dispatchEvent(new Event("change",{bubbles:true}));
+    await new Promise(resolve=>setTimeout(resolve,30));
+    const suggested=cable.value==="binary_sensor.new_connected"&&meter.value==="sensor.new_power"&&writes===3;
+    btn("Cancel",createCharger).click();
+    [...root.querySelectorAll(".tabs button")].find(b=>b.textContent==="Chargeable Assets").click();
+    btn("Add asset").click();
+    const createAsset=root.querySelector("form.dashboard-create");
+    const assetGoal=input(createAsset,"Charging goal"),soc=input(createAsset,"Battery SoC sensor");
+    const capacity=input(createAsset,"Usable battery capacity (kWh)"),efficiency=input(createAsset,"Charging efficiency (%)");
+    const everydayAsset=visible(soc)&&visible(capacity)&&visible(efficiency)&&
+      [...soc.options].some(option=>option.value==="sensor.new_vehicle_soc");
+    assetGoal.value="duration";assetGoal.dispatchEvent(new Event("change",{bubbles:true}));
+    const finiteSimple=!visible(soc)&&!visible(capacity)&&!visible(efficiency);
+    btn("Cancel",createAsset).click();
+    const ordinarySetup=everydayCharger&&suggested&&everydayAsset&&finiteSimple&&writes===3;
     document.getElementById("smoke-result").textContent=JSON.stringify({
       view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
       documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
-      observed,visibleSetup,prefilled,progressive,noWrite,reviewed,denied,active
+      observed,visibleSetup,prefilled,progressive,noWrite,reviewed,denied,active,ordinarySetup
     });
     return;
   }
