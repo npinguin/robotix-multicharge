@@ -336,6 +336,27 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertAlmostEqual(result["asset"]["car_a"]["cost"], -0.2)
         self.assertAlmostEqual(result["charger"]["a"]["cost"], -0.2)
 
+    def test_controller_only_plan_valuation_skips_unused_owner_work(self):
+        from unittest.mock import patch
+        mid = NOW + timedelta(minutes=15)
+        end = mid + timedelta(minutes=15)
+        slots = [
+            SimpleNamespace(charger_uid="a", asset_uid="car_a", start=NOW, end=mid, power_kw=4),
+            SimpleNamespace(charger_uid="b", asset_uid="car_b", start=mid, end=end, power_kw=4),
+        ]
+        prices = [self._price(NOW, mid, -0.2, basis="spot"),
+                  self._price(mid, end, 0.3, basis="spot")]
+        for quotes, until in ((prices, end), (prices[:1], end), (prices, mid)):
+            full = mod.planned_costs(slots, quotes, NOW, until=until)
+            with patch.object(mod, "_run_valuation", wraps=mod._run_valuation) as valuation:
+                scoped = mod.planned_costs(slots, quotes, NOW, until=until, controller_only=True)
+            valuation.assert_called_once()
+            self.assertEqual(scoped["controller"], full["controller"])
+            self.assertEqual(scoped["asset"], {})
+            self.assertEqual(scoped["charger"], {})
+        self.assertEqual(mod.planned_costs([], prices, NOW, controller_only=True),
+                         mod.planned_costs([], prices, NOW))
+
     def test_planned_cost_shared_owners_and_negative_prices(self):
         start = NOW
         mid = start + timedelta(minutes=15)

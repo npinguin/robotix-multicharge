@@ -1379,6 +1379,11 @@ for(const key of [
  "home_power_entity","grid_power_entity","site_power_entity","binding_entity"
 ])MC_EDIT_SOURCE_DOMAINS[key]=["sensor"];
 const MC_DAYS=["mon","tue","wed","thu","fri","sat","sun"];
+// Exact native entity fields; protective STOP remains administrator-only.
+const MC_CHARGE_FIELDS=Object.freeze({
+  manual_start:"start",manual_adjust:"start",manual_stop:"manual_stop",
+  auto:"auto",stop:"stop",pause:"pause",resume:"resume"
+});
 
 function mcAssetGoalText(a){
   if(a.requested_budget_amount!==undefined)
@@ -1578,8 +1583,8 @@ class RobotixMultiChargeCard extends HTMLElement {
   }
   canCharge(id,action){
     if(this.canManage())return true;
-    const field=({manual_start:"start",manual_adjust:"start",manual_stop:"manual_stop",auto:"auto",pause:"pause",resume:"resume"})[action];
-    return !!field&&this.residentField("charger",id,field);
+    const field=MC_CHARGE_FIELDS[action];
+    return action!=="stop"&&typeof field==="string"&&this.residentField("charger",id,field);
   }
   canEditDailyAsset(id,group){
     if(this.canEditSettings())return true;
@@ -2015,7 +2020,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     }
   }
   nativeCommandEntity(charger,action){
-    const field=({manual_start:"start",manual_adjust:"start",manual_stop:"manual_stop",auto:"auto",stop:"stop",pause:"pause",resume:"resume"})[action];
+    const field=MC_CHARGE_FIELDS[action];
     const entity=field&&this.ownerEntity("charger",charger,field);
     return typeof entity==="string"&&entity.startsWith("button.")?entity:null;
   }

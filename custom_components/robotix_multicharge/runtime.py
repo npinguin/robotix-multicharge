@@ -1224,6 +1224,16 @@ class MultiChargeRuntime:
         # The forecast visibility preference is presentation, not goal truth.
         self.goal_assessments = {}
         requests = {d.charger_uid: d for d in (*demands, *indicative_demands)}
+        # Index only this refresh's future slots. Keep conditional and actual
+        # proposals separate, including their gaps and original charger IDs.
+        future_by_kind = {}
+        for conditional, assessment in ((False, self.assessment), (True, self.forecast_assessment)):
+            by_charger = {}
+            if assessment is not None:
+                for slot in assessment.plan.slots:
+                    if slot.end > at:
+                        by_charger.setdefault(slot.charger_uid, []).append(slot)
+            future_by_kind[conditional] = by_charger
         for row in cfg["chargers"]:
             uid = row["id"]
             asset = assets.get(row.get("asset"))
@@ -1270,10 +1280,9 @@ class MultiChargeRuntime:
                     and reason in ("DEADLINE_PASSED", "INSUFFICIENT_CAPACITY_OR_TIME",
                                    "PRICE_LIMIT_BLOCKED", "CHARGING_WINDOW_LIMITED")):
                 status = "shortfall"
-            future = [
-                slot for slot in assessment.plan.slots
-                if slot.charger_uid == uid and slot.end > at
-            ] if assessment and not measured_target_met else []
+            future = future_by_kind[conditional].get(uid, ()) if not measured_target_met else ()
+            minimum_power = minimum_planning_power(chargers[uid])
+            conversion_missing = missing_current_conversion(chargers[uid])
             # Adjacent quarters form one display window; retain all gaps.
             # The same planner slots remain authoritative for actual power.
             windows = []
@@ -1304,14 +1313,14 @@ class MultiChargeRuntime:
                 "price_currency": request.price_currency if request else asset.get("price_currency"),
                 "assumption": self.forecast_assumptions.get(uid, {}).get("assumption"),
                 "power_capability_verified": self.forecast_assumptions.get(uid, {}).get(
-                    "power_capability_verified", not missing_current_conversion(chargers[uid])),
-                "minimum_planning_power_kw": minimum_planning_power(chargers[uid]),
-                "minimum_planning_power_assumed": missing_current_conversion(chargers[uid]),
+                    "power_capability_verified", not conversion_missing),
+                "minimum_planning_power_kw": minimum_power,
+                "minimum_planning_power_assumed": conversion_missing,
                 "deadline_recovery": recovery,
                 "maximum_reserved_power_kw": max((slot.power_kw for slot in future), default=None),
                 "headroom_boost": any(
                     slot.planning_power_kw is not None
-                    and slot.power_kw > minimum_planning_power(chargers[uid])+1e-6
+                    and slot.power_kw > minimum_power+1e-6
                     and slot.strategy != "deadline_recovery" for slot in future),
                 "session_draw_estimate": self.observations["chargers"][uid].get("session_draw_estimate"),
             }
@@ -2294,7 +2303,7 @@ class MultiChargeRuntime:
                 [slot for slot in assessment.plan.slots
                  if (charger_id is None or slot.charger_uid == charger_id)
                  and (asset_id is None or slot.asset_uid == asset_id)] if assessment else (),
-                self.price_slots, max(at, first), until=last,
+                self.price_slots, max(at, first), until=last, controller_only=True,
             )["controller"]["site"]
         result.update({
             "plan_palette": dict(PLAN_COLORS),

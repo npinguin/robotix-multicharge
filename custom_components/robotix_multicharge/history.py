@@ -409,12 +409,14 @@ def _run_valuation(segments, price_slots, *, partition=None):
             "estimated_cost_currency": currency, "estimated_cost_basis": basis}
 
 
-def planned_costs(slots, price_slots, at, *, until=None):
+def planned_costs(slots, price_slots, at, *, until=None, controller_only=False):
     """Single read-only valuation of proposed executable plan, by stable owner.
 
     Only future energy in the current planner's actual slots is counted.
     Conditional alternatives and accepted historical slots are not added.
     Unknown/mixed prices never become a zero or a deceptively complete total.
+    Controller-only chart views skip unused owner valuation; the default
+    remains the complete owner breakdown.
     """
     groups = {"controller": {"site": []}, "charger": {}, "asset": {}}
     for row in slots:
@@ -424,9 +426,10 @@ def planned_costs(slots, price_slots, at, *, until=None):
             continue
         segment = (start, end, power)
         groups["controller"]["site"].append(segment)
-        groups["charger"].setdefault(row.charger_uid, []).append(segment)
-        if row.asset_uid is not None:
-            groups["asset"].setdefault(row.asset_uid, []).append(segment)
+        if not controller_only:
+            groups["charger"].setdefault(row.charger_uid, []).append(segment)
+            if row.asset_uid is not None:
+                groups["asset"].setdefault(row.asset_uid, []).append(segment)
     # All owner groups are subsets of the same site segments. Reuse the
     # exact UTC quote partition, retaining each group's own quality.
     site = groups["controller"]["site"]

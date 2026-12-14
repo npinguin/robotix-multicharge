@@ -345,7 +345,11 @@ class RuntimeTests(unittest.TestCase):
         data = {"sensor.soc": state("88", "%"), "sensor.power": state("0", "W"),
                 "binary_sensor.cable": state("on")}
         rt = _ProductionRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), cfg)
-        rt.refresh(NOW)
+        from multicharge_runtime_test import runtime as runtime_module
+        with patch.object(runtime_module, "minimum_planning_power",
+                          wraps=runtime_module.minimum_planning_power) as minimum:
+            rt.refresh(NOW)
+        minimum.assert_called_once()
         result = rt.read_plan(NOW, NOW+timedelta(minutes=15))
         self.assertEqual(result["slots"], [])
         self.assertEqual(result["forecast_slots"], [])
@@ -581,6 +585,25 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(rt.assessment.plan.slots)
         self.assertEqual({slot.charger_uid for slot in rt.assessment.plan.slots}, {"drive"})
         self.assertEqual(rt.excluded["inactive"], "CHARGER_INACTIVE")
+        self.assertFalse(rt.goal_assessments["drive"]["conditional"])
+        self.assertTrue(rt.goal_assessments["inactive"]["conditional"])
+        # Check each goal against its own complete planner result rather than
+        # chart visibility or the other charger's slots.
+        for uid, assessment in (("drive", rt.assessment),
+                                ("inactive", rt.forecast_assessment)):
+            slots = [slot for slot in assessment.plan.slots
+                     if slot.charger_uid == uid and slot.end > NOW] if assessment else []
+            goal = rt.goal_assessments[uid]
+            self.assertEqual(goal["next_charge_at"],
+                             min(slot.start for slot in slots).isoformat() if slots else None)
+            self.assertEqual(goal["planned_finish_at"],
+                             max(slot.end for slot in slots).isoformat() if slots else None)
+            for window in goal["timeline_windows"]:
+                first = datetime.fromisoformat(window["start"])
+                last = datetime.fromisoformat(window["end"])
+                covered = [slot for slot in slots if first <= slot.start and slot.end <= last]
+                self.assertEqual(sum((slot.end-slot.start).total_seconds() for slot in covered),
+                                 (last-first).total_seconds())
 
     def test_selected_current_price_can_supply_native_interval_forecast(self):
         cfg = sample()

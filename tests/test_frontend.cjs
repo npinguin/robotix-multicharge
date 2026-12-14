@@ -315,6 +315,16 @@ function content(node){
 async function main(){
   // Pending UI readback is not a cross-charger lock. STOP can preempt
   // its own START too; duplicate STOP and late START feedback are guarded.
+  const permissionsCard=new Card();
+  permissionsCard._hass={user:{id:"resident",is_admin:false}};
+  permissionsCard._dataActor="resident";
+  permissionsCard._data={resident_controls:{chargers:{a:["start","manual_stop","auto","pause","resume","stop"]}}};
+  for(const action of ["manual_start","manual_adjust","manual_stop","auto","pause","resume"])
+    assert.equal(permissionsCard.canCharge("a",action),true);
+  assert.equal(permissionsCard.canCharge("a","stop"),false,"Protective STOP remains administrator-only");
+  assert.equal(permissionsCard.canCharge("a","unknown"),false);
+  assert.equal(permissionsCard.canCharge("b","manual_start"),false);
+
   const concurrent=new Card(), pendingCommands=[];
   concurrent.render=()=>{};concurrent.load=async()=>{};
   concurrent._data={controller_id:"site",configuration_revision:"concurrent-revision",preference_entities:{chargers:{a:{start:"button.registered_a_start",manual_stop:"button.registered_a_stop"},b:{manual_stop:"button.registered_b_stop"}}}};
