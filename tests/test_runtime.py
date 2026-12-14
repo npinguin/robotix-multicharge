@@ -1236,6 +1236,45 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(len(merged["slots"]), 1)
             self.assertEqual(merged["slots"][0]["accepted_power_kw"], 2.3)
 
+    def test_plan_projection_keeps_confirmed_intervals_and_exact_legacy_receipts_separate(self):
+        data = {"sensor.soc": state("50", "%"),
+                "sensor.power": state("0", "W"),
+                "binary_sensor.cable": state("on")}
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get)), sample())
+        rt.refresh(NOW)
+        first, second = rt.assessment.plan.slots[:2]
+        confirmed_from = first.start + timedelta(minutes=5)
+        changed_at = first.start + timedelta(minutes=8)
+        closed_at = first.end - timedelta(minutes=2)
+        receipt = {"charger_id": "drive", "asset_id": "car",
+                   "start": first.start, "end": first.end,
+                   "power_kw": 2.3, "current_a": None,
+                   "confirmed_from": confirmed_from.isoformat(),
+                   "changes": [{"at": changed_at.isoformat(),
+                                "power_kw": 1.8, "current_a": None}],
+                   "closed_at": closed_at.isoformat()}
+        legacy = {"charger_id": "drive", "asset_id": "car",
+                  "start": second.start, "end": second.end,
+                  "power_kw": 3.1, "current_a": None}
+        with patch.object(rt.executor, "accepted_slots", return_value={
+                ("drive", first.start): receipt, ("drive", second.start): legacy}):
+            rows = rt.read_plan(first.start, second.end, charger_id="drive",
+                                asset_id="car", technical=True)["slots"]
+        self.assertEqual(len(rows), 4)
+        proposal = next(row for row in rows if row["start"] == first.start.isoformat())
+        self.assertEqual(proposal["proposed_power_kw"], first.expected_power_kw)
+        self.assertIsNone(proposal["accepted_power_kw"])
+        intervals = [row for row in rows if row.get("accepted_timing_quality") == "confirmed_interval"]
+        self.assertEqual([(row["start"], row["end"], row["accepted_power_kw"]) for row in intervals], [
+            (confirmed_from.isoformat(), changed_at.isoformat(), 2.3),
+            (changed_at.isoformat(), closed_at.isoformat(), 1.8),
+        ])
+        self.assertTrue(all(row["proposed_power_kw"] is None for row in intervals))
+        merged = next(row for row in rows if row["start"] == second.start.isoformat())
+        self.assertEqual(merged["proposed_power_kw"], second.expected_power_kw)
+        self.assertEqual(merged["accepted_power_kw"], 3.1)
+        self.assertEqual(merged["accepted_timing_quality"], "legacy_quarter_receipt")
+
     def test_executor_owned_manual_reservations_keep_original_ceiling_and_boundary(self):
         from multicharge_runtime_test.domain import Charger
         rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())

@@ -4194,6 +4194,108 @@ class NativeSwitchExecutor:
             self._current_pending.discard(charger_id)
             self._stop_requested.discard(charger_id)
 
+    def _resolve_command_current(self, charger, assets, at, action, current_a,
+                                 plan_slot, resident_start, active_regulation):
+        """Resolve the requested current under the existing command lock.
+
+        Admission and grant checks remain with this executor. This method
+        selects a current and validates it; it does not dispatch a command.
+        """
+        requested_kw = None
+        if charger["kind"] == "variable_current":
+            if resident_start:
+                assigned = next((a for a in assets if a["id"] == charger.get("asset")), None)
+                grid = charger_operating_grid(charger)
+                ceiling = current_a
+                if ceiling is not None and (not isfinite(ceiling) or ceiling <= 0):
+                    return current_a, None, "NO_SAFE_ADJUSTABLE_CURRENT"
+                if grid and assigned and assigned.get("max_charge_kw") is not None:
+                    asset_ceiling = assigned["max_charge_kw"] / grid[3]
+                    ceiling = min(ceiling, asset_ceiling) if ceiling is not None else asset_ceiling
+                current_a = self._highest_safe_current(charger, at, ceiling=ceiling, resident=True)
+                if current_a is None:
+                    return current_a, None, "NO_SAFE_ADJUSTABLE_CURRENT"
+            if current_a is None and action == "start" and plan_slot is None:
+                current_a = self._highest_safe_current(charger, at)
+                if current_a is None:
+                    return current_a, None, "NO_SAFE_ADJUSTABLE_CURRENT"
+            if plan_slot is not None:
+                if ((not active_regulation and not self._grant_is_current(plan_slot, at))
+                        or plan_slot.charger_uid != charger["id"]
+                        or plan_slot.asset_uid != charger.get("asset")):
+                    return current_a, None, "PLAN_SLOT_NOT_AUTHORIZED"
+                if active_regulation:
+                    if (type(current_a) not in (int, float)
+                            or not isfinite(current_a) or plan_slot.current_a is None):
+                        return current_a, None, "ACTIVE_REGULATION_INVALID_CURRENT"
+                else:
+                    current_a = plan_slot.current_a
+                    # A boost is optional. If fresh shared capacity has
+                    # shrunk, preserve the usable part of this quarter.
+                    if plan_slot.planning_power_kw is not None:
+                        current_a = self._highest_safe_current(
+                            charger, at, ceiling=current_a, plan_slot=plan_slot,
+                        )
+                        if current_a is None:
+                            return current_a, None, "NO_SAFE_ADJUSTABLE_CURRENT"
+            problem, requested_kw = self._requested_current(charger, current_a, at)
+            if problem:
+                return current_a, None, problem
+        elif action == "set_current" or (resident_start and current_a is not None):
+            return current_a, None, "ON_OFF_CANNOT_MODULATE"
+        return current_a, requested_kw, None
+
+    async def _release_pause(self, charger, state, at, return_auto, result):
+        """Release only the durable admission hold after verified idle."""
+        charger_id = charger["id"]
+        if charger_id not in self._paused:
+            return result("rejected", "CHARGER_NOT_PAUSED")
+        if charger_id in self._quarantine or charger_id in self._sessions:
+            return result("rejected", "UNCONFIRMED_SESSION_CANNOT_RESUME")
+        power = number(self.runtime.hass, charger.get("power_entity"),
+                       "power", at)
+        switch_only_idle = (return_auto and charger["kind"] == "on_off"
+            and charger.get("asset") is None and power.quality != "ok"
+            and charger_id not in self._interrupted_sessions)
+        if (state.state != "off" or (charger.get("power_entity") and not switch_only_idle and (
+                power.quality != "ok" or power.value > stop_power_limit(charger)))):
+            return result("rejected", "PHYSICAL_STOP_NOT_VERIFIED")
+        self._paused.remove(charger_id)
+        if not await self.runtime.persist_control_state():
+            self._paused.add(charger_id)
+            self._persistence_verified = False
+            return result("execution_unknown", "PAUSE_RELEASE_NOT_PERSISTED")
+        # Resume only releases the admission hold; it NEVER energizes
+        # hardware. A real future quarter plan or explicit manual
+        # START must independently pass all physical gates.
+        return result("confirmed", "PAUSE_RELEASED_NO_PHYSICAL_START",
+                      observed_at=power.observed_at or getattr(state, "last_updated", None),
+                      measured_kw=power.value if power.quality == "ok" else None)
+
+    async def _checkpoint_confirmed_start(self, charger, observed, manual_request,
+                                          command_at, baseline, plug_epoch, current_a):
+        """Retain the original session only after independent START readback."""
+        charger_id = charger["id"]
+        reason = self._start_session(
+            charger, observed, manual_request, command_at=command_at,
+            baseline=baseline, plug_epoch=plug_epoch,
+        )
+        if reason is None and charger["kind"] == "variable_current":
+            self._sessions[charger_id]["target_current_a"] = current_a
+        if reason is None:
+            native_switch = self._switch(self.runtime.hass, charger["control_entity"])
+            changed = getattr(native_switch, "last_changed", None)
+            self._sessions[charger_id]["switch_on_since"] = (
+                changed.isoformat() if changed is not None else None)
+            self._interrupted_sessions.pop(charger_id, None)
+            # Preserve the independent automation hold.
+            if not await self.runtime.persist_control_state():
+                self._persistence_verified = False
+                reason = "SESSION_CHECKPOINT_NOT_PERSISTED"
+            elif charger_id in self._control_gaps or charger_id in self._stop_requested:
+                reason = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
+        return reason
+
     async def _execute_once(self, charger_id, action, request_id, *, context,
                             readback_seconds, current_a, plan_slot, manual_request,
                             active_regulation, completion, stop_decision,
@@ -4297,8 +4399,9 @@ class NativeSwitchExecutor:
             entity = charger.get("control_entity")
             if not entity or not entity.startswith("switch."):
                 return result("rejected", "NATIVE_SWITCH_REQUIRED")
-            if charger_activation_reason(charger):
-                return result("rejected", charger_activation_reason(charger))
+            activation_reason = charger_activation_reason(charger)
+            if activation_reason:
+                return result("rejected", activation_reason)
             state = self._switch(self.runtime.hass, entity)
             if state is None:
                 if action in ("stop", "pause"):
@@ -4370,8 +4473,6 @@ class NativeSwitchExecutor:
                     action = "stop"
                 elif charger_id in self._paused:
                     action = "resume"
-                elif charger_id in self._quarantine or charger_id in self._interrupted_sessions:
-                    return result("rejected", "PREVIOUS_COMMAND_UNCONFIRMED")
                 else:
                     return result("confirmed", "ALREADY_AUTOMATIC")
             if action in ("stop", "pause"):
@@ -4385,29 +4486,7 @@ class NativeSwitchExecutor:
                     self._draw_samples.pop(charger_id, None)
                 recovered_session = self._recovery_session_for_stop(charger, state, at)
             if action == "resume":
-                if charger_id not in self._paused:
-                    return result("rejected", "CHARGER_NOT_PAUSED")
-                if charger_id in self._quarantine or charger_id in self._sessions:
-                    return result("rejected", "UNCONFIRMED_SESSION_CANNOT_RESUME")
-                power = number(self.runtime.hass, charger.get("power_entity"),
-                               "power", at)
-                switch_only_idle = (return_auto and charger["kind"] == "on_off"
-                    and charger.get("asset") is None and power.quality != "ok"
-                    and charger_id not in self._interrupted_sessions)
-                if (state.state != "off" or (charger.get("power_entity") and not switch_only_idle and (
-                        power.quality != "ok" or power.value > stop_power_limit(charger)))):
-                    return result("rejected", "PHYSICAL_STOP_NOT_VERIFIED")
-                self._paused.remove(charger_id)
-                if not await self.runtime.persist_control_state():
-                    self._paused.add(charger_id)
-                    self._persistence_verified = False
-                    return result("execution_unknown", "PAUSE_RELEASE_NOT_PERSISTED")
-                # Resume only releases the admission hold; it NEVER energizes
-                # hardware. A real future quarter plan or explicit manual
-                # START must independently pass all physical gates.
-                return result("confirmed", "PAUSE_RELEASED_NO_PHYSICAL_START",
-                              observed_at=power.observed_at or getattr(state, "last_updated", None),
-                              measured_kw=power.value if power.quality == "ok" else None)
+                return await self._release_pause(charger, state, at, return_auto, result)
             if (action == "pause" or resident_stop) and charger_id not in self._paused:
                 self._paused.add(charger_id)
                 if not await self.runtime.persist_control_state():
@@ -4417,47 +4496,12 @@ class NativeSwitchExecutor:
                         return result("rejected", "PAUSE_HOLD_NOT_PERSISTED")
                     # A persistence fault must not prevent an authorized physical STOP.
             if action in ("start", "set_current"):
-                if charger["kind"] == "variable_current":
-                    if resident_start:
-                        assigned = next((a for a in cfg["assets"] if a["id"] == charger.get("asset")), None)
-                        grid = charger_operating_grid(charger)
-                        ceiling = current_a
-                        if ceiling is not None and (not isfinite(ceiling) or ceiling <= 0):
-                            return result("rejected", "NO_SAFE_ADJUSTABLE_CURRENT")
-                        if grid and assigned and assigned.get("max_charge_kw") is not None:
-                            asset_ceiling = assigned["max_charge_kw"] / grid[3]
-                            ceiling = min(ceiling, asset_ceiling) if ceiling is not None else asset_ceiling
-                        current_a = self._highest_safe_current(charger, at, ceiling=ceiling, resident=True)
-                        if current_a is None:
-                            return result("rejected", "NO_SAFE_ADJUSTABLE_CURRENT")
-                    if current_a is None and action == "start" and plan_slot is None:
-                        current_a = self._highest_safe_current(charger, at)
-                        if current_a is None:
-                            return result("rejected", "NO_SAFE_ADJUSTABLE_CURRENT")
-                    if plan_slot is not None:
-                        if ((not active_regulation and not self._grant_is_current(plan_slot, at))
-                                or plan_slot.charger_uid != charger_id
-                                or plan_slot.asset_uid != charger.get("asset")):
-                            return result("rejected", "PLAN_SLOT_NOT_AUTHORIZED")
-                        if active_regulation:
-                            if (type(current_a) not in (int, float)
-                                    or not isfinite(current_a) or plan_slot.current_a is None):
-                                return result("rejected", "ACTIVE_REGULATION_INVALID_CURRENT")
-                        else:
-                            current_a = plan_slot.current_a
-                            # A boost is optional. If fresh shared capacity has
-                            # shrunk, preserve the usable part of this quarter.
-                            if plan_slot.planning_power_kw is not None:
-                                current_a = self._highest_safe_current(
-                                    charger, at, ceiling=current_a, plan_slot=plan_slot,
-                                )
-                                if current_a is None:
-                                    return result("rejected", "NO_SAFE_ADJUSTABLE_CURRENT")
-                    problem, requested_kw = self._requested_current(charger, current_a, at)
-                    if problem:
-                        return result("rejected", problem)
-                elif action == "set_current" or (resident_start and current_a is not None):
-                    return result("rejected", "ON_OFF_CANNOT_MODULATE")
+                current_a, requested_kw, problem = self._resolve_command_current(
+                    charger, cfg["assets"], at, action, current_a,
+                    plan_slot, resident_start, active_regulation,
+                )
+                if problem:
+                    return result("rejected", problem)
             if action == "set_current":
                 return await self._execute_current_change(
                     charger, state, current_a, requested_kw, at,
@@ -4671,24 +4715,10 @@ class NativeSwitchExecutor:
                     if observed is not None:
                         record_readback()
                         if action == "start":
-                            reason = self._start_session(
-                                charger, observed, manual_request, command_at=command_at,
-                                baseline=baseline, plug_epoch=plug_epoch,
+                            reason = await self._checkpoint_confirmed_start(
+                                charger, observed, manual_request, command_at,
+                                baseline, plug_epoch, current_a,
                             )
-                            if reason is None and charger["kind"] == "variable_current":
-                                self._sessions[charger_id]["target_current_a"] = current_a
-                            if reason is None:
-                                native_switch = self._switch(self.runtime.hass, charger["control_entity"])
-                                changed = getattr(native_switch, "last_changed", None)
-                                self._sessions[charger_id]["switch_on_since"] = (
-                                    changed.isoformat() if changed is not None else None)
-                                self._interrupted_sessions.pop(charger_id, None)
-                                # Preserve the independent automation hold.
-                                if not await self.runtime.persist_control_state():
-                                    self._persistence_verified = False
-                                    reason = "SESSION_CHECKPOINT_NOT_PERSISTED"
-                                elif charger_id in self._control_gaps or charger_id in self._stop_requested:
-                                    reason = "NATIVE_SWITCH_STATE_CHANGED_DURING_START"
                             if reason is not None:
                                 protective = await self._protective_stop(charger, context)
                                 return result(
