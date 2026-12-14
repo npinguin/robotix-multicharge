@@ -218,7 +218,11 @@ class _OwnedSelect(SelectEntity):
         if option not in self._options():
             raise ValueError("unsupported_choice")
         if self.field.startswith("ready_day_"):
-            asset = self._record()
+            desired = saved_configuration(self.entry)
+            revision = configuration_revision(desired)
+            asset = next((row for row in desired["assets"] if row["id"] == self.uid), None)
+            if asset is None:
+                raise ValueError("asset_not_found")
             selected = _saved_weekday_times(
                 asset, self.runtime.hass.config.time_zone,
             )
@@ -228,11 +232,14 @@ class _OwnedSelect(SelectEntity):
                 selected[self.field[-3:]] = option
             if not selected:
                 raise ValueError("at_least_one_specific_day_required")
+            changes = {"ready_by_repeat": "specific_days", "ready_by_weekdays": selected}
+            authority = await native_preference_authority(self, self.kind, self.uid, "select", self.field,
+                changes=changes)
+            if authority.pop("expected_revision", revision) != revision:
+                raise ValueError("stale_settings")
             await apply_native_preference(
                 self.hass, self.entry, self.runtime,
-                "asset", self.uid,
-                {"ready_by_repeat": "specific_days",
-                 "ready_by_weekdays": selected}, **authority,
+                "asset", self.uid, changes, expected_revision=revision, **authority,
             )
             return
         expected_revision = authority.pop("expected_revision", None)
