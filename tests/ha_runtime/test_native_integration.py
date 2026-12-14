@@ -177,6 +177,11 @@ async def test_native_plug_confirmation_rejects_non_admin_before_executor():
         executor=SimpleNamespace(_lock=asyncio.Lock(), confirm_current_connection=confirm),
         refresh=Mock())
     button = _ConfirmCurrentAssetButton(charger, runtime)
+    assert button.unique_id == f"{DOMAIN}:charger:charger-a:confirm_connection"
+    assert button.name == "Confirm connected vehicle"
+    assert button.icon == "mdi:car-connected"
+    assert button.device_info["identifiers"] == {(DOMAIN, "charger/charger-a")}
+    assert button.available
     button.hass = SimpleNamespace(auth=SimpleNamespace(async_get_user=AsyncMock(
         return_value=SimpleNamespace(is_admin=False))))
     button._context = SimpleNamespace(user_id="resident")
@@ -212,6 +217,16 @@ async def test_native_resident_actions_reuse_exact_charger_and_admin_executor(bu
         return_value=SimpleNamespace(is_admin=False))))
     button._context = SimpleNamespace(user_id="resident")
     assert button.unique_id == f"robotix_multicharge:charger:charger-a:{field}"
+    expected_label, expected_icon = {
+        "start": ("Start charging", "mdi:play-circle-outline"),
+        "manual_stop": ("Stop charging", "mdi:stop-circle-outline"),
+        "auto": ("Return to automatic charging", "mdi:autorenew"),
+        "pause": ("Pause charging", "mdi:pause-circle-outline"),
+        "resume": ("Resume charging", "mdi:play-circle-outline"),
+    }[field]
+    assert (button.name, button.icon) == (expected_label, expected_icon)
+    assert button.device_info["identifiers"] == {(DOMAIN, "charger/charger-a")}
+    assert button.available
     with pytest.raises(RuntimeError, match="administrator"):
         await button.async_press()
     button._context.user_id = None
