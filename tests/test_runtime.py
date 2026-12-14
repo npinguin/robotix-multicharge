@@ -317,7 +317,18 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(soc.quality, "stale")
         self.assertIsNone(soc.value)
         self.assertEqual(soc.last_value, 80)
+        self.assertNotEqual(rt.goal_assessments["drive"]["status"], "target_met")
+        data["sensor.soc"].state = "50"
+        rt.refresh(at)
+        self.assertFalse(rt.assessment.plan.slots)
+        self.assertEqual(rt.forecast_assumptions["drive"]["assumption"], "IF_LAST_SOC_CONFIRMED")
+        self.assertFalse(rt.forecast_assumptions["drive"]["may_execute"])
+        self.assertFalse(rt.forecast_assumptions["drive"]["reserves_capacity"])
+        self.assertTrue(rt.forecast_assessment.plan.slots)
         data["sensor.soc"].last_updated = at
+        data["sensor.soc"].state = "80"
+        rt.refresh(at)
+        self.assertEqual(rt.goal_assessments["drive"]["status"], "target_met")
         data.pop("switch.drive")
         rt.refresh(at)
         row = rt.charger_states()["drive"]

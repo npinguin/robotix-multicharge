@@ -692,10 +692,11 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     cap.resident_default_reason="SOC_SOURCE_UNAVAILABLE";
     cap.resident_goal_reasons.goal="SOC_SOURCE_UNAVAILABLE";
     await card.load();
-    const options=button("Charging options");
+    const options=button("Charging options"),startAlternative=button("Start charging");
     const promoted=!!options&&!options.disabled&&
-      options.getAttribute("data-primary-action")==="true"&&button("Start charging").disabled;
-    options?.click();
+      options.getAttribute("data-primary-action")==="false"&&!!startAlternative&&!startAlternative.disabled&&
+      startAlternative.getAttribute("data-primary-action")==="true";
+    startAlternative?.click();
     const alternativeReady=promoted&&field("Charging goal")?.value==="duration"&&
       !button("Start manual charging").disabled&&commands.length===0;
     const alternateCancel=[...root.querySelectorAll(".manual-editor button")]
