@@ -2439,11 +2439,12 @@ async function main(){
   card.render();
   const alternative=find(card.shadowRoot,"button","Charging options");
   assert.ok(alternative&&!alternative.disabled);
-  assert.equal(alternative.getAttribute("data-primary-action"),"true");
-  assert.ok(find(card.shadowRoot,"button","Start charging").disabled);
+  assert.equal(alternative.getAttribute("data-primary-action"),"false");
+  assert.ok(!find(card.shadowRoot,"button","Start charging").disabled);
+  assert.equal(find(card.shadowRoot,"button","Start charging").getAttribute("data-primary-action"),"true");
   assert.equal(find(card.shadowRoot,"button","Auto").getAttribute("data-primary-action"),"false");
   const commandsBeforeAlternative=commands.length;
-  alternative.click();
+  find(card.shadowRoot,"button","Start charging").click();
   assert.ok(!find(card.shadowRoot,"button","Start manual charging").disabled);
   assert.equal(commands.length,commandsBeforeAlternative,"Opening an explicit alternative never sends a command");
   card._manualEditor="";

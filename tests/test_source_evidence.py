@@ -212,6 +212,9 @@ class EvidenceTests(unittest.TestCase):
         self.assertIsNone(denied.value)
         self.assertEqual((denied.quality, denied.reason),
                          ("stale", "SOC_OEM_DATA_STALE"))
+        self.assertIsNone(denied.value)
+        self.assertEqual(denied.last_value, 80)
+        self.assertEqual(denied.last_value_at, NOW)
         for flag in ("unknown", "unavailable"):
             fresh.states.get("binary_sensor.oem_stale").state = flag
             bad = soc_with_health(
@@ -249,7 +252,10 @@ class EvidenceTests(unittest.TestCase):
             "sensor.old": state("30", "%", observed=NOW - timedelta(hours=3)),
             "sensor.unknown": state("unknown", "%"),
         })
-        self.assertEqual(number(obj, "sensor.old", "soc", NOW).quality, "stale")
+        old_soc = number(obj, "sensor.old", "soc", NOW)
+        self.assertEqual(old_soc.quality, "stale")
+        self.assertIsNone(old_soc.value)
+        self.assertIsNotNone(old_soc.last_value)
         self.assertIsNone(number(obj, "sensor.missing", "soc", NOW).value)
         self.assertIsNone(number(obj, "sensor.unknown", "soc", NOW).value)
 

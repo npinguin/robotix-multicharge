@@ -308,6 +308,16 @@ class RuntimeTests(unittest.TestCase):
         rt.refresh(at)
         self.assertEqual(rt.charger_states()["drive"]["asset_operational_status"]["status"],
                          "ready")
+        data["sensor.soc"].last_updated = at - timedelta(hours=3)
+        rt.refresh(at)
+        row = rt.charger_states()["drive"]
+        self.assertNotEqual(row["asset_operational_status"]["status"], "problem")
+        self.assertNotEqual(row["operational_status"]["status"], "problem")
+        soc = rt.observations["assets"]["car"]["soc"]
+        self.assertEqual(soc.quality, "stale")
+        self.assertIsNone(soc.value)
+        self.assertEqual(soc.last_value, 80)
+        data["sensor.soc"].last_updated = at
         data.pop("switch.drive")
         rt.refresh(at)
         row = rt.charger_states()["drive"]

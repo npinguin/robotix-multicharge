@@ -47,9 +47,13 @@ def _evidence(value):
     if value is None:
         return {"value": None, "quality": "unknown", "reason": "NOT_OBSERVED",
                 "observed_at": None}
-    return {"value": value.value, "quality": value.quality,
-            "reason": value.reason,
-            "observed_at": value.observed_at.isoformat() if value.observed_at else None}
+    result = {"value": value.value, "quality": value.quality,
+              "reason": value.reason,
+              "observed_at": value.observed_at.isoformat() if value.observed_at else None}
+    if value.last_value is not None:
+        result["last_value"] = value.last_value
+        result["last_value_at"] = value.last_value_at.isoformat() if value.last_value_at else None
+    return result
 
 
 def _soc_grid_requirement(asset, reading):
@@ -1718,9 +1722,7 @@ class MultiChargeRuntime:
                 "CURRENT_CONTROL_UNAVAILABLE", "NATIVE_SWITCH_UNAVAILABLE",
                 "INDEPENDENT_POWER_UNAVAILABLE", "POWER_SOURCE_UNAVAILABLE",
                 "OTHER_CHARGER_POWER_WITH_SWITCH_OFF",
-                "POWER_ALREADY_PRESENT_WITHOUT_CONFIRMED_OWNER", "SOC_SOURCE_UNAVAILABLE",
-                "ASSET_SOC_UNAVAILABLE", "BATTERY_CAPACITY_NOT_CONFIGURED",
-                "CHARGE_EFFICIENCY_NOT_CONFIGURED", "INVALID_PLANNING_INPUT",
+                "POWER_ALREADY_PRESENT_WITHOUT_CONFIRMED_OWNER", "INVALID_PLANNING_INPUT",
                 "ASSET_MEASURED_PROGRESS_UNAVAILABLE", "ASSET_DURATION_PROGRESS_UNAVAILABLE",
                 "BUDGET_MEASURED_PROGRESS_UNAVAILABLE",
             )

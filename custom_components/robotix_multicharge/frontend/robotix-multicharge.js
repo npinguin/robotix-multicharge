@@ -58,7 +58,8 @@ const MC_REASONS={
   SOLAR_UNAVAILABLE:"No solar",DEADLINE_UNKNOWN:"No deadline",
   DEMAND_UNKNOWN:"Charging demand unknown",NO_CHARGING_GOAL:"No charging goal",
   BATTERY_CAPACITY_NOT_CONFIGURED:"Set battery capacity",CHARGE_EFFICIENCY_NOT_CONFIGURED:"Set charging efficiency",
-  SOC_SOURCE_UNAVAILABLE:"Battery level unavailable",INSUFFICIENT_CAPACITY_OR_TIME:"Limited power",
+  SOC_SOURCE_UNAVAILABLE:"Battery level unavailable",ASSET_SOC_UNAVAILABLE:"Battery level unavailable",
+  SOC_PRIORITY_SOURCE_UNAVAILABLE:"Battery level unavailable",INSUFFICIENT_CAPACITY_OR_TIME:"Limited power",
   SOURCE_NOT_SELECTED:"No source",BINDING_CAPACITY_UNAVAILABLE:"No capacity",
   SOURCE_STALE:"Data not up to date",SOURCE_RESTORED:"Data not up to date",SOURCE_UNAVAILABLE:"Unavailable",
   SOURCE_MISSING:"No source",CHARGER_SOURCE_UNAVAILABLE:"Charger unavailable",
@@ -108,6 +109,7 @@ function mcReason(value){
 for(const [locale,label] of Object.entries({nl:"Gegevens niet actueel",fr:"Données non actualisées",da:"Data ikke opdateret",nb:"Data ikke oppdatert",sv:"Data inte uppdaterade",de:"Daten nicht aktuell",es:"Datos sin actualizar"}))MC_TEXT[locale]["Data not up to date"]=label;
 for(const [locale,label] of Object.entries({nl:"Dagen met metingen",fr:"Jours avec mesures",da:"Dage med målinger",nb:"Dager med målinger",sv:"Dagar med mätningar",de:"Tage mit Messwerten",es:"Días con mediciones"}))MC_TEXT[locale]["Days with measurements"]=label;
 for(const [locale,label] of Object.entries({nl:"Integratie herstart",fr:"Redémarrage de l’intégration",da:"Integrationen genstarter",nb:"Integrasjonen starter på nytt",sv:"Integrationen startas om",de:"Integration wird neu gestartet",es:"Reinicio de la integración"}))MC_TEXT[locale]["Integration restarting"]=label;
+for(const [locale,label] of Object.entries({nl:"Voertuig niet aangesloten",fr:"Véhicule non connecté",da:"Køretøj ikke tilsluttet",nb:"Kjøretøy ikke tilkoblet",sv:"Fordon inte anslutet",de:"Fahrzeug nicht angeschlossen",es:"Vehículo no conectado"}))MC_TEXT[locale]["Vehicle not connected"]=label;
 for(const [locale,label] of Object.entries({nl:"Wacht op voertuig",fr:"En attente du véhicule",da:"Venter på køretøj",nb:"Venter på kjøretøy",sv:"Väntar på fordon",de:"Wartet auf Fahrzeug",es:"Esperando al vehículo"}))MC_TEXT[locale]["Waiting for vehicle"]=label;
 const MC_TABS = ["Overview", "Charging Plan", "Chargeable Assets", "Chargers", "Finance & Consumption", "Settings"];
 for(const [locale,labels] of Object.entries({
@@ -496,6 +498,11 @@ function mcObservationMissing(observation){
 function mcPowerValue(observation){
   return observation?.quality==="ok"&&Number.isFinite(observation.value)
     ?observation.value.toFixed(2)+" kW":mcObservationMissing(observation);
+}
+function mcSocText(observation){
+  if(observation?.quality==="stale"&&Number.isFinite(observation.last_value))
+    return observation.last_value+"%";
+  return mcValue(observation,"%");
 }
 function mcValue(observation, suffix) {
   if (!observation || observation.quality !== "ok" || observation.value === null || observation.value === undefined) return mcObservationMissing(observation);
@@ -3661,7 +3668,7 @@ class RobotixMultiChargeCard extends HTMLElement {
       const tone=projection?.status||(current?"unknown":charger?"unknown":"idle");
       const control=this._data.command_capabilities?.[current?.id]?.control_mode;
       const idleLabel=!current?(charger?"Unknown":"Not assigned"):
-        state?.connection_state==="no_asset_connected"?"Disconnected":
+        state?.connection_state==="no_asset_connected"?(asset?"Vehicle not connected":"Disconnected"):
         state?.connection_state==="unknown"?"Connection unknown":
         projection?.reason==="ENABLED_WAITING_FOR_VEHICLE"?"Waiting for vehicle":
         state?.charging_session==="stopped"||state?.charging_session==="paused"?"Not charging":"Idle";
@@ -3715,7 +3722,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     const d=this._tab==="Charging Plan"&&this._planPerspective?{...this._data,plan_view_dimension:this._planPerspective}:this._data,obs=d.observations?.assets?.[asset.id]||{};
     const chargerState=d.charger_states?.[charger?.id];
     const connection=charger?mcTr(chargerState?.connection_state==="asset_connected"?"Connected":
-      chargerState?.connection_state==="no_asset_connected"?"Disconnected":"Connection unknown"):mcTr("Not assigned");
+      chargerState?.connection_state==="no_asset_connected"?"Vehicle not connected":"Connection unknown"):mcTr("Not assigned");
     const activation=chargerState?.activation==="inactive"?mcTr("Inactive"):"";
     const color=mcPlanOwnerColor(d,asset.id,charger?.id);
     const summary=mcEl("div","vehicle-summary");
@@ -3724,23 +3731,26 @@ class RobotixMultiChargeCard extends HTMLElement {
     const finite=["requested_kwh","requested_duration_minutes","requested_budget_amount"].some(key=>asset[key]!=null);
     if(finite)goal.append(mcEl("strong","vehicle-soc",mcAssetGoalText(asset)));
     else if(!charger&&asset.target_soc==null&&obs.soc?.quality!=="ok")goal.append(mcEl("span","muted small",mcTr("No charging goal")));
-    else goal.append(mcEl("strong","vehicle-soc",mcValue(obs.soc,"%")),
+    else goal.append(mcEl("strong","vehicle-soc",mcSocText(obs.soc)),
       mcEl("span","muted small"," → "+mcAssetGoalText(asset)));
     const state=mcEl("div","vehicle-state muted small");
     const connectionLabel=mcEl("div","",connection+(activation?" · "+activation:""));
     this.liveUpdate(()=>{
       const current=this.liveCharger(charger,asset.id),observed=this._data.charger_states?.[current?.id];
-      connectionLabel.textContent=mcTr(!current?(charger?"Unknown":"Not assigned"):observed?.connection_state==="asset_connected"?"Connected":observed?.connection_state==="no_asset_connected"?"Disconnected":"Connection unknown")+(observed?.activation==="inactive"?" · "+mcTr("Inactive"):"");
+      connectionLabel.textContent=mcTr(!current?(charger?"Unknown":"Not assigned"):observed?.connection_state==="asset_connected"?"Connected":observed?.connection_state==="no_asset_connected"?"Vehicle not connected":"Connection unknown")+(observed?.activation==="inactive"?" · "+mcTr("Inactive"):"");
     });
     state.append(connectionLabel,
       mcEl("div","",charger?.name||mcTr("No charger assigned")));
     row.append(goal);if(showConnection)row.append(state);summary.append(row);
     if(!finite){
-      const battery=mcEl("div");summary.append(battery);
+      const battery=mcEl("div"),warning=mcEl("div","small pending");summary.append(battery,warning);
       this.liveUpdate(()=>{
         const current=this._data.observations?.assets?.[asset.id]?.soc;
         battery.replaceChildren();mcSocBar(battery,current,color);
-        const value=goal.children[0];if(value?.className==="vehicle-soc")value.textContent=mcValue(current,"%");
+        const value=goal.children[0];if(value?.className==="vehicle-soc")value.textContent=mcSocText(current);
+        warning.hidden=current?.quality!=="stale"||!Number.isFinite(current.last_value);
+        warning.textContent=warning.hidden?"":mcTr("Data not up to date");
+        warning.title=!warning.hidden&&current.last_value_at?mcTime(current.last_value_at,this._data.timezone):"";
       });
     }
     const schedule=mcEl("div","row vehicle-deadline");
@@ -4104,6 +4114,11 @@ class RobotixMultiChargeCard extends HTMLElement {
     const buttons=actions.map(([label,action])=>{
       const button=mcButton(label,()=>{
         if(button.disabled||!this.liveCharger(charger,assetId)||!this.canCharge(charger.id,action))return;
+        const cap=this._data.command_capabilities?.[charger.id]||{};
+        if(action==="manual_start"&&cap.resident_default_reason!=="READY"){
+          if(cap.resident_start_allowed===true)this.openChargingOptions(charger.id);
+          return;
+        }
         this.command(charger.id,action);
       });
       button.setAttribute("data-mc-live-command",action);controls.append(button);return button;
@@ -4113,8 +4128,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       const unavailable=!current||current.control_owner==="external";
       const reason=capability.resident_default_reason||"SOURCE_NOT_SELECTED";
       const [start,stop,auto]=buttons;
-      start.disabled=unavailable||!this.canCharge(charger.id,"manual_start")||!this.nativeCommandEntity(charger.id,"manual_start")||this.commandBusy(charger.id,"manual_start")||reason!=="READY"||Boolean(this._data.active_sessions?.[charger.id]);
-      start.title=reason!=="READY"?mcReason(reason):"";
+      start.disabled=unavailable||!this.canCharge(charger.id,"manual_start")||!this.nativeCommandEntity(charger.id,"manual_start")||this.commandBusy(charger.id,"manual_start")||(reason!=="READY"&&capability.resident_start_allowed!==true)||Boolean(this._data.active_sessions?.[charger.id]);
+      const disconnected=this._data.charger_states?.[charger.id]?.connection_state==="no_asset_connected";
+      start.title=start.disabled?(disconnected&&reason==="PHYSICAL_CONNECTION_UNVERIFIED"?mcTr("Vehicle not connected"):mcReason(reason)):"";
       stop.disabled=unavailable||!this.canCharge(charger.id,"manual_stop")||!this.nativeCommandEntity(charger.id,"manual_stop")||this.commandBusy(charger.id,"manual_stop")||!(capability.stop_request_allowed??capability.stop_allowed);
       stop.title=capability.stop_allowed?"":mcReason(capability.control_source_reason||"NATIVE_SWITCH_UNAVAILABLE");
       auto.disabled=unavailable||!this.canCharge(charger.id,"auto")||!this.nativeCommandEntity(charger.id,"auto")||this.commandBusy(charger.id,"auto")||capability.auto_allowed!==true||
@@ -4141,6 +4157,11 @@ class RobotixMultiChargeCard extends HTMLElement {
       status.textContent=changed?mcTr("Settings changed; refresh and retry"):recovery?mcReason("PREVIOUS_COMMAND_UNCONFIRMED"):bad?mcReason(outcome.reason):pending?mcTr("Pending"):"";
       status.setAttribute("role",bad||changed?"alert":"status");
     });
+  }
+  openChargingOptions(chargerId){
+    if(!this.guardDraftNavigation())return;
+    this._manualEditor=chargerId;
+    this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
   }
   manualChargingPanel(card,charger,assetId=null){
     const d=this._data,capability=d.command_capabilities?.[charger.id]||{},session=d.active_sessions?.[charger.id];
@@ -4173,9 +4194,9 @@ class RobotixMultiChargeCard extends HTMLElement {
       // Explicit optional pre-start intent remains available; ordinary Start
       // uses the backend-owned default without a form.
       const options=mcButton(adjusting?"Adjust charging":"Charging options",()=>{
+        if(this._manualEditor!==charger.id){this.openChargingOptions(charger.id);return;}
         if(!this.guardDraftNavigation())return;
-        this._manualEditor=this._manualEditor===charger.id?"":charger.id;
-        this._goalEditor="";this._scheduleEditor="";this._assignmentEditor="";this.render();
+        this._manualEditor="";this.render();
       });
       options.setAttribute("aria-expanded",String(this._manualEditor===charger.id));
       options.setAttribute("data-mc-charging-options","");
@@ -4188,9 +4209,10 @@ class RobotixMultiChargeCard extends HTMLElement {
         // permission to silently replace the backend's default START intent.
         const alternativeReady = !adjusting && !active && !options.disabled &&
           fresh.resident_start_allowed === true && fresh.resident_default_reason !== "READY";
-        options.setAttribute("data-primary-action",String(alternativeReady));
-        note.hidden=Boolean(active)||!fresh.resident_default_reason||fresh.resident_default_reason==="READY";
-        note.textContent=note.hidden?"":mcTr("Start unavailable")+" · "+mcReason(fresh.resident_default_reason);
+        options.setAttribute("data-primary-action","false");
+        const disconnected=this._data.charger_states?.[charger.id]?.connection_state==="no_asset_connected"&&fresh.resident_default_reason==="PHYSICAL_CONNECTION_UNVERIFIED";
+        note.hidden=Boolean(active)||!fresh.resident_default_reason||fresh.resident_default_reason==="READY"||alternativeReady;
+        note.textContent=note.hidden?"":disconnected?mcTr("Waiting for vehicle"):mcTr("Start unavailable")+" · "+mcReason(fresh.resident_default_reason);
       });
     }
     if((session&&!adjusting)||this._manualEditor!==charger.id||!this.canCharge(charger.id,adjusting?"manual_adjust":"manual_start")||charger.control_owner==="external")return;
@@ -4515,18 +4537,22 @@ class RobotixMultiChargeCard extends HTMLElement {
     const tech=mcEl("details","owner-group");
     tech.append(mcEl("summary","",mcTr("Native connection, power and current sources")));
     const panel=mcEl("div","owner-fields");
-    const id=this.field(panel,mcTr("Stable charger ID"),"","text");
+    const advanced=mcEl("details","owner-group"),advancedPanel=mcEl("div","owner-fields");
+    advanced.append(mcEl("summary","",mcTr("Advanced")),advancedPanel);
+    const id=this.field(advancedPanel,mcTr("Stable charger ID"),"","text");
     const draft={id:"new_charger"};
     const readers={};
-    for(const field of [
-      "connected_entity","connected_states","disconnected_states",
-      "power_entity","energy_entity","session_entity",
-      "current_control_entity","current_readback_entity",
-      "phase_count","phase_ids","voltage_v",
-      "min_current_a","max_current_a","current_step_a","fixed_current_a",
-      "circuit_id","circuit_limit_a"
-    ])readers[field]=this.dashboardFieldControl(panel,"charger",draft,field);
-    tech.append(panel);
+    for(const field of ["connected_entity","power_entity","energy_entity"])
+      readers[field]=this.dashboardFieldControl(panel,"charger",draft,field);
+    const electrical=mcEl("div","owner-fields");
+    for(const field of ["current_control_entity","current_readback_entity","phase_count","phase_ids","voltage_v"])
+      readers[field]=this.dashboardFieldControl(electrical,"charger",draft,field);
+    for(const field of ["connected_states","disconnected_states","session_entity",
+      "min_current_a","max_current_a","current_step_a","fixed_current_a","circuit_id","circuit_limit_a"])
+      readers[field]=this.dashboardFieldControl(advancedPanel,"charger",draft,field);
+    electrical.hidden=kind.value!=="variable_current";
+    kind.addEventListener("change",()=>{electrical.hidden=kind.value!=="variable_current";});
+    panel.append(electrical,advanced);tech.append(panel);
     // Backend-supplied nominal values are editable setup proposals only.
     kind.addEventListener("change",()=>{
       if(kind.value!=="variable_current")return;
