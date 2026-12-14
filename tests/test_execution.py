@@ -119,6 +119,15 @@ def rig(*, owner="multicharge", commissioned=True, group_kw=4.0,
 
 
 class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scoped_command_snapshot_keeps_original_owner_and_copy(self):
+        rt, _, _ = rig()
+        rt.executor._outcomes.update({"evse": {"status": "confirmed"}, "other": {"status": "rejected"}})
+        scoped = rt.executor.snapshot(charger_id="evse")
+        self.assertEqual(scoped, {"evse": {"status": "confirmed"}})
+        scoped["evse"]["status"] = "changed"
+        self.assertEqual(rt.executor.snapshot()["evse"]["status"], "confirmed")
+        self.assertEqual(rt.executor.snapshot(charger_id="missing"), {})
+
 
     async def test_finance_attribution_window_tracks_observed_session_only(self):
         rt, sources, _ = rig()

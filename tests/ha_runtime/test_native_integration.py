@@ -1096,6 +1096,24 @@ async def test_native_setup_registry_diagnostics_and_unload(hass: HomeAssistant,
     assert len(diagnostic["chargers"]) == 1
     assert diagnostic["integration"]["active"] is True
     runtime = hass.data[DOMAIN][entry.entry_id]
+    from unittest.mock import patch
+    from custom_components.robotix_multicharge.sensor import _LastSessionEnergySensor, _PlanStatusSensor
+    with patch.object(runtime.executor, "completed_sessions", return_value=[]) as receipts:
+        last_energy = _LastSessionEnergySensor(cfg["chargers"][0], runtime)
+        receipts.assert_called_once_with(limit=1, charger_id="charger")
+        assert last_energy.native_value is None
+    receipt = {"asset_id": "asset", "actual_energy_kwh": 0.0, "energy_quality": "measured",
+               "ended_at": datetime.now(timezone.utc).isoformat(),
+               "cost": None, "currency": None, "cost_quality": "unknown"}
+    with patch.object(runtime.executor, "completed_sessions", return_value=[receipt]) as receipts:
+        last_energy._update_value()
+        receipts.assert_called_once_with(limit=1, charger_id="charger")
+        assert last_energy.native_value == 0.0
+        assert last_energy.extra_state_attributes["asset_id"] == "asset"
+    with patch.object(runtime, "summary", wraps=runtime.summary) as summary:
+        plan_sensor = _PlanStatusSensor(cfg["controller"], runtime)
+        summary.assert_called_once_with(include_details=False)
+        assert plan_sensor.native_value == runtime.assessment.plan.status
     original_plan = runtime.assessment
     hass.states.async_set("sensor.native_house", "1200", {"unit_of_measurement": "W"})
     await hass.async_block_till_done()

@@ -838,7 +838,10 @@ class NativeSwitchExecutor:
             return "UNRESOLVED_PREVIOUS_CHARGE_INTENT"
         return None
 
-    def snapshot(self):
+    def snapshot(self, *, charger_id=None):
+        if charger_id is not None:
+            row = self._outcomes.get(charger_id)
+            return {charger_id: dict(row)} if row is not None else {}
         return {uid: dict(record) for uid, record in self._outcomes.items()}
 
     def has_adjacent_accepted_grant(self, quarter_start):
@@ -1060,6 +1063,9 @@ class NativeSwitchExecutor:
             uid = charger["id"]
             grid = charger_operating_grid(charger)
             minimum_current = grid[0] if grid else charger.get("min_current_a")
+            activation_reason = charger_activation_reason(charger)
+            active = activation_reason is None
+            native_switch, control_reason = self._switch_evidence(self.runtime.hass, charger.get("control_entity"))
             if self._stopped:
                 reason = "INTEGRATION_UNLOADED"
             elif self._admission_block_reason:
@@ -1070,21 +1076,21 @@ class NativeSwitchExecutor:
                 reason = "CHARGER_CONTROL_UNSUPPORTED"
             elif not str(charger.get("control_entity", "")).startswith("switch."):
                 reason = "NATIVE_SWITCH_REQUIRED"
-            elif charger_activation_reason(charger):
-                reason = charger_activation_reason(charger)
-            elif self._switch(self.runtime.hass, charger["control_entity"]) is None:
+            elif activation_reason:
+                reason = activation_reason
+            elif native_switch is None:
                 reason = "NATIVE_SWITCH_UNAVAILABLE"
             elif uid in self._paused:
                 reason = "USER_PAUSED"
-            elif self._switch(self.runtime.hass, charger["control_entity"]).state == "on":
+            elif native_switch.state == "on":
                 reason = "SWITCH_ALREADY_ON"
             else:
                 reason = self._admit_start(charger, at, target_current=minimum_current if charger.get("kind") == "variable_current" else None)
             stop_allowed = (
                 not self._stopped
                 and charger.get("kind") in ("on_off", "variable_current")
-                and charger_is_active(charger)
-                and self._switch(self.runtime.hass, charger.get("control_entity")) is not None
+                and active
+                and native_switch is not None
             )
             # Keep a real, actionable readiness reason even on an
             # uncommissioned/empty site. Finite manual intent is a legitimate
@@ -1097,13 +1103,13 @@ class NativeSwitchExecutor:
                 manual_reason = self._admission_block_reason
             elif not self._persistence_verified:
                 manual_reason = "CONTROL_STATE_UNVERIFIED"
-            elif charger_activation_reason(charger):
-                manual_reason = charger_activation_reason(charger)
+            elif activation_reason:
+                manual_reason = activation_reason
             elif not str(charger.get("control_entity", "")).startswith("switch."):
                 manual_reason = "NATIVE_SWITCH_REQUIRED"
-            elif self._switch(self.runtime.hass, charger["control_entity"]) is None:
+            elif native_switch is None:
                 manual_reason = "NATIVE_SWITCH_UNAVAILABLE"
-            elif self._switch(self.runtime.hass, charger["control_entity"]).state != "off":
+            elif native_switch.state != "off":
                 manual_reason = "SWITCH_ALREADY_ON"
             else:
                 manual_reason = self._admit_start(
@@ -1136,17 +1142,16 @@ class NativeSwitchExecutor:
                 reason_local = self._resident_start_reason(charger, at, request)
                 resident_goals[goal] = reason_local or "READY"
             default_kind = self._resident_default_kind(charger, resident_goals["goal"])
-            native_switch, control_reason = self._switch_evidence(self.runtime.hass, charger.get("control_entity"))
             recovery_required = uid in self._control_gaps or uid in self._quarantine or uid in self._interrupted_sessions
             control = ("Unknown" if not self._persistence_verified or recovery_required
-                       or (charger_is_active(charger) and native_switch is None) else
+                       or (active and native_switch is None) else
                        "Manual" if self._sessions.get(uid, {}).get("manual_mode") is not None else
                        "Stopped" if uid in self._paused else "Automatic")
             result[uid] = {
                 "control_mode": control,
                 "control_source_reason": control_reason,
                 "recovery_required": recovery_required,
-                "stop_request_allowed": (not self._stopped and charger_is_active(charger)
+                "stop_request_allowed": (not self._stopped and active
                                          and charger.get("kind") in ("on_off", "variable_current")
                                          and str(charger.get("control_entity", "")).startswith("switch.")),
                 "automation_enabled": (False if uid in self._paused else True if control != "Unknown" else None),

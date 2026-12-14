@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from copy import deepcopy
 
 from .source_evidence import number
-from .configuration import configuration_revision
+from .configuration import has_finite_goal
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
@@ -323,13 +323,13 @@ class _OwnerConfigurationSensor(_NativeMultiChargeSensor):
         self._revision = None
         self._update_value()
 
-    def _update_value(self):
+    def _update_value(self, revision=None):
         config = self.runtime.configuration
         rows = ([config["controller"]] if self.kind == "controller"
                 else config["assets"] if self.kind == "asset"
                 else config["chargers"])
         row = next((item for item in rows if item["id"] == self.data["id"]), None)
-        self._revision = configuration_revision(config)
+        self._revision = revision if revision is not None else self.runtime.projected_configuration_revision()
         self._attr_native_value = self._revision if row is not None else None
         self._attr_extra_state_attributes = {
             "logical_owner": self.kind,
@@ -340,8 +340,9 @@ class _OwnerConfigurationSensor(_NativeMultiChargeSensor):
     @callback
     def _refresh(self):
         # Telemetry changes do not re-record an unchanged configuration.
-        if self._revision != configuration_revision(self.runtime.configuration):
-            self._update_value()
+        revision = self.runtime.projected_configuration_revision()
+        if self._revision != revision:
+            self._update_value(revision)
             self.async_write_ha_state()
 
 
@@ -355,18 +356,16 @@ class _LogicalReadinessSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        outcomes = self.runtime.executor.snapshot()
-        caps = self.runtime.projected_capabilities()
-        active = [
-            uid for uid, cap in caps.items()
-            if cap["start_allowed"] or cap["stop_allowed"]
-        ]
+        outcomes = self.runtime.executor.snapshot(
+            charger_id=None if self.kind == "controller" else self.data["id"])
         projection = {}
         if self.kind == "controller":
+            active = any(cap["start_allowed"] or cap["stop_allowed"]
+                         for cap in self.runtime.projected_capabilities().values())
             status = "manual_controls_available" if active else "not_commissioned"
             operational = any(row.get("status") == "confirmed" for row in outcomes.values())
         elif self.kind == "charger":
-            projection = self.runtime.charger_states(caps).get(self.data["id"], {})
+            projection = self.runtime.charger_states().get(self.data["id"], {})
             status = projection.get("charging_state", "unknown")
             operational = status == "ready"
         else:
@@ -375,11 +374,7 @@ class _LogicalReadinessSensor(_NativeMultiChargeSensor):
             asset = next((a for a in self.runtime.configuration["assets"] if a["id"] == self.data["id"]), {})
             status = (
                 "source_observed" if soc is not None and soc.quality == "ok"
-                else "demand_configured" if (
-                    asset.get("requested_kwh") is not None
-                    or asset.get("requested_duration_minutes") is not None
-                    or asset.get("requested_budget_amount") is not None
-                )
+                else "demand_configured" if has_finite_goal(asset)
                 else "needs_input"
             )
             operational = False
@@ -407,7 +402,7 @@ class _PlanStatusSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        summary = self.runtime.summary()
+        summary = self.runtime.summary(include_details=False)
         self._attr_native_value = summary["status"]
         self._attr_extra_state_attributes = {
             "mode": self.runtime.configuration["controller"]["mode"],
@@ -598,7 +593,7 @@ class _CommandStatusSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        result = self.runtime.executor.snapshot().get(self.data["id"])
+        result = self.runtime.executor.snapshot(charger_id=self.data["id"]).get(self.data["id"])
         self._attr_native_value = result.get("status") if result else "not_requested"
         self._attr_extra_state_attributes = {
             "reason": result.get("reason") if result else None,
@@ -623,10 +618,7 @@ class _LastSessionEnergySensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        rows = [
-            r for r in self.runtime.executor.completed_sessions()
-            if r["charger_id"] == self.data["id"]
-        ]
+        rows = self.runtime.executor.completed_sessions(limit=1, charger_id=self.data["id"])
         last = rows[-1] if rows else None
         self._attr_native_value = last["actual_energy_kwh"] if last else None
         self._attr_extra_state_attributes = {

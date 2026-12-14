@@ -962,16 +962,22 @@ class MultiChargeRuntime:
                 or (self.period_costs and self._cost_time_zone != zone)):
             self._invalidate_current_finance()
         # Native entity listeners share one projection during this synchronous dispatch.
-        self._notification_capabilities = self.executor.capabilities() if self._listeners else None
-        self._notification_live = self.live_state() if self._listeners else None
-        self._notification_charger_states = self.charger_states(self._notification_capabilities) if self._listeners else None
         try:
+            self._notification_capabilities = self.executor.capabilities() if self._listeners else None
+            self._notification_live = self.live_state() if self._listeners else None
+            self._notification_charger_states = self.charger_states(self._notification_capabilities) if self._listeners else None
             for listener in tuple(self._listeners):
                 listener()
         finally:
             self._notification_capabilities = None
             self._notification_live = None
             self._notification_charger_states = None
+
+    def projected_configuration_revision(self):
+        """Reuse only the current synchronous native notification revision."""
+        live = getattr(self, "_notification_live", None)
+        return (live["configuration_revision"] if live is not None
+                else configuration_revision(self.configuration))
 
     def projected_capabilities(self):
         cached = getattr(self, "_notification_capabilities", None)
@@ -1875,11 +1881,12 @@ class MultiChargeRuntime:
             "settings_action": self.settings_action_snapshot(),
         }
 
-    def summary(self):
+    def summary(self, *, include_details=True):
+        """Plan status; complete by default, without unused history for its native sensor."""
         assessment = self.assessment
         if assessment is None:
             return {"status": "unavailable", "reason": "INVALID_PLANNING_INPUT"}
-        return {
+        result = {
             "status": assessment.plan.status,
             "forecast_status": (
                 self.forecast_assessment.plan.status
@@ -1895,7 +1902,6 @@ class MultiChargeRuntime:
                 **(self.forecast_assessment.reasons
                    if self.forecast_assessment else {}),
             },
-            "live": self.live_state(),
             "revision": assessment.plan.revision,
             "generated_at": assessment.plan.generated_at.isoformat(),
             "reason_by_charger": {**self.excluded, **assessment.reasons},
@@ -1909,14 +1915,23 @@ class MultiChargeRuntime:
                 x["start_allowed"] or x["stop_allowed"]
                 for x in self.projected_capabilities().values()
             ),
-            "command_outcomes": self.executor.snapshot(),
-            "active_sessions": self.executor.session_snapshot(),
-            "completed_sessions": self.executor.completed_sessions(limit=200),
-            "accepted_slots": [{
-                **row, "start": row["start"].isoformat(),
-                "end": row["end"].isoformat(),
-            } for row in self.executor.accepted_slots().values()],
         }
+        live = self.live_state() if include_details else getattr(self, "_notification_live", None)
+        result["command_outcomes"] = (
+            {uid: dict(row) for uid, row in live["command_outcomes"].items()}
+            if live is not None else self.executor.snapshot()
+        )
+        if include_details:
+            result.update({
+                "live": live,
+                "active_sessions": self.executor.session_snapshot(),
+                "completed_sessions": self.executor.completed_sessions(limit=200),
+                "accepted_slots": [{
+                    **row, "start": row["start"].isoformat(),
+                    "end": row["end"].isoformat(),
+                } for row in self.executor.accepted_slots().values()],
+            })
+        return result
 
     def binding_receipt(self, at=None, *, snapshot=None):
         """Project the captured planner input; a live read can only invalidate it."""
@@ -2289,6 +2304,7 @@ class MultiChargeRuntime:
             return result
         capabilities = self.executor.capabilities()
         at = datetime.now(timezone.utc)
+        live = self.live_state()
         def view_costs(assessment):
             return planned_costs(
                 [slot for slot in assessment.plan.slots
@@ -2315,8 +2331,8 @@ class MultiChargeRuntime:
             "session_costs": self.session_costs,
             "period_costs": self.period_costs,
             "period_reconciliation": period_cost_reconciliation(self.period_costs),
-            "live": self.live_state(),
-            "command_outcomes": self.executor.snapshot(),
+            "live": live,
+            "command_outcomes": {uid: dict(row) for uid, row in live["command_outcomes"].items()},
             "command_capabilities": capabilities,
             "command_request_epoch": self.executor.request_epoch,
             "charger_states": self.charger_states(capabilities),

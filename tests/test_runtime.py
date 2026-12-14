@@ -59,6 +59,43 @@ def sample():
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_native_plan_status_omits_unused_history_and_keeps_default_summary(self):
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        rt.refresh(NOW)
+        full = rt.summary()
+        self.assertIn("completed_sessions", full)
+        self.assertIn("accepted_slots", full)
+        capabilities = rt.projected_capabilities()
+        with patch.object(rt.executor, "completed_sessions", side_effect=AssertionError("unused history")), \
+                patch.object(rt.executor, "session_snapshot", side_effect=AssertionError("unused sessions")), \
+                patch.object(rt.executor, "accepted_slots", side_effect=AssertionError("unused receipts")), \
+                patch.object(rt, "projected_capabilities", return_value=capabilities), \
+                patch.object(rt, "live_state", side_effect=AssertionError("unused live summary")):
+            brief = rt.summary(include_details=False)
+        self.assertEqual(brief, {key: value for key, value in full.items()
+                                if key not in ("live", "active_sessions", "completed_sessions", "accepted_slots")})
+
+    def test_notification_reuses_revision_and_clears_failed_projection(self):
+        from multicharge_runtime_test import runtime as module
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        rt.refresh(NOW)
+        revisions = []
+        rt.subscribe(lambda: revisions.extend([rt.projected_configuration_revision(),
+                                                rt.projected_configuration_revision()]))
+        with patch.object(module, "configuration_revision", wraps=module.configuration_revision) as revision:
+            rt.notify()
+            self.assertEqual(revision.call_count, 1)
+        self.assertEqual(len(revisions), 2)
+        self.assertEqual(revisions[0], revisions[1])
+        rt.configuration["controller"]["name"] = "Changed"
+        self.assertNotEqual(rt.projected_configuration_revision(), revisions[0])
+        with patch.object(rt, "charger_states", side_effect=RuntimeError("projection failed")):
+            with self.assertRaises(RuntimeError):
+                rt.notify()
+        self.assertIsNone(rt._notification_capabilities)
+        self.assertIsNone(rt._notification_live)
+        self.assertIsNone(rt._notification_charger_states)
+
     def test_exact_binding_receipt_never_relabels_an_existing_plan(self):
         from multicharge_runtime_test.configuration import configuration_revision
 
