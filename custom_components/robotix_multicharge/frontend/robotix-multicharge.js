@@ -1770,8 +1770,7 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._hass=value;
     this.restoreViewPreferences(value);
     if(this._detached)return;
-    if(this._pendingNative&&value?.states?.[this._pendingNative.entity]?.state===
-        this._pendingNative.expected){
+    if(this._pendingNative&&this.nativePreferenceConfirmed(this._pendingNative,value)){
       const pending=this._pendingNative;
       this._pendingNative=null;
       if(pending.editorKey&&this._editingField===pending.editorKey&&!this._unsavedInput)this._editingField="";
@@ -2392,6 +2391,13 @@ class RobotixMultiChargeCard extends HTMLElement {
       scope==="asset"?prefs.assets?.[uid]:prefs.chargers?.[uid];
     return group?.[field]||null;
   }
+  nativePreferenceConfirmed(pending,hass=this._hass){
+    const state=hass?.states?.[pending.entity];
+    if(!state||state.state!==pending.expected)return false;
+    if(!Object.hasOwn(pending,"assetId"))return true;
+    const ids=state.attributes?.asset_ids_by_option;
+    return Boolean(ids&&Object.hasOwn(ids,state.state)&&ids[state.state]===pending.assetId);
+  }
   async nativeSelect(scope,uid,field,option,errorTarget=null){
     const entity=this.ownerEntity(scope,uid,field);
     if(!this.canEditSettings()||!entity||!this._hass?.callService){
@@ -2404,13 +2410,23 @@ class RobotixMultiChargeCard extends HTMLElement {
     if(!preserveDraft)this.render();
     try{
       const expected=field==="mode"?MC_MODE_SELECT[option]||option:option;
+      const isAssignment=scope==="charger"&&field==="asset";
+      const pending={entity,expected,editorKey:isAssignment?"charger:"+uid+":asset":null};
+      if(isAssignment){
+        const nativeIds=this._hass?.states?.[entity]?.attributes?.asset_ids_by_option;
+        const ids=this._data?.asset_selection_options||nativeIds;
+        if(!ids||!Object.hasOwn(ids,expected)||
+           (nativeIds&&(!Object.hasOwn(nativeIds,expected)||nativeIds[expected]!==ids[expected])))
+          throw Error("Settings changed; refresh and retry");
+        pending.assetId=ids[expected];
+      }
       await this._hass.callService("select","select_option",{
         entity_id:entity,option:expected
       });
-      this._pendingNative={entity,expected,editorKey:scope==="charger"&&field==="asset"?"charger:"+uid+":asset":null};
+      this._pendingNative=pending;
       this._last=0;
       await this.load();
-      if(this._hass?.states?.[entity]?.state===expected){
+      if(this.nativePreferenceConfirmed(pending)){
         this._pendingNative=null;
         this._settingsFeedback={status:"confirmed",message:"Saved"};
       }else{

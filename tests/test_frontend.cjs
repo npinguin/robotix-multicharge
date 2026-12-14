@@ -2219,7 +2219,7 @@ async function main(){
   // Preserve the independent native Charger-side workflow.
   card._tab="Chargers";card._open="";card.render();
   assert.equal(card._editingField,"charger:drive:asset","Do not close a pending native selection as if confirmed");
-  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"none",attributes:{options:["none","Family car"]}}}};
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"none",attributes:{options:["none","Family car"],asset_ids_by_option:{none:null,"Family car":"car"}}}}};
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(card._editingField,"","Actual native readback closes the assignment editor");
   assignmentEdit().click();
@@ -2231,8 +2231,13 @@ async function main(){
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(fixture.configuration.chargers[0].asset,"car",
     "Native Charger selection persists in the canonical object");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"],asset_ids_by_option:{none:null,"Family car":"different-car"}}}}};
+  assert.equal(card._settingsFeedback.status,"accepted_unconfirmed","A matching label with a different stable ID cannot confirm assignment");
   card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"]}}}};
+  assert.equal(card._settingsFeedback.status,"accepted_unconfirmed","Missing identity evidence cannot confirm assignment");
+  card.hass={...card._hass,states:{...card._hass.states,"select.drive_vehicle":{state:"Family car",attributes:{options:["none","Family car"],asset_ids_by_option:{none:null,"Family car":"car"}}}}};
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(card._settingsFeedback.status,"confirmed","Matching native ID confirms assignment");
   card._tab="Chargers";card._open="";card.render();
   (find(card.shadowRoot,"summary","Asset settings")||find(card.shadowRoot,"summary","Charger settings")||find(card.shadowRoot,"button","Details")).click();
   fixture.configuration_revision="charger-color-before";
