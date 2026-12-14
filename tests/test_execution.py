@@ -2849,6 +2849,49 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ex.export_state()["paused"], ["evse"])
         self.assertEqual(ex.completed_sessions()[-1]["continuity_quality"], "unknown")
 
+    async def test_control_loss_checkpoint_restart_requires_post_gap_readback(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        sources["switch.evse_control"] = state("unavailable")
+        ex.observe_control_source(charger, sources["switch.evse_control"])
+        await ex.supervise()
+        snapshot = ex.export_state()
+        restored = MultiChargeRuntime(rt.hass, rt.configuration)
+        restored.executor.restore_state(snapshot)
+        self.assertTrue(restored.executor._persistence_verified)
+        self.assertEqual(restored.executor.session_snapshot(), {})
+        await restored.executor.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on"])
+        # The provider offers OFF and zero, but both observations predate the
+        # detected gap. The existing STOP executor must obtain new readback.
+        sources["switch.evse_control"] = state("off")
+        sources["sensor.actual_power"] = state(0, "W")
+        await restored.executor.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+        receipt = restored.executor.completed_sessions()[-1]
+        self.assertEqual(receipt["continuity_quality"], "unknown")
+        self.assertIsNone(receipt["duration_minutes"])
+        self.assertFalse(restored.executor.capabilities()["evse"]["recovery_required"])
+
+    async def test_control_loss_fresh_idle_recovery_needs_no_duplicate_stop(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        sources["switch.evse_control"] = state("unavailable")
+        ex.observe_control_source(charger, sources["switch.evse_control"])
+        await ex.supervise()
+        for key, value, unit in (("switch.evse_control", "off", None),
+                                 ("sensor.actual_power", 0, "W")):
+            sources[key] = state(value, unit)
+            sources[key].last_updated = datetime.now(timezone.utc)
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on"])
+        self.assertTrue(ex.completed_sessions()[-1]["recovery_stop_confirmed"])
+        self.assertFalse(ex.capabilities()["evse"]["recovery_required"])
+
     async def test_unselected_connection_never_queries_native_state_with_none(self):
         rt, states, services = rig()
         charger = rt.configuration["chargers"][0]

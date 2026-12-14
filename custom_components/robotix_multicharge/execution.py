@@ -829,7 +829,8 @@ class NativeSwitchExecutor:
             return "FILE_SOURCE_NOT_APPLIED"
         if charger_id in self._paused:
             return "USER_PAUSED"
-        if charger_id in self._control_gaps or charger_id in self._interrupted_sessions:
+        if charger_id in self._control_gaps or (charger_id in self._interrupted_sessions
+                and charger_id not in self._start_pending):
             return "UNRESOLVED_PREVIOUS_CHARGE_INTENT"
         if self._sessions.get(charger_id, {}).get("manual_mode") is not None:
             return "MANUAL_CHARGING_ACTIVE"
@@ -3891,6 +3892,18 @@ class NativeSwitchExecutor:
         switch = self._switch(self.runtime.hass, charger["control_entity"])
         if switch is None or switch.state != ("on" if action == "start" else "off"):
             return None
+        if action in ("stop", "pause"):
+            checkpoint = self._interrupted_sessions.get(charger["id"], {})
+            loss = self._control_gaps.get(charger["id"])
+            if checkpoint.get("control_lost_at"):
+                previous = datetime.fromisoformat(checkpoint["control_lost_at"])
+                loss = max(loss, previous) if loss is not None else previous
+            if loss is not None:
+                # A pre-gap OFF or meter sample cannot confirm post-gap STOP.
+                stamp = getattr(switch, "last_updated", None)
+                if stamp is None or stamp < loss:
+                    return None
+                requested_at = max(requested_at, loss)
         power = number(self.runtime.hass, charger.get("power_entity"), "power",
                        datetime.now(timezone.utc))
         if charger["kind"] == "on_off" and (not charger.get("power_entity") or (
@@ -4296,6 +4309,7 @@ class NativeSwitchExecutor:
                         changed = True
                     if changed and not await self.runtime.persist_control_state():
                         self._persistence_verified = False
+                        return result("execution_unknown", "CONTROL_STATE_UNVERIFIED")
                     return result("execution_unknown", "NATIVE_SWITCH_UNAVAILABLE")
                 return result("rejected", "NATIVE_SWITCH_UNAVAILABLE")
             if resident_adjust:
