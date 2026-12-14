@@ -410,8 +410,11 @@ async function main(){
   liveRevision=2;
   await slowHistoryCard.load();
   assert.equal(slowHistoryCard._data.history_revision,2,"New receipt revision delivered while old history is pending");
+  let obsoleteRenders=0;
+  slowHistoryCard.passiveRender=()=>{obsoleteRenders++;};
   historyResolve();
   await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(obsoleteRenders,0,"Discarded history must not rebuild the current view");
   assert.equal(slowHistoryCard._data.history_revision,2);
   assert.ok(!slowHistoryCard._data.actual_slots.some(x=>x.marker==="old"),"Obsolete history cannot overwrite current snapshot");
   slowHistoryCard.disconnectedCallback();

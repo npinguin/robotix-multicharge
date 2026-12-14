@@ -593,6 +593,22 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         self.assertEqual(period(pending["2026-11-22"]["projections"][key])
                          ["confirmed_session_coverage"]["quality"], "unknown")
 
+    def test_bound_entities_keep_exact_remap_boundaries_and_shared_sources(self):
+        first = NOW
+        mid = first+timedelta(minutes=15)
+        last = mid+timedelta(minutes=15)
+        epochs = [
+            {"start": None, "entity": "sensor.old"},
+            {"start": first.isoformat(), "entity": "sensor.shared"},
+            {"start": mid.isoformat(), "entity": None},
+            {"start": last.isoformat(), "entity": "sensor.future"},
+        ]
+        self.assertEqual(mod._bound_entities(epochs, first, last), {"sensor.shared"})
+        self.assertEqual(mod._bound_entities(epochs, mid, last), set())
+        self.assertEqual(mod._bound_entities(epochs, first-timedelta(minutes=1), mid),
+                         {"sensor.old", "sensor.shared"})
+        self.assertEqual(mod._bound_entities([], first, last), set())
+
     def test_finance_lifecycle_distinguishes_pre_entry_days_without_erasing_history(self):
         first = NOW.replace(hour=0)-timedelta(days=2)
         days = {(first+timedelta(days=i)).date().isoformat():
@@ -602,10 +618,16 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
         bucket.update(expected_seconds=86400, observed_seconds=86400,
                       observed_energy_kwh=1)
         bucket["valuations"][("EUR", "effective")] = [0.25, 1]
-        known = {"controller": {"site": bucket}, "charger": {}, "asset": {}}
+        known = {"controller": {"site": bucket}, "charger": {"drive": bucket}, "asset": {"car": bucket}}
         created = first+timedelta(days=2)
-        row = mod.civil_period_costs(days, {keys[0]: known, keys[2]: known},
-                                    entry_created_at=created)["controller"]["site"]["year"]
+        totals = mod.civil_period_costs(days, {keys[0]: known, keys[2]: known},
+                                        entry_created_at=created)
+        row = totals["controller"]["site"]["year"]
+        for owner in (totals["charger"]["drive"]["year"], totals["asset"]["car"]["year"]):
+            self.assertEqual(owner["monitoring_lifecycle"], row["monitoring_lifecycle"])
+            self.assertIsNot(owner["monitoring_lifecycle"], row["monitoring_lifecycle"])
+            self.assertEqual(owner["days_available"], 2)
+            self.assertEqual(owner["covered_cost"], .5)
         self.assertEqual(row["monitoring_lifecycle"], {
             "entry_created_at": created.isoformat(), "days_before_entry_creation": 2,
             "missing_days_before_entry_creation": 1, "missing_days_since_entry_creation": 0})

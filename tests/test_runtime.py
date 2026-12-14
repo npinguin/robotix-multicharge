@@ -443,8 +443,8 @@ class RuntimeTests(unittest.TestCase):
         rt = _ProductionRuntime(SimpleNamespace(states=SimpleNamespace(get=data.get),
                       config=SimpleNamespace(time_zone="Europe/Brussels")), cfg)
         from multicharge_runtime_test import runtime
-        with patch.object(runtime, "resolve_recurring_ready_by",
-                          wraps=runtime.resolve_recurring_ready_by) as resolver:
+        with patch.object(runtime, "resolve_asset_ready_by",
+                          wraps=runtime.resolve_asset_ready_by) as resolver:
             rt.refresh(at)
         self.assertEqual(resolver.call_count, 1)
         self.assertEqual(rt.goal_assessments["drive"]["deadline"],

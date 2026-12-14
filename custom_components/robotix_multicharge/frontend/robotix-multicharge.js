@@ -1828,23 +1828,28 @@ class RobotixMultiChargeCard extends HTMLElement {
     this._historyPending=token;
     const started=Date.now();
     void (async()=>{
+      let changed=false;
       try{
         const history=await this._hass.callWS({...cmd,include_history:true});
         if(this._detached||this._viewEpoch!==epoch||this._historyPending!==token||
            this.historyIdentity(this._data)!==identity||this.historyIdentity(history)!==identity||
            this._snapshotDay+"|"+this._queryScope!==key)return;
         this.mergeHistory(this._data,history);
+        changed=true;
         this._historyKey=key;this._historyFetchedAt=Date.now();
         this._historyLastDuration=Date.now()-started;
       }catch(error){
         if(!this._detached&&this._viewEpoch===epoch&&this.historyIdentity(this._data)===identity){
-          if(!this._data.history_snapshot_at)this._data.actual_history_quality="HISTORY_READ_FAILED";
+          if(!this._data.history_snapshot_at){
+            this._data.actual_history_quality="HISTORY_READ_FAILED";
+            changed=true;
+          }
           this._historyKey=key;this._historyFetchedAt=Date.now();
         }
       }finally{
         if(this._historyPending===token)this._historyPending=null;
         if(!this._detached){
-          this.passiveRender();
+          if(changed)this.passiveRender();
           if(this._snapshotDay+"|"+this._queryScope!==key||this.historyIdentity(this._data)!==identity)this.scheduleSourceRefresh();
         }
       }
