@@ -648,11 +648,17 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     const hiddenId=!!stableId&&!!advanced&&!!technicalSources&&!advanced.open&&!technicalSources.open&&!visible(stableId);
     if(technicalSources&&advanced){
       technicalSources.querySelector("summary").click();
+      await new Promise(resolve=>setTimeout(resolve,30));
       advanced.querySelector("summary").click();
+      stableId.scrollIntoView({block:"center"});
+      await new Promise(resolve=>setTimeout(resolve,30));
     }
-    const revealedId=visible(stableId);
+    const revealState={outer:technicalSources?.open,inner:advanced?.open,connected:stableId?.isConnected,
+      height:stableId?.getBoundingClientRect().height,visibility:stableId?.checkVisibility({checkVisibilityCSS:true,contentVisibilityAuto:true})};
+    const revealedId=!!technicalSources?.open&&!!advanced?.open&&visible(stableId);
     if(advanced?.open)advanced.querySelector("summary").click();
     if(technicalSources?.open)technicalSources.querySelector("summary").click();
+    await new Promise(resolve=>setTimeout(resolve,30));
     const everydayCharger=visible(chargerSwitch)&&visible(cable)&&visible(meter)&&
       hiddenId&&revealedId&&!visible(stableId)&&writes===3;
     chargerSwitch.value="switch.unrelated";chargerSwitch.dispatchEvent(new Event("change",{bubbles:true}));
@@ -675,7 +681,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
       observed,visibleSetup,prefilled,progressive,noWrite,reviewed,denied,active,ordinarySetup,
-      everydayCharger,hiddenId,revealedId,suggested,everydayAsset,finiteSimple
+      everydayCharger,hiddenId,revealedId,revealState,suggested,everydayAsset,finiteSimple
     });
     return;
   }
