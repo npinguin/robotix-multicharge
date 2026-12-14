@@ -2787,6 +2787,66 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(capability()["resident_start_allowed"])
         self.assertEqual(services.calls, [])
 
+    async def test_control_loss_is_transition_logged_and_recovers_idle_without_write(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        switch_id = "switch.evse_control"
+        sources.pop(switch_id)
+        with self.assertLogs(ex.__class__.__module__, level="INFO") as logs:
+            await ex.supervise()
+            await ex.supervise()
+            sources[switch_id] = state("unavailable")
+            await ex.supervise()
+            await ex.supervise()
+            sources[switch_id] = state("unknown")
+            await ex.supervise()
+            sources[switch_id] = state("invalid")
+            await ex.supervise()
+            sources[switch_id] = state("off")
+            await ex.supervise()
+        self.assertEqual(len(logs.records), 5)
+        self.assertEqual(services.calls, [])
+        self.assertTrue(ex.capabilities()["evse"]["start_allowed"])
+
+    async def test_owned_control_gap_with_source_return_preserves_unknown_interruption(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        charger = rt.configuration["chargers"][0]
+        sources["switch.evse_control"] = state("unavailable")
+        ex.observe_control_source(charger, sources["switch.evse_control"])
+        # Both events may be coalesced before supervision runs. Do not recover
+        # the previous live session merely because the same ON state returns.
+        sources["switch.evse_control"] = state("on")
+        sources["sensor.meter"] = state(5.5, "kWh")
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(ex.session_snapshot(), {})
+        receipt = ex.completed_sessions()[-1]
+        self.assertEqual(receipt["continuity_quality"], "unknown")
+        self.assertIsNone(receipt["actual_energy_kwh"])
+        self.assertTrue(receipt["recovery_stop_confirmed"])
+        await ex.supervise()
+        self.assertEqual(len(services.calls), 2)
+
+    async def test_resident_stop_during_control_loss_preserves_hold_and_reconciles(self):
+        rt, sources, services = rig()
+        ex = rt.executor
+        self.assertEqual((await ex.execute("evse", "start"))["status"], "confirmed")
+        sources["switch.evse_control"] = state("unavailable")
+        outcome = await ex.execute("evse", "manual_stop")
+        self.assertEqual(outcome["status"], "execution_unknown")
+        self.assertFalse(outcome["service_sent"])
+        self.assertEqual(ex.export_state()["paused"], ["evse"])
+        self.assertIn("evse", ex.export_state()["interrupted_sessions"])
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on"])
+        sources["switch.evse_control"] = state("on")
+        await ex.supervise()
+        self.assertEqual([row[1] for row in services.calls], ["turn_on", "turn_off"])
+        self.assertEqual(ex.export_state()["paused"], ["evse"])
+        self.assertEqual(ex.completed_sessions()[-1]["continuity_quality"], "unknown")
+
     async def test_unselected_connection_never_queries_native_state_with_none(self):
         rt, states, services = rig()
         charger = rt.configuration["chargers"][0]
