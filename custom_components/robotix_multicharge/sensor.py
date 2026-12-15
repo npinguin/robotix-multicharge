@@ -427,6 +427,11 @@ class _PlanStatusSensor(_NativeMultiChargeSensor):
 class _LogicalEvidenceSensor(_NativeMultiChargeSensor):
     """Quality-gated live value. Missing/stale is unknown, never measured zero."""
 
+    # Native sources own observation history. These live freshness fields
+    # must not create unique Recorder attribute payloads for each sample.
+    # Keep measured values, quality, source identity and attribution recorded.
+    _unrecorded_attributes = frozenset({"observed_at", "session_source_observed_at"})
+
     def __init__(self, kind: str, data: dict, runtime, property_name: str) -> None:
         super().__init__(kind, data, runtime)
         self.property_name = property_name
