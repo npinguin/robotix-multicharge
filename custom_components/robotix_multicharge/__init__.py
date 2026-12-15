@@ -410,7 +410,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entity = event.data.get("entity_id")
             old, new = event.data.get("old_state"), event.data.get("new_state")
             origins_changed = False
-            for charger in runtime.configuration["chargers"]:
+            for charger in chargers_by_event_source.get(entity, ()):
                 if entity == charger.get("control_entity"):
                     runtime.executor.observe_control_source(charger, new)
                 connected = charger.get("connected_entity")
@@ -485,9 +485,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ))
     source_unsubscribe = None
     bridge_origins = {}
+    chargers_by_event_source = {}
 
     def resubscribe_sources():
-        nonlocal source_unsubscribe, display_only, bridge_origins
+        nonlocal source_unsubscribe, display_only, bridge_origins, chargers_by_event_source
         if source_unsubscribe is not None:
             source_unsubscribe()
             source_unsubscribe = None
@@ -503,6 +504,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if charger.get("connected_entity") and (origin := native_connection_origin(
                 charger["connected_entity"], hass.states.get(charger["connected_entity"])))
         }
+        # Index only sources that carry physical connection/control evidence.
+        # Preserve configuration order and visit a charger once even when its
+        # control, connection and native bridge source share an entity.
+        chargers_by_event_source = {}
+        for charger in current["chargers"]:
+            sources = dict.fromkeys((charger.get("control_entity"),
+                                     charger.get("connected_entity"),
+                                     bridge_origins.get(charger["id"])))
+            for source in sources:
+                if source:
+                    chargers_by_event_source.setdefault(source, []).append(charger)
         monitored.update(bridge_origins.values())
         display_only = display_only.difference(bridge_origins.values())
         if monitored:
