@@ -47,9 +47,13 @@ def _evidence(value):
     if value is None:
         return {"value": None, "quality": "unknown", "reason": "NOT_OBSERVED",
                 "observed_at": None}
-    return {"value": value.value, "quality": value.quality,
-            "reason": value.reason,
-            "observed_at": value.observed_at.isoformat() if value.observed_at else None}
+    result = {"value": value.value, "quality": value.quality,
+              "reason": value.reason,
+              "observed_at": value.observed_at.isoformat() if value.observed_at else None}
+    if value.last_value is not None:
+        result["last_value"] = value.last_value
+        result["last_value_at"] = value.last_value_at.isoformat() if value.last_value_at else None
+    return result
 
 
 def _soc_grid_requirement(asset, reading):
@@ -1390,6 +1394,7 @@ class MultiChargeRuntime:
             low_soc_priority = 0.0
             budget_minutes = 24 * 60 if budget is not None else None
             estimated_only = False
+            stale_preview = False
             if soc_based:
                 amount = _soc_grid_requirement(asset, reading)
                 estimate = self.observations["assets"][asset["id"]].get("session_soc_estimate")
@@ -1399,14 +1404,14 @@ class MultiChargeRuntime:
                     if advisory_amount is not None and advisory_amount > 0:
                         amount = advisory_amount
                         estimated_only = True
-            if soc_based and not estimated_only and amount != 0 and (
-                    asset.get("minimum_soc_pct") is not None
-                    or asset.get("low_soc_trigger_pct") is not None):
-                if (reading.quality != "ok"
-                        or "capacity_kwh" not in asset
-                        or "charge_efficiency" not in asset):
-                    self.excluded[uid] = "SOC_PRIORITY_SOURCE_UNAVAILABLE"
-                    continue
+                elif (amount is None and asset.get("target_soc") is not None
+                      and reading.quality == "stale" and reading.last_value is not None):
+                    advisory_amount = _grid_requirement_from_soc(asset, reading.last_value)
+                    # Last reported data can orient the resident, never reserve
+                    # capacity, execute, enable priority or establish completion.
+                    if advisory_amount is not None and advisory_amount > 0:
+                        amount = advisory_amount
+                        estimated_only = stale_preview = True
             if soc_based:
                 if (
                     reading.quality == "ok"
@@ -1540,6 +1545,7 @@ class MultiChargeRuntime:
                 self.forecast_assumptions[uid] = {
                     "asset_id": asset["id"], "charger_id": uid,
                     "assumption": (
+                        "IF_LAST_SOC_CONFIRMED" if stale_preview else
                         "IF_SESSION_SOC_ESTIMATE_CONFIRMED" if estimated_only else
                         "USER_EXPECTED_CONNECTION_TIME" if assumed_arrival
                         else "IF_CONNECTED_NOW" if disconnected else "IF_ACTIVATED" if inactive
@@ -1555,7 +1561,7 @@ class MultiChargeRuntime:
                     "may_execute": False,
                     "reserves_capacity": False,
                 }
-                if estimated_only:
+                if estimated_only and not stale_preview:
                     self.forecast_assumptions[uid]["soc_estimate_valid_until"] = estimate["valid_until"]
             else:
                 demands.append(request)
@@ -1718,9 +1724,7 @@ class MultiChargeRuntime:
                 "CURRENT_CONTROL_UNAVAILABLE", "NATIVE_SWITCH_UNAVAILABLE",
                 "INDEPENDENT_POWER_UNAVAILABLE", "POWER_SOURCE_UNAVAILABLE",
                 "OTHER_CHARGER_POWER_WITH_SWITCH_OFF",
-                "POWER_ALREADY_PRESENT_WITHOUT_CONFIRMED_OWNER", "SOC_SOURCE_UNAVAILABLE",
-                "ASSET_SOC_UNAVAILABLE", "BATTERY_CAPACITY_NOT_CONFIGURED",
-                "CHARGE_EFFICIENCY_NOT_CONFIGURED", "INVALID_PLANNING_INPUT",
+                "POWER_ALREADY_PRESENT_WITHOUT_CONFIRMED_OWNER", "INVALID_PLANNING_INPUT",
                 "ASSET_MEASURED_PROGRESS_UNAVAILABLE", "ASSET_DURATION_PROGRESS_UNAVAILABLE",
                 "BUDGET_MEASURED_PROGRESS_UNAVAILABLE",
             )

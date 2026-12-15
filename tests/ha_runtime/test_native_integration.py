@@ -2029,6 +2029,7 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
         "assets": [
             {"id": "car_a", "name": "Car A", "kind": "car", "soc_entity": "sensor.car_a_soc"},
             {"id": "car_b", "name": "Car B", "kind": "car", "soc_entity": "sensor.car_b_soc",
+             "soc_stale_entity": "binary_sensor.car_b_stale",
              "target_soc": 80, "capacity_kwh": 60, "charge_efficiency": 0.9},
             {"id": "guest_1", "name": "Guest 1", "kind": "car", "requested_duration_minutes": 30},
             {"id": "guest_2", "name": "Guest 2", "kind": "car", "requested_kwh": 2},
@@ -2054,6 +2055,7 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
     hass.states.async_set("sensor.outside_connected", "connected")
     hass.states.async_set("sensor.outside_energy", "10", {"unit_of_measurement": "kWh"})
     hass.states.async_set("sensor.car_b_soc", "50", {"unit_of_measurement": "%"})
+    hass.states.async_set("binary_sensor.car_b_stale", "off")
     hass.states.async_set("number.outside_limit", "6",
                           {"unit_of_measurement": "A", "min": 6, "max": 16, "step": 1})
     entry = MockConfigEntry(domain=DOMAIN, title="Mixed MultiCharge",
@@ -2104,10 +2106,16 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
     assert commands[-1] == ("turn_off", "switch.outside")
     assert runtime.executor.completed_sessions()[-1]["asset_id"] == "car_b"
     assert all(c["control_owner"] == "external" for c in runtime.configuration["chargers"] if c["id"] != "outside")
-    # Exercise the actual installed WS/HA service adapter with one active
-    # adjustable session, without issuing another physical START.
+    # Explicit bounded charging remains usable when OEM data is stale.
+    # This is the same native owner and guarded physical service adapter.
     hass.states.async_set("sensor.car_b_soc", "50", {"unit_of_measurement": "%"})
+    hass.states.async_set("binary_sensor.car_b_stale", "on")
     await hass.async_block_till_done()
+    runtime.refresh()
+    soc = runtime.observations["assets"]["car_b"]["soc"]
+    assert soc.quality == "stale" and soc.value is None and soc.last_value == 50
+    assert runtime.executor.capabilities()["outside"]["resident_goal_reasons"]["duration"] == "READY"
+    assert runtime.charger_states()["outside"]["operational_status"]["status"] != "problem"
     client = await hass_ws_client(hass)
     await client.send_json({"id": 201, "type": "robotix_multicharge/command", "charger_id": "outside",
                             "action": "manual_start", "duration_minutes": 30, "current_a": 10})
@@ -2137,7 +2145,9 @@ async def test_mixed_four_charger_site_native_integrated_soc_and_adjustable_read
     await client.send_json({"id": 204, "type": "robotix_multicharge/command", "charger_id": "outside", "action": "auto"})
     reply = await client.receive_json()
     assert reply["success"] and reply["result"]["status"] == "confirmed", reply
-    # Reuse the same native sources in a real Ready By proposal; no fictitious tariff.
+    # Restore native freshness and reuse the same sources for Ready By.
+    assert next(a for a in runtime.configuration["assets"] if a["id"] == "car_b")["target_soc"] == 80
+    hass.states.async_set("binary_sensor.car_b_stale", "off")
     await hass.async_block_till_done()
     deadline = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
     await apply_native_preference(hass, entry, runtime, "asset", "car_b", {"ready_by": deadline})
@@ -3908,7 +3918,9 @@ async def test_new_install_dashboard_typed_four_chargers_four_assets(
         await apply_native_preference(
             hass, entry, runtime, "asset", key,
             {"name": key.title(), "kind": "car",
-             "soc_entity": "sensor." + key + "_soc"},
+             "soc_entity": "sensor." + key + "_soc",
+             "capacity_kwh": 58, "charge_efficiency": 0.9,
+             "soc_stale_entity": "binary_sensor." + key + "_stale"},
             action="create", structural=True,
             expected_revision=configuration_revision(runtime.configuration),
         )
@@ -3938,6 +3950,9 @@ async def test_new_install_dashboard_typed_four_chargers_four_assets(
                and c["physical_commissioned"] is True
                for c in saved["chargers"])
     assert all(a["target_soc"] == 80 and a["ready_by_repeat"] == "daily"
+               for a in saved["assets"])
+    assert all(a["capacity_kwh"] == 58 and a["charge_efficiency"] == 0.9
+               and a["soc_stale_entity"] == "binary_sensor." + a["id"] + "_stale"
                for a in saved["assets"])
     devices = dr.async_get(hass)
     assert devices.async_get_device_by_identifier(

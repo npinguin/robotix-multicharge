@@ -1257,6 +1257,36 @@ async function main(){
   assert.ok(Number.isFinite(Date.parse(create.changes.expires_at)),
     "Guest expiry is a real timestamp derived from selected duration");
 
+  // A new SoC-based asset can be configured in one native settings transaction.
+  const newVehicleData=JSON.parse(JSON.stringify(guestData)),newVehicleWrites=[];
+  const newVehicle=new Card();newVehicle.setConfig({});
+  newVehicle.hass={user:{is_admin:true},states:{
+    "sensor.new_vehicle_soc":{state:"42"},"binary_sensor.new_vehicle_stale":{state:"off"}
+  },callWS:async msg=>{
+    if(msg.type==="robotix_multicharge/update_settings"){
+      newVehicleWrites.push(msg);
+      return {status:"accepted_unconfirmed",expected_revision:"new-vehicle-next"};
+    }
+    return newVehicleData;
+  }};
+  await new Promise(resolve=>setImmediate(resolve));
+  newVehicle._tab="Chargeable Assets";newVehicle.render();
+  find(newVehicle.shadowRoot,"button","Add asset").click();
+  formField(newVehicle,"Asset name").value="New vehicle";
+  formField(newVehicle,"Battery SoC sensor").value="sensor.new_vehicle_soc";
+  formField(newVehicle,"Battery freshness sensor").value="binary_sensor.new_vehicle_stale";
+  formField(newVehicle,"Usable battery capacity (kWh)").value="58";
+  formField(newVehicle,"Charging efficiency (%)").value="90";
+  formField(newVehicle,"Select free charger (optional)").value="guest_charger";
+  find(newVehicle.shadowRoot,"button","Create asset").click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(newVehicleWrites.length,1);
+  assert.deepEqual(newVehicleWrites[0].changes,{name:"New vehicle",kind:"car",
+    assign_charger_id:"guest_charger",target_soc:80,soc_entity:"sensor.new_vehicle_soc",
+    soc_stale_entity:"binary_sensor.new_vehicle_stale",capacity_kwh:58,charge_efficiency:0.9});
+  assert.ok(!Object.hasOwn(create.changes,"soc_entity")&&!Object.hasOwn(create.changes,"capacity_kwh"),
+    "Budget guest needs no battery source or hardware data");
+
   // MC-17: missing battery data can be completed directly from the plan.
   const incomplete=JSON.parse(JSON.stringify(fixture));
   incomplete.configuration_revision="battery-before";
@@ -1539,9 +1569,16 @@ async function main(){
   const editorCard=new Card();
   editorCard.setConfig({});
   editorCard.hass={user:{is_admin:true},states:{
-    "sensor.live_price":{state:"0.23"}
+    "sensor.live_price":{state:"0.23"},
+    "switch.evse_a":{state:"off"},"switch.evse_b":{state:"off"},
+    "binary_sensor.evse_a":{state:"off"},"binary_sensor.evse_b":{state:"on"},
+    "sensor.evse_a_power":{state:"0"},"sensor.manual_power":{state:"0"}
   },callWS:async request=>{
     dashboardCalls.push(request);
+    if(request.discover_charger){
+      const a=request.discover_charger.control_entity==="switch.evse_a";
+      return {charger_setup_draft:{device_matched:true,proposed_missing:{connected_entity:a?"binary_sensor.evse_a":"binary_sensor.evse_b",power_entity:"sensor.evse_a_power"}}};
+    }
     if(request.type==="robotix_multicharge/get_plan")return editorFixture;
     if(request.type==="robotix_multicharge/yaml_configuration"){
       assert.equal(request.expected_revision,"98765432109876543210");
@@ -1589,6 +1626,31 @@ async function main(){
     "Chargers can be created without opening Home Assistant Options");
   addChargerInDashboard.click();
   assert.ok(content(editorCard.shadowRoot).includes("Stable charger ID"));
+  const createForms=[];visit(editorCard.shadowRoot,node=>{
+    if(node.className==="card dashboard-create")createForms.push(node);
+  });
+  assert.equal(createForms.length,1);
+  // Ordinary connection and metering inputs are outside advanced folds.
+  assert.ok(createForms[0].children.some(node=>node.className==="owner-fields"),
+    "Common source selection is directly available without opening specialist settings");
+  assert.ok(createForms[0].children.some(node=>node.tagName==="DETAILS"&&!node.open),
+    "Specialist wiring details are optional for ordinary on/off setup");
+  const createField=label=>{
+    let input;visit(createForms[0],node=>{if(node.className==="field"&&node.children[0]?.textContent===label)input=node.children[1];});return input;
+  };
+  const switchInput=createField("Native Charger control switch"),connectionInput=createField("Cable/connection sensor"),powerInput=createField("Actual Charger power meter");
+  assert.ok(switchInput&&connectionInput&&powerInput,"Native setup fields are directly accessible");
+  const writesBeforeDiscovery=dashboardCalls.filter(x=>x.type==="robotix_multicharge/update_settings").length;
+  switchInput.value="switch.evse_a";switchInput.events.change();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(connectionInput.value,"binary_sensor.evse_a");
+  assert.equal(powerInput.value,"sensor.evse_a_power");
+  powerInput.value="sensor.manual_power";powerInput.events.change();
+  switchInput.value="switch.evse_b";switchInput.events.change();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(connectionInput.value,"binary_sensor.evse_b");
+  assert.equal(powerInput.value,"sensor.manual_power");
+  assert.equal(dashboardCalls.filter(x=>x.type==="robotix_multicharge/update_settings").length,writesBeforeDiscovery,"Discovery does not save or actuate");
   assert.ok(!dashboardCalls.some(x=>
     String(x.type).includes("yaml_configuration")||
     String(x.type).includes("dashboard_config")),
@@ -2439,11 +2501,12 @@ async function main(){
   card.render();
   const alternative=find(card.shadowRoot,"button","Charging options");
   assert.ok(alternative&&!alternative.disabled);
-  assert.equal(alternative.getAttribute("data-primary-action"),"true");
-  assert.ok(find(card.shadowRoot,"button","Start charging").disabled);
+  assert.equal(alternative.getAttribute("data-primary-action"),"false");
+  assert.ok(!find(card.shadowRoot,"button","Start charging").disabled);
+  assert.equal(find(card.shadowRoot,"button","Start charging").getAttribute("data-primary-action"),"true");
   assert.equal(find(card.shadowRoot,"button","Auto").getAttribute("data-primary-action"),"false");
   const commandsBeforeAlternative=commands.length;
-  alternative.click();
+  find(card.shadowRoot,"button","Start charging").click();
   assert.ok(!find(card.shadowRoot,"button","Start manual charging").disabled);
   assert.equal(commands.length,commandsBeforeAlternative,"Opening an explicit alternative never sends a command");
   card._manualEditor="";

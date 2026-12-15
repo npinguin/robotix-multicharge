@@ -537,9 +537,13 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       "switch.native_evse":{state:"on",attributes:{friendly_name:"Native Charger"}},
       "sensor.native_power":{state:"2000",attributes:{friendly_name:"Native power",unit_of_measurement:"W"}},
       "number.native_current":{state:"16",attributes:{friendly_name:"Native current",min:6,max:32,step:1}},
-      "switch.unrelated":{state:"off",attributes:{friendly_name:"Unrelated switch"}}
+      "switch.unrelated":{state:"off",attributes:{friendly_name:"Unrelated switch"}},
+      "sensor.new_vehicle_soc":{state:"42",attributes:{unit_of_measurement:"%"}},
+      "binary_sensor.new_connected":{state:"off",attributes:{device_class:"plug"}},
+      "sensor.new_power":{state:"0",attributes:{unit_of_measurement:"W"}}
     },
       callWS:async msg=>{
+        if(msg.discover_charger)return {charger_setup_draft:{device_matched:true,proposed_missing:{connected_entity:"binary_sensor.new_connected",power_entity:"sensor.new_power"}}};
         if(msg.finance_start&&msg.finance_end)return {finance_start:msg.finance_start,finance_end:msg.finance_end,configuration_revision:data.configuration_revision,snapshot_at:data.snapshot_at,period_costs:{},period_reconciliation:{},finance_slices:[]};
         if(msg.history_date){historyDate=msg.history_date;return {...data,actual_history_quality:"SESSION_HISTORY"};}
         if(msg.type==="robotix_multicharge/update_settings"){
@@ -630,16 +634,62 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
       c.control_owner==="multicharge"&&!activation.isConnected&&confirmed?.value==="multicharge"&&
       ownerEditor()?.querySelector(".owner-draft-actions button")?.disabled&&
       root.textContent.includes("Active")&&root.textContent.includes("Saved");
+    // Ordinary onboarding is not another technical configuration journey.
+    const input=(form,label)=>[...form.querySelectorAll(".field")].find(node=>node.querySelector("label")?.textContent===label)?.querySelector("input,select");
+    const visible=node=>!!node&&node.checkVisibility({checkVisibilityCSS:true,contentVisibilityAuto:true})&&node.getBoundingClientRect().height>0;
+    btn("Add charger").click();
+    const createCharger=root.querySelector("section.dashboard-create");
+    const chargerSwitch=input(createCharger,"Native Charger control switch");
+    const cable=input(createCharger,"Cable/connection sensor"),meter=input(createCharger,"Actual Charger power meter");
+    // Chromium can report a nonzero rectangle for content inside a closed
+    // details element. Check actual visibility and verify progressive reveal.
+    const stableId=input(createCharger,"Stable charger ID");
+    const advanced=stableId?.closest("details"),technicalSources=advanced?.parentElement?.closest("details");
+    const hiddenId=!!stableId&&!!advanced&&!!technicalSources&&!advanced.open&&!technicalSources.open&&!visible(stableId);
+    if(technicalSources&&advanced){
+      technicalSources.querySelector("summary").click();
+      await new Promise(resolve=>setTimeout(resolve,30));
+      advanced.querySelector("summary").click();
+      stableId.scrollIntoView({block:"center"});
+      await new Promise(resolve=>setTimeout(resolve,30));
+    }
+    const revealState={outer:technicalSources?.open,inner:advanced?.open,connected:stableId?.isConnected,
+      height:stableId?.getBoundingClientRect().height,visibility:stableId?.checkVisibility({checkVisibilityCSS:true,contentVisibilityAuto:true})};
+    const revealedId=!!technicalSources?.open&&!!advanced?.open&&visible(stableId);
+    if(advanced?.open)advanced.querySelector("summary").click();
+    if(technicalSources?.open)technicalSources.querySelector("summary").click();
+    await new Promise(resolve=>setTimeout(resolve,30));
+    const everydayCharger=visible(chargerSwitch)&&visible(cable)&&visible(meter)&&
+      hiddenId&&revealedId&&!visible(stableId)&&writes===3;
+    chargerSwitch.value="switch.unrelated";chargerSwitch.dispatchEvent(new Event("change",{bubbles:true}));
+    await new Promise(resolve=>setTimeout(resolve,30));
+    const suggested=cable.value==="binary_sensor.new_connected"&&meter.value==="sensor.new_power"&&writes===3;
+    btn("Cancel",createCharger).click();
+    [...root.querySelectorAll(".tabs button")].find(b=>b.textContent==="Chargeable Assets").click();
+    btn("Add asset").click();
+    const createAsset=root.querySelector("form.dashboard-create");
+    const assetGoal=input(createAsset,"Charging goal"),soc=input(createAsset,"Battery SoC sensor");
+    const capacity=input(createAsset,"Usable battery capacity (kWh)"),efficiency=input(createAsset,"Charging efficiency (%)");
+    const everydayAsset=visible(soc)&&visible(capacity)&&visible(efficiency)&&
+      [...soc.options].some(option=>option.value==="sensor.new_vehicle_soc");
+    assetGoal.value="duration";assetGoal.dispatchEvent(new Event("change",{bubbles:true}));
+    const finiteSimple=!visible(soc)&&!visible(capacity)&&!visible(efficiency);
+    btn("Cancel",createAsset).click();
+    const ordinarySetup=everydayCharger&&suggested&&everydayAsset&&finiteSimple&&writes===3;
     document.getElementById("smoke-result").textContent=JSON.stringify({
       view,count,role,viewport:innerWidth,render:!!root.querySelector(".root"),
       documentWidth:document.documentElement.scrollWidth,
       tabs:[...root.querySelectorAll(".tabs button")].map(b=>b.textContent),
-      observed,visibleSetup,prefilled,progressive,noWrite,reviewed,denied,active
+      observed,visibleSetup,prefilled,progressive,noWrite,reviewed,denied,active,ordinarySetup,
+      everydayCharger,hiddenId,revealedId,revealState,suggested,everydayAsset,finiteSimple
     });
     return;
   }
   if(view==="manual"){
     const c=devices[0],a=assets[0];
+    // This journey exercises the configured SoC goal, not a simultaneous finite-energy goal.
+    delete a.requested_kwh;
+    Object.assign(a,{soc_entity:"sensor.native_vehicle_soc",capacity_kwh:50,charge_efficiency:0.9});
     Object.assign(c,{control_owner:"multicharge",kind:"variable_current",phase_count:1,voltage_v:230,min_current_a:6,max_current_a:16,current_step_a:1});
     data.configuration.controller.mode="Automatic";
     data.charger_states[c.id].activation="active";
@@ -687,15 +737,26 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     const unavailable=button("Start charging");
     const visibleBlocked=!!unavailable&&unavailable.disabled&&!!unavailable.title&&unavailable.getBoundingClientRect().height>0;
     unavailable?.click();
+    // A verified disconnected vehicle is a normal idle state, not a fault.
+    const priorConnection=data.charger_states[c.id].connection_state;
+    data.charger_states[c.id].connection_state="no_asset_connected";
+    cap.resident_default_reason="PHYSICAL_CONNECTION_UNVERIFIED";
+    await card.load();
+    if(!button("Start charging")?.disabled||!root.textContent.includes("Vehicle not connected"))throw Error("Disconnected vehicle must remain a neutral waiting state");
+    data.charger_states[c.id].connection_state=priorConnection;
     // Recover a qualified duration without silently replacing the SoC goal.
     cap.resident_start_allowed=true;
     cap.resident_default_reason="SOC_SOURCE_UNAVAILABLE";
     cap.resident_goal_reasons.goal="SOC_SOURCE_UNAVAILABLE";
+    const priorSoc=observations.assets[a.id].soc;
+    observations.assets[a.id].soc={quality:"stale",value:null,last_value:42,last_value_at:"2026-11-28T09:00:00+01:00",reason:"SOURCE_STALE"};
     await card.load();
-    const options=button("Charging options");
+    if(!root.textContent.includes("42%")||!root.textContent.includes("Data not up to date"))throw Error("Stale SoC must remain visible as a warning");
+    const options=button("Charging options"),startAlternative=button("Start charging");
     const promoted=!!options&&!options.disabled&&
-      options.getAttribute("data-primary-action")==="true"&&button("Start charging").disabled;
-    options?.click();
+      options.getAttribute("data-primary-action")==="false"&&!!startAlternative&&!startAlternative.disabled&&
+      startAlternative.getAttribute("data-primary-action")==="true";
+    startAlternative?.click();
     const alternativeReady=promoted&&field("Charging goal")?.value==="duration"&&
       !button("Start manual charging").disabled&&commands.length===0;
     const alternateCancel=[...root.querySelectorAll(".manual-editor button")]
@@ -703,6 +764,7 @@ const mcIsolation=()=>mcInitialIsolation&&mcUnchanged()&&(mcPriorFixture||
     if(!alternateCancel||alternateCancel.disabled)throw Error("Alternative Cancel unavailable");
     alternateCancel.click();
     if(root.querySelector(".manual-editor")||commands.length)throw Error("Alternative Cancel must not write");
+    observations.assets[a.id].soc=priorSoc;
     cap.resident_goal_reasons.goal="READY";
     cap.resident_start_allowed=true;cap.resident_default_reason="READY";
     await card.load();

@@ -20,6 +20,9 @@ class Evidence:
     quality: str
     observed_at: datetime | None
     reason: str
+    # Display-only value of a valid numeric SoC whose freshness is not qualified.
+    last_value: float | None = None
+    last_value_at: datetime | None = None
 
 
 def _date(raw):
@@ -78,8 +81,13 @@ def number(hass, entity_id, kind: str, now: datetime) -> Evidence:
     """Read only known W/kW, Wh/kWh and % units, keeping genuine zero."""
     max_age = timedelta(hours=2) if kind == "soc" else timedelta(minutes=30)
     obj, evidence = _state(hass, entity_id, now, max_age)
+    stale_soc = kind == "soc" and evidence.reason == "SOURCE_STALE"
     if obj is None:
-        return evidence
+        if not stale_soc:
+            return evidence
+        obj = hass.states.get(entity_id)
+        if obj is None:
+            return evidence
     units = {"soc": {"%": 1.0}, "power": {"W": 0.001, "kW": 1.0},
              "energy": {"Wh": 0.001, "kWh": 1.0},
              "current": {"A": 1.0}}
@@ -89,13 +97,16 @@ def number(hass, entity_id, kind: str, now: datetime) -> Evidence:
     unit = obj.attributes.get("unit_of_measurement")
     factor = factors.get(unit) if isinstance(unit, str) else None
     if factor is None:
-        return Evidence(None, "invalid", evidence.observed_at, "UNIT_UNSUPPORTED")
+        return evidence if stale_soc else Evidence(None, "invalid", evidence.observed_at, "UNIT_UNSUPPORTED")
     try:
         value = finite_number(obj.state) * factor
         if not isfinite(value) or value < 0 or (kind == "soc" and value > 100):
             raise ValueError("invalid measurement")
     except (TypeError, ValueError, OverflowError):
-        return Evidence(None, "invalid", evidence.observed_at, "VALUE_INVALID")
+        return evidence if stale_soc else Evidence(None, "invalid", evidence.observed_at, "VALUE_INVALID")
+    if stale_soc:
+        return Evidence(None, evidence.quality, evidence.observed_at, evidence.reason,
+                        round(value, 6), evidence.observed_at)
     return Evidence(round(value, 6), "ok", evidence.observed_at, "OK")
 
 
@@ -112,11 +123,18 @@ def soc_with_health(hass, soc_entity, stale_entity, now) -> Evidence:
             "binary_sensor."):
         return Evidence(None, "invalid", None, "SOC_HEALTH_DOMAIN_INVALID")
     state, flag = _state(hass, stale_entity, now, timedelta(hours=2))
+    # Keep the native numeric value solely for resident display; the health
+    # observation must never qualify it for target or physical admission.
+    last_value = reading.value if reading.quality == "ok" else reading.last_value
+    last_at = reading.observed_at if reading.quality == "ok" else reading.last_value_at
     if state is None:
         return Evidence(None, flag.quality, flag.observed_at,
-                        "SOC_HEALTH_" + flag.reason)
+                        "SOC_HEALTH_" + flag.reason,
+                        last_value if flag.quality == "stale" else None,
+                        last_at if flag.quality == "stale" else None)
     if state.state == "on":
-        return Evidence(None, "stale", flag.observed_at, "SOC_OEM_DATA_STALE")
+        return Evidence(None, "stale", flag.observed_at, "SOC_OEM_DATA_STALE",
+                        last_value, last_at)
     if state.state != "off":
         return Evidence(None, "invalid", flag.observed_at, "SOC_HEALTH_AMBIGUOUS")
     return reading

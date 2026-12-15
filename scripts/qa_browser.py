@@ -141,7 +141,7 @@ def run_case(chrome: str, base_url: str, size: int, count: int, role: str, view:
         return
     if view == "setup":
         required = ("observed", "visibleSetup", "prefilled", "progressive", "noWrite",
-                    "reviewed", "denied", "active")
+                    "reviewed", "denied", "active", "ordinarySetup")
         if not all(row.get(key) is True for key in required):
             raise AssertionError(f"{label}: setup/activation/session journey failed: {row}")
         if not screenshot.is_file() or screenshot.stat().st_size == 0:
