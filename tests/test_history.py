@@ -319,6 +319,54 @@ class NativeMeasuredHistoryTests(unittest.TestCase):
                 expected.append((left, right, matches[0] if len(matches) == 1 else None))
             self.assertEqual(mod._price_spans(rows, start, end), expected)
 
+    def test_history_tariff_partition_reused_across_exact_owner_and_day_ranges(self):
+        from unittest.mock import patch
+        first = NOW - timedelta(hours=1)
+        step = timedelta(minutes=15)
+        mid = first + step
+        quotes = [self._price(first, mid, -0.2, basis="spot"),
+                  self._price(mid, mid + step, 0.3, basis="spot"),
+                  self._price(mid, mid + step, 0.3, basis="spot"),
+                  self._price(mid + 2*step, NOW, 0.5, basis="effective")]
+        cfg = {"chargers": [{"id": "drive"}], "assets": [{"id": "car"}]}
+        bindings = {"drive": [{"start": None, "entity": "sensor.drive"}]}
+        states = {"sensor.drive": [recorded(first, 2000), recorded(mid, 0),
+                                   recorded(mid+step, 2000), recorded(mid+2*step, 0)]}
+        receipt = {"charger_id": "drive", "asset_id": "car",
+                   "started_at": first.isoformat(), "ended_at": mid.isoformat(),
+                   "physical_stop_confirmed": True}
+        expected = {}
+        for a, b in ((first, NOW), (first+step/2, mid+step/2),
+                     (mid, mid+2*step), (mid+step, NOW)):
+            expected[a, b] = (mod._price_spans(quotes, a, b),
+                              mod.daily_costs(states, bindings, cfg, a, b, quotes, [receipt]))
+        metrics = mod._receipt_view_metrics(states, bindings, ["drive"], first, NOW, NOW,
+                                            [receipt], {}, quotes, None)
+        observed = mod._observed_session_rows(states, bindings, ["drive"], first, NOW, NOW,
+                                              [receipt], {}, quotes)
+        day = mod.session_day_partition(states, bindings, cfg, first, NOW, quotes,
+                                        [receipt], {}, observed, {})
+        with patch.object(mod, "_price_spans", wraps=mod._price_spans) as sweep:
+            shared = mod._price_partition(quotes, first, NOW)
+            for (a, b), (spans, costs) in expected.items():
+                self.assertEqual(mod._price_partition(quotes, a, b, shared)[0], spans)
+                self.assertEqual(mod.daily_costs(states, bindings, cfg, a, b, quotes, [receipt],
+                                                 price_partition=shared), costs)
+            self.assertEqual(mod._receipt_view_metrics(
+                states, bindings, ["drive"], first, NOW, NOW, [receipt], {}, quotes, None,
+                price_partition=shared), metrics)
+            self.assertEqual(mod._observed_session_rows(
+                states, bindings, ["drive"], first, NOW, NOW, [receipt], {}, quotes,
+                price_partition=shared), observed)
+            self.assertEqual(mod.session_day_partition(
+                states, bindings, cfg, first, NOW, quotes, [receipt], {}, observed, {},
+                price_partition=shared), day)
+            self.assertEqual(sweep.call_count, 1)
+        # Never extrapolate a partition beyond its original request scope.
+        a = first - step
+        self.assertEqual(mod._price_partition(quotes, a, mid, shared)[0],
+                         mod._price_spans(quotes, a, mid))
+
     def test_planned_cost_uses_one_partition_without_propagating_owner_gaps(self):
         from unittest.mock import patch
         mid = NOW+timedelta(minutes=15)

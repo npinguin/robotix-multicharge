@@ -1796,11 +1796,19 @@ class RobotixMultiChargeCard extends HTMLElement {
     // The backend owns which meters are *only* display evidence. Their
     // high-frequency updates do not change another tab's plan or controls.
     const showDisplay=["Overview","Settings"].includes(this._tab);
-    const displayOnly=new Set(this._data?.display_only_sources||[]);
-    const changedIds=before&&this._data?this.watchedEntities().filter(
-      id=>before.states?.[id]!==value.states?.[id]):[];
-    if(!showDisplay&&changedIds.some(id=>displayOnly.has(id)))this._displayRefreshPending=true;
-    const changed=changedIds.some(id=>showDisplay||!displayOnly.has(id));
+    let changed=false;
+    // HA can publish new context without any new state map. A single pass
+    // over the selected sources is sufficient; do not allocate a change
+    // array and a Set for every global HA update.
+    if(before&&this._data&&before.states!==value.states){
+      const displayOnly=this._data.display_only_sources||[];
+      for(const id of this.watchedEntities()){
+        if(before.states?.[id]===value.states?.[id])continue;
+        if(!showDisplay&&displayOnly.includes(id))this._displayRefreshPending=true;
+        else changed=true;
+        if(changed&&(showDisplay||this._displayRefreshPending))break;
+      }
+    }
     if(changed||(before&&before.user?.id!==value?.user?.id))this.scheduleSourceRefresh();
     else if(!this._loading&&(!this._last||Date.now()-this._last>60000))this.load();
     else if(this._data && before?.locale?.language!==value?.locale?.language)this.passiveRender();

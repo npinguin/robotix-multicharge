@@ -31,7 +31,12 @@ def registered_owner_entity(registry, devices, entry_id, platform, kind, uid, fi
     return entity_id
 
 
-def charger_setup_projection(hass, registry, runtime, charger):
+def _bound_charger_sources(configuration):
+    return {value for row in configuration["chargers"]
+            for key, value in row.items() if key.endswith("_entity")}
+
+
+def charger_setup_projection(hass, registry, runtime, charger, *, already_bound=None):
     """Propose same-device native roles and expose effective current bounds.
 
     No guessed entity names, no writes, and no automatic electrical limit changes.
@@ -63,10 +68,8 @@ def charger_setup_projection(hass, registry, runtime, charger):
                 role = "current_control_entity"
             if role:
                 candidates.setdefault(role, []).append(entry.entity_id)
-    already_bound = {
-        value for row in runtime.configuration["chargers"]
-        for key, value in row.items() if key.endswith("_entity")
-    }
+    if already_bound is None:
+        already_bound = _bound_charger_sources(runtime.configuration)
     proposals = {
         field: ids[0] for field, ids in candidates.items()
         if not charger.get(field) and len(ids) == 1
@@ -196,8 +199,12 @@ async def websocket_get_plan(
         from homeassistant.helpers import entity_registry as er
         registry = er.async_get(hass)
         cfg = result["configuration"]
-        setup_snapshot = {row["id"]: charger_setup_projection(hass, registry, runtime, row)
-                          for row in cfg["chargers"]}
+        already_bound = _bound_charger_sources(cfg)
+        setup_snapshot = {
+            row["id"]: charger_setup_projection(
+                hass, registry, runtime, row, already_bound=already_bound,
+            ) for row in cfg["chargers"]
+        }
         recent = runtime.executor.completed_sessions(
             limit=200, charger_id=msg.get("charger_id"), asset_id=msg.get("asset_id"),
         )
@@ -237,7 +244,9 @@ async def websocket_get_plan(
             draft = msg["discover_charger"]
             if not draft["control_entity"].startswith("switch."):
                 raise ValueError("native switch required")
-            result["charger_setup_draft"] = charger_setup_projection(hass, registry, runtime, draft)
+            result["charger_setup_draft"] = charger_setup_projection(
+                hass, registry, runtime, draft, already_bound=already_bound,
+            )
         result["asset_selection_options"] = asset_selection_options(cfg["assets"])
         result["preference_entities"] = {
             "controller": {

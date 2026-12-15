@@ -3259,6 +3259,10 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
     owner_ids = [registry.async_get_entity_id("sensor", DOMAIN,
                  f"{DOMAIN}:charger:drive_{i}:power") for i in range(count)]
     assert all(owner_ids)
+    static_number = registry.async_get_entity_id(
+        "number", DOMAIN, f"{DOMAIN}:controller:site:max_parallel")
+    assert static_number
+    static_reported = None
     samples = []
     for cycle in range(6):
         watts = 1000 if cycle % 2 == 0 else 0
@@ -3270,6 +3274,13 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
                               {"unit_of_measurement": "W"})
         await hass.async_block_till_done()
         samples.append((perf_counter()-started)*1000)
+        # The first notification synchronizes newly subscribed preferences.
+        # Later source-only events must not republish a saved static input.
+        current_reported = hass.states.get(static_number).last_reported
+        if static_reported is None:
+            static_reported = current_reported
+        else:
+            assert current_reported == static_reported
         if count:
             assert float(hass.states.get(aggregate).state) == pytest.approx(count*watts/1000)
         else:
@@ -3278,6 +3289,8 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
                    for entity in owner_ids)
         assert runtime.executor.snapshot() == {}
     assert max(samples) <= 2000, (count, samples)
+    # Ordinary source events never rebuild optional native registrations.
+    assert runtime.performance_snapshot()["optional_sensor_reconcile"]["count"] == 1
     if count == 4:
         # A partial site does not suppress valid owner measurements and
         # never publishes the subtotal as a complete native sensor state.
@@ -3332,6 +3345,7 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
           "runtime", json.dumps(replacement.performance_snapshot(), sort_keys=True))
     assert replacement is not runtime and not runtime.active
     assert replacement.configuration == cfg
+    assert replacement.performance_snapshot()["optional_sensor_reconcile"]["count"] == 1
     assert not runtime._listeners and not runtime._unsubscribers
     assert not runtime._recorder_inflight and not runtime.executor._source_stop_tasks
     assert [registry.async_get_entity_id("sensor", DOMAIN,
@@ -4052,6 +4066,8 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
     hass.states.async_set("sensor.real_status", "Preparing")
     hass.states.async_set("sensor.real_power", "0",
                           {"unit_of_measurement": "W"})
+    hass.states.async_set("binary_sensor.peer_cable", "off")
+    hass.states.async_set("sensor.peer_power", "0", {"unit_of_measurement": "W"})
     config = validate_configuration({
         "controller": {
             "id": "site", "name": "Independent site", "mode": "Automatic",
@@ -4070,6 +4086,11 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
             "connected_states": ["preparing", "charging"],
             "disconnected_states": ["available"],
             "power_entity": "sensor.real_power",
+        }, {
+            "id": "peer", "name": "Independent peer", "kind": "on_off",
+            "rated_power_kw": 3.6, "control_owner": "external",
+            "control_entity": "switch.peer_control", "connected_entity": "binary_sensor.peer_cable",
+            "power_entity": "sensor.peer_power",
         }],
     })
     entry = MockConfigEntry(
@@ -4100,8 +4121,19 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
 
     # Mapped connected substate transition preserves the same physical plug,
     # but does not bypass actual writer ownership or issue a command.
-    hass.states.async_set("sensor.real_status", "Charging")
-    await hass.async_block_till_done()
+    with patch.object(runtime.executor, "observe_connection_event",
+                      wraps=runtime.executor.observe_connection_event) as observe:
+        hass.states.async_set("sensor.real_power", "1", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert observe.call_count == 0
+        hass.states.async_set("sensor.real_status", "Charging")
+        await hass.async_block_till_done()
+        assert observe.call_count == 1
+        assert observe.call_args.args[0] is runtime.configuration["chargers"][0]
+        hass.states.async_set("binary_sensor.peer_cable", "on")
+        await hass.async_block_till_done()
+        assert observe.call_count == 2
+        assert observe.call_args.args[0] is runtime.configuration["chargers"][1]
     current = runtime.executor.connection_confirmation(charger, datetime.now(timezone.utc))
     assert current is not None
     assert current["connected_at"] == original_epoch
@@ -4810,7 +4842,12 @@ async def test_native_discovery_activation_and_reload_through_websocket(
         assert reply["success"], reply
         return reply["result"]
 
-    initial = await read(discover_charger={"control_entity": switch, "kind": "variable_current"})
+    from unittest.mock import patch
+    from custom_components.robotix_multicharge import plan_query
+    with patch.object(plan_query, "_bound_charger_sources",
+                      wraps=plan_query._bound_charger_sources) as source_index:
+        initial = await read(discover_charger={"control_entity": switch, "kind": "variable_current"})
+        source_index.assert_called_once()
     proposal = initial["charger_setup"]["native"]["proposed_missing"]
     assert proposal["power_entity"] == power
     assert proposal["connected_entity"] == plug
@@ -5170,6 +5207,102 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
     recovered = await read_archive(hass, "pending-entry", {day: (first, end)},
                                    full_cfg, binding, [])
     assert merge_slices(recovered)["controller"]["site"]["observed_energy_kwh"] == pytest.approx(6.0)
+
+
+@pytest.mark.asyncio
+async def test_native_evidence_recorder_retains_measurement_without_live_timestamp(
+    hass: HomeAssistant,
+):
+    """Live source freshness is not a second historical measurement payload."""
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.components.recorder.tasks import SynchronizeTask
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.helpers.recorder import DATA_RECORDER, async_initialize_recorder
+    from custom_components.robotix_multicharge.history import read_recorder_samples
+
+    if DATA_RECORDER not in hass.data:
+        async_initialize_recorder(hass)
+    assert await async_setup_component(hass, "recorder", {
+        "recorder": {"db_url": f"sqlite:///{Path(hass.config.config_dir) / 'mc-evidence.db'}",
+                     "commit_interval": 0},
+    })
+    recorder = get_instance(hass)
+    await recorder.async_recorder_ready.wait()
+    await hass.async_block_till_done()
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+
+    first = datetime.now(timezone.utc) - timedelta(seconds=1)
+    source_id = "sensor.mc_evidence_power"
+    attrs = {"device_class": "power", "unit_of_measurement": "W",
+             "state_class": "measurement"}
+    hass.states.async_set(source_id, "0", attrs)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Site", "mode": "Automatic",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [{"id": "car", "name": "Car", "kind": "car", "requested_kwh": 1.0}],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "on_off",
+                      "asset": "car",
+                      "rated_power_kw": 3.6, "control_owner": "external",
+                      "power_entity": source_id}],
+    })
+    entry = MockConfigEntry(domain=DOMAIN, title="Recorder evidence",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}:charger:drive:power")
+    assert entity_id
+    registry = er.async_get(hass)
+    intent_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:car:intent")
+    charging_id = registry.async_get_entity_id("binary_sensor", DOMAIN, f"{DOMAIN}:charger:drive:charging")
+    assert intent_id and charging_id
+
+    hass.states.async_set(source_id, "2000", attrs)
+    await hass.async_block_till_done()
+    live = hass.states.get(entity_id)
+    assert float(live.state) == pytest.approx(2)
+    assert live.attributes["observed_at"]
+    assert live.attributes["quality"] == "ok"
+    assert live.attributes["source_entity_id"] == source_id
+    assert live.attributes["attribution"] == "physical_charger_source"
+    intent = hass.states.get(intent_id)
+    assert "plan_evidence" in intent.attributes and "finance_forecast" in intent.attributes
+    assert hass.states.get(charging_id).attributes["observed_at"]
+
+    committed = hass.loop.create_future()
+    recorder.queue_task(SynchronizeTask(committed))
+    await asyncio.wait_for(committed, timeout=10)
+    stored = await read_recorder_samples(
+        hass, first, datetime.now(timezone.utc), [entity_id, source_id, intent_id, charging_id],
+    )
+    measured = [state for state in stored[entity_id]
+                if state.state not in ("unknown", "unavailable") and float(state.state) == 2]
+    assert measured, stored
+    for state in measured:
+        assert "observed_at" not in state.attributes
+        assert state.attributes["quality"] == "ok"
+        assert state.attributes["source_entity_id"] == source_id
+        # HA Recorder globally excludes the standard attribution attribute,
+        # independently of this integration. Do not duplicate its live value.
+        assert "attribution" not in state.attributes
+        assert state.attributes["measurement_point"] == "charger_input"
+        assert state.attributes["unit_of_measurement"] == "kW"
+    assert any(state.state == "2000" for state in stored[source_id])
+    assert stored[intent_id] and stored[charging_id]
+    for state in stored[intent_id]:
+        assert "plan_evidence" not in state.attributes
+        assert "finance_forecast" not in state.attributes
+    assert any(state.attributes.get("requested_kwh") == 1 for state in stored[intent_id])
+    assert any(state.state == "on" and state.attributes.get("quality") == "ok"
+               for state in stored[charging_id])
+    assert all("observed_at" not in state.attributes for state in stored[charging_id])
+    assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 @pytest.mark.asyncio

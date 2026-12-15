@@ -26,6 +26,8 @@ async def async_setup_entry(
 
 
 class _ChargerBinary(BinarySensorEntity):
+    # Preserve transitions and quality; the native source owns sample times.
+    _unrecorded_attributes = frozenset({"observed_at"})
     _attr_has_entity_name = True
     _attr_should_poll = False
 

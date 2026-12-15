@@ -617,7 +617,8 @@ def _unowned_run_parts(run, owned_index):
 
 
 def _observed_session_rows(historical, bindings, selected, first, last, now,
-                           receipts, active_sessions, price_slots, energy_bindings=None):
+                           receipts, active_sessions, price_slots, energy_bindings=None,
+                           *, price_partition=None):
     """Project native charging observations using existing source epochs.
 
     Never duplicate an executor-owned receipt or infer vehicle identity from
@@ -625,8 +626,7 @@ def _observed_session_rows(historical, bindings, selected, first, last, now,
     """
     rows = []
     last = min(last, now)
-    price_spans = _price_spans(price_slots, first, last)
-    partition = (price_spans, [row[0] for row in price_spans])
+    partition = _price_partition(price_slots, first, last, price_partition)
     energy_bindings = energy_bindings or {}
     power_claims = _source_claims(bindings, first-MAX_OBSERVATION_AGE, now)
     meter_claims = _source_claims(energy_bindings, first-MAX_OBSERVATION_AGE, now)
@@ -788,11 +788,11 @@ def _covered_power_segments(states, start, end):
     return spans if spans and all(power is not None for _, _, power in spans) else None
 
 def _receipt_view_metrics(historical, bindings, selected, first, last, now,
-                          receipts, active_sessions, quotes, asset_id, energy_bindings=None):
+                          receipts, active_sessions, quotes, asset_id, energy_bindings=None,
+                          *, price_partition=None):
     """Enrich the existing receipt/readback, never create a second receipt."""
     result = {}
-    price_spans = _price_spans(quotes, first, last)
-    partition = (price_spans, [row[0] for row in price_spans])
+    partition = _price_partition(quotes, first, last, price_partition)
     energy_bindings = energy_bindings or {}
     power_claims = _source_claims(bindings, first-MAX_OBSERVATION_AGE, now)
     meter_claims = _source_claims(energy_bindings, first-MAX_OBSERVATION_AGE, now)
@@ -880,7 +880,7 @@ def _receipt_view_metrics(historical, bindings, selected, first, last, now,
                 bucket = daily_costs(
                     historical, bindings, {"chargers": [{"id": uid}], "assets": []},
                     a, b, quotes, energy_bindings=energy_bindings,
-                    selected_chargers={uid},
+                    selected_chargers={uid}, price_partition=partition,
                 )["charger"][uid]
                 measured = bucket["observed_energy_kwh"]
                 complete = abs(bucket["observed_seconds"]-(b-a).total_seconds()) < 0.001
@@ -1209,6 +1209,23 @@ def _price_spans(quotes, first, last):
     return result
 
 
+def _price_partition(quotes, first, last, shared=None):
+    """Reuse a request-local quote partition for an exact contained range."""
+    if first >= last:
+        return [], []
+    if shared is not None:
+        spans, starts = shared
+        if spans and spans[0][0] <= first < last <= spans[-1][1]:
+            if first == spans[0][0] and last == spans[-1][1]:
+                return shared
+            spans = [(max(a, first), min(b, last), quote)
+                     for a, b, quote in spans[max(0, bisect_right(starts, first)-1):
+                                              bisect_left(starts, last)]]
+            return spans, [a for a, _, _ in spans]
+    spans = _price_spans(quotes, first, last)
+    return spans, [a for a, _, _ in spans]
+
+
 def _source_claims(bindings, first, last):
     """Physical source ownership intervals, including historical remaps."""
     claims = {}
@@ -1399,7 +1416,7 @@ def reconciled_quarter_history(historical, bindings, energy_bindings, selected,
 
 def daily_costs(historical, bindings, configuration, first, last, quotes,
                 receipts=(), active_sessions=None, *, energy_bindings=None,
-                selected_chargers=None, session_partition=None):
+                selected_chargers=None, session_partition=None, price_partition=None):
     """Project one civil day from native power and the original tariff intervals.
 
     Every physical span is counted once at Charger/Site, then attributed to
@@ -1412,8 +1429,7 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
               "asset": {uid: _cost_bucket() for uid in cfg_assets}}
     if last <= first:
         return groups
-    price_spans = _price_spans(quotes, first, last)
-    price_edges = [row[0] for row in price_spans]
+    price_spans, price_edges = _price_partition(quotes, first, last, price_partition)
     sessions = {}
     for row in (*receipts, *(dict(row, charger_id=uid)
                               for uid, row in (active_sessions or {}).items())):
@@ -1589,7 +1605,8 @@ def daily_costs(historical, bindings, configuration, first, last, quotes,
 
 
 def session_day_partition(historical, bindings, configuration, first, last, quotes,
-                          receipts, active_sessions, observed, energy_bindings):
+                          receipts, active_sessions, observed, energy_bindings,
+                          *, price_partition=None):
     """One raw-day projection and session portions with explicit residuals.
 
     Historic aggregate archives do not fabricate raw session details. Each
@@ -1620,7 +1637,7 @@ def session_day_partition(historical, bindings, configuration, first, last, quot
         })
     raw = daily_costs(historical, bindings, configuration, first, last, quotes,
                       receipts, active_sessions, energy_bindings=energy_bindings,
-                      session_partition=partition)
+                      session_partition=partition, price_partition=price_partition)
     day = first.isoformat()[:10]
     bounds = {day: (first, last)}
     groups = civil_period_costs(bounds, {day: raw})
@@ -1930,6 +1947,10 @@ async def read_actual_history(hass, configuration, start, end, *,
             else:
                 quotes = measure("history_tariff_projection", _historical_reference_quotes,
                     tariff_context, historical, tariff_entity, price_slots, history_first, history_end)
+        # All dependent projections use the same normalized tariff boundaries.
+        # This is local to the exact Recorder reply, never a live-price cache.
+        price_partition = (_price_partition(quotes, history_first, history_end)
+                           if historical is not None else None)
         day_projection = None
         if financial_days is not None:
             # Computation is independent of physical control and off the HA
@@ -1939,7 +1960,7 @@ async def read_actual_history(hass, configuration, start, end, *,
                     day: daily_costs(
                         historical or {}, bindings, configuration, a, min(b, history_end),
                         quotes if historical is not None else (), session_receipts, active_sessions,
-                        energy_bindings=energy_bindings,
+                        energy_bindings=energy_bindings, price_partition=price_partition,
                     )
                     for day, (a, b) in financial_days.items()
                     if history_first <= a <= b <= history_end
@@ -1954,6 +1975,7 @@ async def read_actual_history(hass, configuration, start, end, *,
             metrics = _receipt_view_metrics(
                 historical, bindings, selected, history_first, history_end, now,
                 session_receipts, active_sessions, quotes, asset_id, energy_bindings,
+                price_partition=price_partition,
             )
             if include_valuations and historical is not None and quotes:
                 for receipt in session_receipts:
@@ -1980,11 +2002,13 @@ async def read_actual_history(hass, configuration, start, end, *,
             observed = (_observed_session_rows(
                 historical, bindings, selected, history_first, history_end, now,
                 session_receipts, active_sessions, quotes, energy_bindings,
+                price_partition=price_partition,
             ) if asset_id is None else [])
             result = (rows, quality, valued, observed, metrics)
             if include_session_partition:
                 result += (session_day_partition(historical, bindings, configuration, first, history_end, quotes,
-                            session_receipts, active_sessions, observed, energy_bindings),)
+                            session_receipts, active_sessions, observed, energy_bindings,
+                            price_partition=price_partition),)
             return result
 
         if historical is None:

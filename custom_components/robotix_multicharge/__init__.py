@@ -410,7 +410,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             entity = event.data.get("entity_id")
             old, new = event.data.get("old_state"), event.data.get("new_state")
             origins_changed = False
-            for charger in runtime.configuration["chargers"]:
+            for index in charger_positions_by_event_source.get(entity, ()):
+                charger = runtime.configuration["chargers"][index]
                 if entity == charger.get("control_entity"):
                     runtime.executor.observe_control_source(charger, new)
                 connected = charger.get("connected_entity")
@@ -485,9 +486,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ))
     source_unsubscribe = None
     bridge_origins = {}
+    charger_positions_by_event_source = {}
 
     def resubscribe_sources():
-        nonlocal source_unsubscribe, display_only, bridge_origins
+        nonlocal source_unsubscribe, display_only, bridge_origins, charger_positions_by_event_source
         if source_unsubscribe is not None:
             source_unsubscribe()
             source_unsubscribe = None
@@ -503,6 +505,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if charger.get("connected_entity") and (origin := native_connection_origin(
                 charger["connected_entity"], hass.states.get(charger["connected_entity"])))
         }
+        # Index only sources that carry physical connection/control evidence.
+        # In-place preferences preserve topology and row order but replace
+        # configuration dictionaries. Keep positions, never stale charger rows.
+        # Visit each affected charger once even for aliased native sources.
+        charger_positions_by_event_source = {}
+        for index, charger in enumerate(current["chargers"]):
+            sources = dict.fromkeys((charger.get("control_entity"),
+                                     charger.get("connected_entity"),
+                                     bridge_origins.get(charger["id"])))
+            for source in sources:
+                if source:
+                    charger_positions_by_event_source.setdefault(source, []).append(index)
         monitored.update(bridge_origins.values())
         display_only = display_only.difference(bridge_origins.values())
         if monitored:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from copy import deepcopy
+from time import perf_counter
 
 from .source_evidence import number
 from .configuration import has_finite_goal
@@ -107,21 +108,24 @@ async def async_setup_entry(
     registry = er.async_get(hass)
     registered = set()
     battery_registered = set()
-    meter_bindings = None
-    battery_bindings = None
+    registered_revision = None
     measured_owners = {row["charger_id"] for row in runtime.executor.completed_sessions()
                        if row.get("actual_energy_kwh") is not None}
 
     @callback
-    def reconcile_session_energy_entities():
-        nonlocal meter_bindings
-        chargers = runtime.configuration["chargers"]
-        bindings = tuple((row["id"], row.get("energy_entity")) for row in chargers)
-        if bindings == meter_bindings:
+    def reconcile_optional_sensors():
+        nonlocal registered_revision
+        # Reuse the revision already computed by the synchronous native
+        # notification. A changed binding must be reconciled even if the
+        # configuration object was modified in place; telemetry is unchanged.
+        revision = runtime.projected_configuration_revision()
+        if revision == registered_revision:
             return
-        meter_bindings = bindings
+        started = perf_counter()
+        registered_revision = revision
+        configuration = runtime.configuration
         added = []
-        for charger in chargers:
+        for charger in configuration["chargers"]:
             uid = charger["id"]
             if uid in registered:
                 continue
@@ -133,19 +137,7 @@ async def async_setup_entry(
             registered.add(uid)
             added.extend((_LogicalSessionEnergySensor(charger, runtime),
                           _LastSessionEnergySensor(charger, runtime)))
-        add_entities(added)
-
-    @callback
-    def reconcile_battery_entities():
-        nonlocal battery_bindings
-        assets = runtime.configuration["assets"]
-        bindings = tuple((row["id"], row.get("soc_entity"), row.get("target_soc"))
-                         for row in assets)
-        if bindings == battery_bindings:
-            return
-        battery_bindings = bindings
-        added = []
-        for asset in assets:
+        for asset in configuration["assets"]:
             uid = asset["id"]
             if uid in battery_registered:
                 continue
@@ -156,11 +148,10 @@ async def async_setup_entry(
             battery_registered.add(uid)
             added.append(_LogicalEvidenceSensor("asset", asset, runtime, "soc"))
         add_entities(added)
+        runtime._record_performance("optional_sensor_reconcile", started)
 
-    reconcile_session_energy_entities()
-    reconcile_battery_entities()
-    runtime.set_unsubscribe(runtime.subscribe(reconcile_session_energy_entities))
-    runtime.set_unsubscribe(runtime.subscribe(reconcile_battery_entities))
+    reconcile_optional_sensors()
+    runtime.set_unsubscribe(runtime.subscribe(reconcile_optional_sensors))
     runtime._record_performance("setup_sensor_submit", started)
 
 
@@ -356,8 +347,8 @@ class _LogicalReadinessSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        outcomes = self.runtime.executor.snapshot(
-            charger_id=None if self.kind == "controller" else self.data["id"])
+        # All native listeners share the existing synchronous live projection.
+        outcomes = self.runtime.live_state()["command_outcomes"]
         projection = {}
         if self.kind == "controller":
             active = any(cap["start_allowed"] or cap["stop_allowed"]
@@ -387,7 +378,8 @@ class _LogicalReadinessSensor(_NativeMultiChargeSensor):
             "planning_status": (
                 assessment.plan.status if assessment is not None else "unavailable"
             ),
-            "command_outcome": outcomes.get(self.data["id"]),
+            "command_outcome": (dict(outcomes[self.data["id"]])
+                                if self.data["id"] in outcomes else None),
             **projection,
         }
 
@@ -427,6 +419,13 @@ class _PlanStatusSensor(_NativeMultiChargeSensor):
 class _LogicalEvidenceSensor(_NativeMultiChargeSensor):
     """Quality-gated live value. Missing/stale is unknown, never measured zero."""
 
+    # Native sources own observation history. These live freshness fields
+    # must not create unique Recorder attribute payloads for each sample.
+    # Keep measured values, quality and source identity recorded. HA itself
+    # excludes the standard attribution attribute; original session receipts
+    # and binding epochs retain the historical ownership evidence.
+    _unrecorded_attributes = frozenset({"observed_at", "session_source_observed_at"})
+
     def __init__(self, kind: str, data: dict, runtime, property_name: str) -> None:
         super().__init__(kind, data, runtime)
         self.property_name = property_name
@@ -455,17 +454,13 @@ class _LogicalEvidenceSensor(_NativeMultiChargeSensor):
         if self.kind == "controller":
             # Only report a site total when every configured Charger is
             # independently measured with qualified fresh power.
-            raw = list(self.runtime.observations.get("chargers", {}).values())
-            if raw and len(raw) == len(self.runtime.configuration["chargers"]):
-                values = [row.get("power_kw") for row in raw]
-                if all(e is not None and e.quality == "ok" for e in values):
-                    self._attr_native_value = round(
-                        sum(e.value for e in values), 6
-                    )
-                    self._attr_extra_state_attributes = {
-                        "quality": "ok", "coverage": "all_configured_chargers"
-                    }
-                    return
+            live = self.runtime.live_state()
+            if live["configured_chargers"] and live["power_quality"] == "ok":
+                self._attr_native_value = live["actual_power_kw"]
+                self._attr_extra_state_attributes = {
+                    "quality": "ok", "coverage": "all_configured_chargers"
+                }
+                return
             self._attr_native_value = None
             self._attr_extra_state_attributes = {
                 "quality": "unknown", "coverage": "incomplete"
@@ -563,7 +558,7 @@ class _LogicalSessionEnergySensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        session = self.runtime.executor.session_snapshot().get(self.data["id"])
+        session = self.runtime.projected_sessions(charger_id=self.data["id"]).get(self.data["id"])
         self._attr_native_value = (
             session["actual_energy_kwh"]
             if session is not None else None
@@ -594,7 +589,7 @@ class _CommandStatusSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        result = self.runtime.executor.snapshot(charger_id=self.data["id"]).get(self.data["id"])
+        result = self.runtime.live_state()["command_outcomes"].get(self.data["id"])
         self._attr_native_value = result.get("status") if result else "not_requested"
         self._attr_extra_state_attributes = {
             "reason": result.get("reason") if result else None,
@@ -770,7 +765,7 @@ class _ControllerLiveSensor(_NativeMultiChargeSensor):
                 },
                 "confirmed_current_a_by_charger": {
                     uid: session.get("target_current_a")
-                    for uid, session in self.runtime.executor.session_snapshot().items()
+                    for uid, session in self.runtime.projected_sessions().items()
                     if session.get("target_current_a") is not None
                 },
             })
@@ -809,6 +804,11 @@ class _ChargerAssignmentSensor(_NativeMultiChargeSensor):
 class _AssetIntentSensor(_NativeMultiChargeSensor):
     """Asset-owned charging needs, unchanged when a physical Charger is reselected."""
 
+    # These validity-limited proposals are live consumer inputs, not measured
+    # energy, accepted grants or historical user intent. Keep the compact goal
+    # outcome and all configured intent attributes in Recorder.
+    _unrecorded_attributes = frozenset({"plan_evidence", "finance_forecast"})
+
     def __init__(self, asset: dict, runtime) -> None:
         super().__init__("asset", asset, runtime)
         self._attr_name = "Charging intention"
@@ -835,6 +835,11 @@ class _AssetIntentSensor(_NativeMultiChargeSensor):
         else:
             status = "unconfigured"
         self._attr_native_value = status
+        at = datetime.now(timezone.utc)
+        forecast = self.runtime.current_forecast_intervals(assigned, current["id"], at)
+        goal_evidence = ({key: value for key, value in forecast.items() if key != "intervals"}
+                         if forecast is not None else
+                         self.runtime.current_goal_evidence(assigned, current["id"], at))
         self._attr_extra_state_attributes = {
             "selected_charger_id": assigned,
             "requested_kwh": current.get("requested_kwh"),
@@ -862,8 +867,8 @@ class _AssetIntentSensor(_NativeMultiChargeSensor):
             "connection_verified": False,  # saved assignment is not plug identity
             # Native attributes stay small; the full display timeline is
             # available through the existing read-only plan WebSocket.
-            "plan_evidence": self.runtime.current_goal_evidence(assigned, current["id"], datetime.now(timezone.utc)),
-            "finance_forecast": self.runtime.current_forecast_intervals(assigned, current["id"], datetime.now(timezone.utc)),
+            "plan_evidence": goal_evidence,
+            "finance_forecast": forecast,
             "goal_assessment": {
                 key: value for key, value in self.runtime.goal_assessments.get(assigned, {}).items()
                 if key != "timeline_windows"
@@ -897,7 +902,7 @@ class _ChargerCurrentSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        session = self.runtime.executor.session_snapshot().get(self.data["id"])
+        session = self.runtime.projected_sessions(charger_id=self.data["id"]).get(self.data["id"])
         setpoint = session.get("target_current_a") if session else None
         current = next((row for row in self.runtime.configuration["chargers"]
                         if row["id"] == self.data["id"]), {})

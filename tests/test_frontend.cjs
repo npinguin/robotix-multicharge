@@ -1755,13 +1755,23 @@ async function main(){
     assert.equal(scopedCard._displayRefreshPending,true);
     scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,"sensor.control_price":{state:"0.30"}}};
     assert.equal(scheduled,1,"Plan still refreshes on its tariff source");
+    scopedCard._displayRefreshPending=false;
+    scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,
+      "sensor.unrelated":{state:"1"}}};
+    assert.equal(scheduled,1,"Unrelated HA state does not request another plan");
+    scopedCard.hass={...scopedCard._hass};
+    assert.equal(scheduled,1,"Unchanged HA state map does not request another plan");
+    scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,
+      "sensor.control_price":{state:"0.35"},"sensor.display_only":{state:"2.5"}}};
+    assert.equal(scheduled,2,"Combined source changes schedule exactly one refresh");
+    assert.equal(scopedCard._displayRefreshPending,true,"Hidden display change survives simultaneous tariff change");
     scopedCard.render();
     find(scopedCard.shadowRoot,"button","Overview").click();
     assert.equal(scopedCard._tab,"Overview");
-    assert.equal(scheduled,2,"Returning to Overview coalesces skipped display evidence");
+    assert.equal(scheduled,3,"Returning to Overview coalesces skipped display evidence");
     assert.equal(scopedCard._displayRefreshPending,false);
     scopedCard.hass={...scopedCard._hass,states:{...scopedCard._hass.states,"sensor.display_only":{state:"3"}}};
-    assert.equal(scheduled,3,"Overview still receives actual display-source updates");
+    assert.equal(scheduled,4,"Overview still receives actual display-source updates");
     scopedCard.disconnectedCallback();
   }
 

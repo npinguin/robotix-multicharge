@@ -96,6 +96,78 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(rt._notification_live)
         self.assertIsNone(rt._notification_charger_states)
 
+    def test_configuration_only_notifications_preserve_live_and_timezone_updates(self):
+        hass = SimpleNamespace(states=SimpleNamespace(get={}.get),
+                               config=SimpleNamespace(time_zone="UTC"))
+        rt = MultiChargeRuntime(hass, sample())
+        rt.refresh(NOW)
+        static, live = [], []
+        remove_static = rt.subscribe(lambda: static.append(rt.projected_configuration_revision()),
+                                     configuration_only=True)
+        remove_live = rt.subscribe(lambda: live.append(True))
+        rt.notify()
+        rt.notify()
+        self.assertEqual(len(static), 1)
+        self.assertEqual(len(live), 2)
+        rt.configuration["controller"]["name"] = "Changed"
+        rt.notify()
+        self.assertEqual(len(static), 2)
+        self.assertNotEqual(static[0], static[1])
+        hass.config.time_zone = "Europe/Brussels"
+        rt.notify()
+        self.assertEqual(len(static), 3)
+        self.assertEqual(static[1], static[2])
+        remove_static()
+        rt.configuration["controller"]["name"] = "Changed again"
+        rt.notify()
+        self.assertEqual(len(static), 3)
+        self.assertEqual(len(live), 5)
+        remove_live()
+        self.assertEqual(rt._listeners, set())
+
+    def test_native_session_projection_is_shared_only_inside_notification(self):
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        rt.refresh(NOW)
+        seen = []
+        def read_sessions():
+            seen.append(rt.projected_sessions())
+            seen.append(rt.projected_sessions(charger_id="unknown"))
+        rt.subscribe(read_sessions)
+        with patch.object(rt.executor, "session_snapshot", wraps=rt.executor.session_snapshot) as snapshot:
+            rt.notify()
+            self.assertEqual(snapshot.call_count, 1)
+            self.assertEqual(seen, [{}, {}])
+            self.assertIsNone(rt._notification_sessions)
+            rt.projected_sessions(charger_id="unknown")
+            self.assertEqual(snapshot.call_count, 2)
+            with patch.object(rt, "charger_states", side_effect=RuntimeError("projection failed")):
+                with self.assertRaises(RuntimeError):
+                    rt.notify()
+            self.assertIsNone(rt._notification_sessions)
+            self.assertIsNone(rt._notification_configuration_identity)
+
+    def test_history_identity_uses_only_qualified_session_ownership(self):
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        executor = rt.executor
+        executor._sessions.update({
+            "drive": {"started_at": NOW, "asset_id": "car", "actual_energy_kwh": 0.5},
+            "other": {"started_at": NOW, "asset_id": None},
+        })
+        executor._control_gaps["other"] = NOW
+        expected = tuple(sorted((uid, row.get("started_at"), row.get("asset_id"))
+                                for uid, row in executor.session_snapshot().items()))
+        self.assertEqual(expected, (("drive", NOW.isoformat(), "car"),))
+        with patch.object(executor, "session_snapshot", side_effect=AssertionError("unused full session projection")):
+            before = rt._current_session_cost_identity()
+            self.assertEqual(before[2], expected)
+            executor._sessions["drive"]["actual_energy_kwh"] = 1.0
+            self.assertEqual(rt._current_session_cost_identity(), before)
+            executor._control_gaps["drive"] = NOW
+            self.assertEqual(rt._current_session_cost_identity()[2], ())
+            executor._control_gaps.pop("drive")
+            executor.session_history_revision += 1
+            self.assertNotEqual(rt._current_session_cost_identity(), before)
+
     def test_exact_binding_receipt_never_relabels_an_existing_plan(self):
         from multicharge_runtime_test.configuration import configuration_revision
 

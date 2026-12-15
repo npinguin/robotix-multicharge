@@ -899,16 +899,34 @@ class NativeSwitchExecutor:
                 cursor += timedelta(minutes=15)
         return reservations
 
-    def session_snapshot(self, *, include_unqualified=False):
+    def session_snapshot(self, *, include_unqualified=False, charger_id=None):
         """Publish observed sessions; only the durable checkpoint retains a gap."""
+        if charger_id is None:
+            sessions = self._sessions.items()
+        elif charger_id in self._sessions:
+            sessions = ((charger_id, self._sessions[charger_id]),)
+        else:
+            sessions = ()
         return {
             uid: {
                 key: value.isoformat() if isinstance(value, datetime) else value
                 for key, value in record.items() if key not in ("_planning_soc_anchor", "_finance_window")
             }
-            for uid, record in self._sessions.items()
+            for uid, record in sessions
             if include_unqualified or uid not in self._control_gaps
         }
+
+    def active_session_history_identity(self):
+        """Stable qualified ownership for history coherence, without serializing sessions."""
+        identities = []
+        for uid, record in self._sessions.items():
+            if uid in self._control_gaps:
+                continue
+            started = record.get("started_at")
+            if isinstance(started, datetime):
+                started = started.isoformat()
+            identities.append((uid, started, record.get("asset_id")))
+        return tuple(sorted(identities))
 
     def completed_sessions(self, *, limit=None, charger_id=None, asset_id=None,
                            start=None, end=None):
@@ -1651,9 +1669,6 @@ class NativeSwitchExecutor:
         else:
             if asset is None:
                 return "ASSET_NOT_ASSIGNED"
-            if (asset.get("temporary")
-                    and datetime.fromisoformat(asset["expires_at"]) <= at):
-                return "TEMPORARY_ASSET_EXPIRED"
             amount = asset.get("requested_kwh")
             duration = asset.get("requested_duration_minutes")
             money = asset.get("requested_budget_amount")
