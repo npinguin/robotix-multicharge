@@ -4100,8 +4100,15 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
 
     # Mapped connected substate transition preserves the same physical plug,
     # but does not bypass actual writer ownership or issue a command.
-    hass.states.async_set("sensor.real_status", "Charging")
-    await hass.async_block_till_done()
+    with patch.object(runtime.executor, "observe_connection_event",
+                      wraps=runtime.executor.observe_connection_event) as observe:
+        hass.states.async_set("sensor.real_power", "1", {"unit_of_measurement": "W"})
+        await hass.async_block_till_done()
+        assert observe.call_count == 0
+        hass.states.async_set("sensor.real_status", "Charging")
+        await hass.async_block_till_done()
+        assert observe.call_count == 1
+        assert observe.call_args.args[0] is runtime.configuration["chargers"][0]
     current = runtime.executor.connection_confirmation(charger, datetime.now(timezone.utc))
     assert current is not None
     assert current["connected_at"] == original_epoch
