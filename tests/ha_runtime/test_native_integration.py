@@ -5214,8 +5214,9 @@ async def test_native_evidence_recorder_retains_measurement_without_live_timesta
     cfg = validate_configuration({
         "controller": {"id": "site", "name": "Site", "mode": "Automatic",
                        "max_parallel": 1, "max_power_kw": 3.6},
-        "assets": [],
+        "assets": [{"id": "car", "name": "Car", "kind": "car", "requested_kwh": 1.0}],
         "chargers": [{"id": "drive", "name": "Drive", "kind": "on_off",
+                      "asset": "car",
                       "rated_power_kw": 3.6, "control_owner": "external",
                       "power_entity": source_id}],
     })
@@ -5227,6 +5228,10 @@ async def test_native_evidence_recorder_retains_measurement_without_live_timesta
     entity_id = er.async_get(hass).async_get_entity_id(
         "sensor", DOMAIN, f"{DOMAIN}:charger:drive:power")
     assert entity_id
+    registry = er.async_get(hass)
+    intent_id = registry.async_get_entity_id("sensor", DOMAIN, f"{DOMAIN}:asset:car:intent")
+    charging_id = registry.async_get_entity_id("binary_sensor", DOMAIN, f"{DOMAIN}:charger:drive:charging")
+    assert intent_id and charging_id
 
     hass.states.async_set(source_id, "2000", attrs)
     await hass.async_block_till_done()
@@ -5236,12 +5241,15 @@ async def test_native_evidence_recorder_retains_measurement_without_live_timesta
     assert live.attributes["quality"] == "ok"
     assert live.attributes["source_entity_id"] == source_id
     assert live.attributes["attribution"] == "physical_charger_source"
+    intent = hass.states.get(intent_id)
+    assert "plan_evidence" in intent.attributes and "finance_forecast" in intent.attributes
+    assert hass.states.get(charging_id).attributes["observed_at"]
 
     committed = hass.loop.create_future()
     recorder.queue_task(SynchronizeTask(committed))
     await asyncio.wait_for(committed, timeout=10)
     stored = await read_recorder_samples(
-        hass, first, datetime.now(timezone.utc), [entity_id, source_id],
+        hass, first, datetime.now(timezone.utc), [entity_id, source_id, intent_id, charging_id],
     )
     measured = [state for state in stored[entity_id]
                 if state.state not in ("unknown", "unavailable") and float(state.state) == 2]
@@ -5253,6 +5261,14 @@ async def test_native_evidence_recorder_retains_measurement_without_live_timesta
         assert state.attributes["attribution"] == "physical_charger_source"
         assert state.attributes["unit_of_measurement"] == "kW"
     assert any(state.state == "2000" for state in stored[source_id])
+    assert stored[intent_id] and stored[charging_id]
+    for state in stored[intent_id]:
+        assert "plan_evidence" not in state.attributes
+        assert "finance_forecast" not in state.attributes
+    assert any(state.attributes.get("requested_kwh") == 1 for state in stored[intent_id])
+    assert any(state.state == "on" and state.attributes.get("quality") == "ok"
+               for state in stored[charging_id])
+    assert all("observed_at" not in state.attributes for state in stored[charging_id])
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 

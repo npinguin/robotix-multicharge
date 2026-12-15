@@ -156,6 +156,9 @@ class PhysicalNativeExecutorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(window["end_at"], later.isoformat())
         self.assertEqual(window["phase"], "active")
         self.assertNotIn("_finance_window", rt.executor.session_snapshot()["evse"])
+        self.assertEqual(rt.executor.session_snapshot(charger_id="evse"),
+                         {"evse": rt.executor.session_snapshot()["evse"]})
+        self.assertEqual(rt.executor.session_snapshot(charger_id="unknown"), {})
         self.assertIsNone(rt.executor.finance_window("evse", later+timedelta(minutes=2)))
         self.assertIsNone(observe(later+timedelta(seconds=1), 5.05))
         self.assertIsNone(observe(later+timedelta(seconds=2), 5.2))

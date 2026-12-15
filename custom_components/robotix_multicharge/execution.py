@@ -899,14 +899,17 @@ class NativeSwitchExecutor:
                 cursor += timedelta(minutes=15)
         return reservations
 
-    def session_snapshot(self, *, include_unqualified=False):
+    def session_snapshot(self, *, include_unqualified=False, charger_id=None):
         """Publish observed sessions; only the durable checkpoint retains a gap."""
+        sessions = (self._sessions.items() if charger_id is None else
+                    ((charger_id, self._sessions[charger_id]),)
+                    if charger_id in self._sessions else ())
         return {
             uid: {
                 key: value.isoformat() if isinstance(value, datetime) else value
                 for key, value in record.items() if key not in ("_planning_soc_anchor", "_finance_window")
             }
-            for uid, record in self._sessions.items()
+            for uid, record in sessions
             if include_unqualified or uid not in self._control_gaps
         }
 

@@ -565,7 +565,7 @@ class _LogicalSessionEnergySensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        session = self.runtime.executor.session_snapshot().get(self.data["id"])
+        session = self.runtime.executor.session_snapshot(charger_id=self.data["id"]).get(self.data["id"])
         self._attr_native_value = (
             session["actual_energy_kwh"]
             if session is not None else None
@@ -811,6 +811,11 @@ class _ChargerAssignmentSensor(_NativeMultiChargeSensor):
 class _AssetIntentSensor(_NativeMultiChargeSensor):
     """Asset-owned charging needs, unchanged when a physical Charger is reselected."""
 
+    # These validity-limited proposals are live consumer inputs, not measured
+    # energy, accepted grants or historical user intent. Keep the compact goal
+    # outcome and all configured intent attributes in Recorder.
+    _unrecorded_attributes = frozenset({"plan_evidence", "finance_forecast"})
+
     def __init__(self, asset: dict, runtime) -> None:
         super().__init__("asset", asset, runtime)
         self._attr_name = "Charging intention"
@@ -837,6 +842,11 @@ class _AssetIntentSensor(_NativeMultiChargeSensor):
         else:
             status = "unconfigured"
         self._attr_native_value = status
+        at = datetime.now(timezone.utc)
+        forecast = self.runtime.current_forecast_intervals(assigned, current["id"], at)
+        goal_evidence = ({key: value for key, value in forecast.items() if key != "intervals"}
+                         if forecast is not None else
+                         self.runtime.current_goal_evidence(assigned, current["id"], at))
         self._attr_extra_state_attributes = {
             "selected_charger_id": assigned,
             "requested_kwh": current.get("requested_kwh"),
@@ -864,8 +874,8 @@ class _AssetIntentSensor(_NativeMultiChargeSensor):
             "connection_verified": False,  # saved assignment is not plug identity
             # Native attributes stay small; the full display timeline is
             # available through the existing read-only plan WebSocket.
-            "plan_evidence": self.runtime.current_goal_evidence(assigned, current["id"], datetime.now(timezone.utc)),
-            "finance_forecast": self.runtime.current_forecast_intervals(assigned, current["id"], datetime.now(timezone.utc)),
+            "plan_evidence": goal_evidence,
+            "finance_forecast": forecast,
             "goal_assessment": {
                 key: value for key, value in self.runtime.goal_assessments.get(assigned, {}).items()
                 if key != "timeline_windows"
@@ -899,7 +909,7 @@ class _ChargerCurrentSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        session = self.runtime.executor.session_snapshot().get(self.data["id"])
+        session = self.runtime.executor.session_snapshot(charger_id=self.data["id"]).get(self.data["id"])
         setpoint = session.get("target_current_a") if session else None
         current = next((row for row in self.runtime.configuration["chargers"]
                         if row["id"] == self.data["id"]), {})

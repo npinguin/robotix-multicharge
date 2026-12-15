@@ -1941,7 +1941,7 @@ class MultiChargeRuntime:
         """Project the captured planner input; a live read can only invalidate it."""
         at = at or datetime.now(timezone.utc)
         setting = self.configuration["controller"]
-        revision = configuration_revision(self.configuration)
+        revision = self.projected_configuration_revision()
         selected = setting.get("binding_entity") or setting.get("site_power_entity")
         plan = self.assessment.plan if self.assessment else None
         captured = snapshot if snapshot is not None else self._plan_binding
@@ -2023,7 +2023,7 @@ class MultiChargeRuntime:
         """Bounded provenance of the existing compact native goal assessment."""
         goal = self.goal_assessments.get(charger_id)
         plan = self.assessment.plan if self.assessment else None
-        revision = configuration_revision(self.configuration)
+        revision = self.projected_configuration_revision()
         captured = self._plan_binding
         if (not goal or goal.get("asset_id") != asset_id or plan is None
                 or not captured or captured[1] != revision or captured[5] is not plan):
