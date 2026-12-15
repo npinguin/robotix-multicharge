@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from copy import deepcopy
+from time import perf_counter
 
 from .source_evidence import number
 from .configuration import has_finite_goal
@@ -107,21 +108,23 @@ async def async_setup_entry(
     registry = er.async_get(hass)
     registered = set()
     battery_registered = set()
-    meter_bindings = None
-    battery_bindings = None
+    registered_configuration = None
     measured_owners = {row["charger_id"] for row in runtime.executor.completed_sessions()
                        if row.get("actual_energy_kwh") is not None}
 
     @callback
-    def reconcile_session_energy_entities():
-        nonlocal meter_bindings
-        chargers = runtime.configuration["chargers"]
-        bindings = tuple((row["id"], row.get("energy_entity")) for row in chargers)
-        if bindings == meter_bindings:
+    def reconcile_optional_sensors():
+        nonlocal registered_configuration
+        # The validated Config Entry handover replaces the configuration
+        # object; ordinary telemetry never changes its structure. Avoid
+        # scanning binding tuples on every runtime notification.
+        configuration = runtime.configuration
+        if configuration is registered_configuration:
             return
-        meter_bindings = bindings
+        started = perf_counter()
+        registered_configuration = configuration
         added = []
-        for charger in chargers:
+        for charger in configuration["chargers"]:
             uid = charger["id"]
             if uid in registered:
                 continue
@@ -133,19 +136,7 @@ async def async_setup_entry(
             registered.add(uid)
             added.extend((_LogicalSessionEnergySensor(charger, runtime),
                           _LastSessionEnergySensor(charger, runtime)))
-        add_entities(added)
-
-    @callback
-    def reconcile_battery_entities():
-        nonlocal battery_bindings
-        assets = runtime.configuration["assets"]
-        bindings = tuple((row["id"], row.get("soc_entity"), row.get("target_soc"))
-                         for row in assets)
-        if bindings == battery_bindings:
-            return
-        battery_bindings = bindings
-        added = []
-        for asset in assets:
+        for asset in configuration["assets"]:
             uid = asset["id"]
             if uid in battery_registered:
                 continue
@@ -156,11 +147,10 @@ async def async_setup_entry(
             battery_registered.add(uid)
             added.append(_LogicalEvidenceSensor("asset", asset, runtime, "soc"))
         add_entities(added)
+        runtime._record_performance("optional_sensor_reconcile", started)
 
-    reconcile_session_energy_entities()
-    reconcile_battery_entities()
-    runtime.set_unsubscribe(runtime.subscribe(reconcile_session_energy_entities))
-    runtime.set_unsubscribe(runtime.subscribe(reconcile_battery_entities))
+    reconcile_optional_sensors()
+    runtime.set_unsubscribe(runtime.subscribe(reconcile_optional_sensors))
     runtime._record_performance("setup_sensor_submit", started)
 
 

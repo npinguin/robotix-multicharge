@@ -3278,6 +3278,8 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
                    for entity in owner_ids)
         assert runtime.executor.snapshot() == {}
     assert max(samples) <= 2000, (count, samples)
+    # Ordinary source events never rebuild optional native registrations.
+    assert runtime.performance_snapshot()["optional_sensor_reconcile"]["count"] == 1
     if count == 4:
         # A partial site does not suppress valid owner measurements and
         # never publishes the subtotal as a complete native sensor state.
@@ -3332,6 +3334,7 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
           "runtime", json.dumps(replacement.performance_snapshot(), sort_keys=True))
     assert replacement is not runtime and not runtime.active
     assert replacement.configuration == cfg
+    assert replacement.performance_snapshot()["optional_sensor_reconcile"]["count"] == 1
     assert not runtime._listeners and not runtime._unsubscribers
     assert not runtime._recorder_inflight and not runtime.executor._source_stop_tasks
     assert [registry.async_get_entity_id("sensor", DOMAIN,
