@@ -108,21 +108,22 @@ async def async_setup_entry(
     registry = er.async_get(hass)
     registered = set()
     battery_registered = set()
-    registered_configuration = None
+    registered_revision = None
     measured_owners = {row["charger_id"] for row in runtime.executor.completed_sessions()
                        if row.get("actual_energy_kwh") is not None}
 
     @callback
     def reconcile_optional_sensors():
-        nonlocal registered_configuration
-        # The validated Config Entry handover replaces the configuration
-        # object; ordinary telemetry never changes its structure. Avoid
-        # scanning binding tuples on every runtime notification.
-        configuration = runtime.configuration
-        if configuration is registered_configuration:
+        nonlocal registered_revision
+        # Reuse the revision already computed by the synchronous native
+        # notification. A changed binding must be reconciled even if the
+        # configuration object was modified in place; telemetry is unchanged.
+        revision = runtime.projected_configuration_revision()
+        if revision == registered_revision:
             return
         started = perf_counter()
-        registered_configuration = configuration
+        registered_revision = revision
+        configuration = runtime.configuration
         added = []
         for charger in configuration["chargers"]:
             uid = charger["id"]
