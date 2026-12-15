@@ -5288,7 +5288,10 @@ async def test_native_evidence_recorder_retains_measurement_without_live_timesta
         assert "observed_at" not in state.attributes
         assert state.attributes["quality"] == "ok"
         assert state.attributes["source_entity_id"] == source_id
-        assert state.attributes["attribution"] == "physical_charger_source"
+        # HA Recorder globally excludes the standard attribution attribute,
+        # independently of this integration. Do not duplicate its live value.
+        assert "attribution" not in state.attributes
+        assert state.attributes["measurement_point"] == "charger_input"
         assert state.attributes["unit_of_measurement"] == "kW"
     assert any(state.state == "2000" for state in stored[source_id])
     assert stored[intent_id] and stored[charging_id]

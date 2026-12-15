@@ -421,7 +421,9 @@ class _LogicalEvidenceSensor(_NativeMultiChargeSensor):
 
     # Native sources own observation history. These live freshness fields
     # must not create unique Recorder attribute payloads for each sample.
-    # Keep measured values, quality, source identity and attribution recorded.
+    # Keep measured values, quality and source identity recorded. HA itself
+    # excludes the standard attribution attribute; original session receipts
+    # and binding epochs retain the historical ownership evidence.
     _unrecorded_attributes = frozenset({"observed_at", "session_source_observed_at"})
 
     def __init__(self, kind: str, data: dict, runtime, property_name: str) -> None:
