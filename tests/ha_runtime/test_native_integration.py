@@ -5180,6 +5180,83 @@ async def test_native_finance_archive_survives_raw_history_absence(hass: HomeAss
 
 
 @pytest.mark.asyncio
+async def test_native_evidence_recorder_retains_measurement_without_live_timestamp(
+    hass: HomeAssistant,
+):
+    """Live source freshness is not a second historical measurement payload."""
+    import asyncio
+    from datetime import datetime, timedelta, timezone
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.components.recorder.tasks import SynchronizeTask
+    from homeassistant.helpers import entity_registry as er
+    from homeassistant.helpers.recorder import DATA_RECORDER, async_initialize_recorder
+    from custom_components.robotix_multicharge.history import read_recorder_samples
+
+    if DATA_RECORDER not in hass.data:
+        async_initialize_recorder(hass)
+    assert await async_setup_component(hass, "recorder", {
+        "recorder": {"db_url": f"sqlite:///{Path(hass.config.config_dir) / 'mc-evidence.db'}",
+                     "commit_interval": 0},
+    })
+    recorder = get_instance(hass)
+    await recorder.async_recorder_ready.wait()
+    await hass.async_block_till_done()
+    source = Path(__file__).resolve().parents[2] / "custom_components" / DOMAIN
+    installed = Path(hass.config.config_dir) / "custom_components" / DOMAIN
+    if not installed.exists():
+        shutil.copytree(source, installed)
+
+    first = datetime.now(timezone.utc) - timedelta(seconds=1)
+    source_id = "sensor.mc_evidence_power"
+    attrs = {"device_class": "power", "unit_of_measurement": "W",
+             "state_class": "measurement"}
+    hass.states.async_set(source_id, "0", attrs)
+    cfg = validate_configuration({
+        "controller": {"id": "site", "name": "Site", "mode": "Automatic",
+                       "max_parallel": 1, "max_power_kw": 3.6},
+        "assets": [],
+        "chargers": [{"id": "drive", "name": "Drive", "kind": "on_off",
+                      "rated_power_kw": 3.6, "control_owner": "external",
+                      "power_entity": source_id}],
+    })
+    entry = MockConfigEntry(domain=DOMAIN, title="Recorder evidence",
+                            data={"source": "ui", "configuration": cfg}, unique_id=DOMAIN)
+    entry.add_to_hass(hass)
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{DOMAIN}:charger:drive:power")
+    assert entity_id
+
+    hass.states.async_set(source_id, "2000", attrs)
+    await hass.async_block_till_done()
+    live = hass.states.get(entity_id)
+    assert float(live.state) == pytest.approx(2)
+    assert live.attributes["observed_at"]
+    assert live.attributes["quality"] == "ok"
+    assert live.attributes["source_entity_id"] == source_id
+    assert live.attributes["attribution"] == "physical_charger_source"
+
+    committed = hass.loop.create_future()
+    recorder.queue_task(SynchronizeTask(committed))
+    await asyncio.wait_for(committed, timeout=10)
+    stored = await read_recorder_samples(
+        hass, first, datetime.now(timezone.utc), [entity_id, source_id],
+    )
+    measured = [state for state in stored[entity_id]
+                if state.state not in ("unknown", "unavailable") and float(state.state) == 2]
+    assert measured, stored
+    for state in measured:
+        assert "observed_at" not in state.attributes
+        assert state.attributes["quality"] == "ok"
+        assert state.attributes["source_entity_id"] == source_id
+        assert state.attributes["attribution"] == "physical_charger_source"
+        assert state.attributes["unit_of_measurement"] == "kW"
+    assert any(state.state == "2000" for state in stored[source_id])
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.asyncio
 async def test_observed_external_session_from_actual_ha_recorder(
     hass: HomeAssistant, hass_ws_client, monkeypatch,
 ):
