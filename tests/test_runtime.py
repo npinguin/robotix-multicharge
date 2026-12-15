@@ -96,6 +96,28 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(rt._notification_live)
         self.assertIsNone(rt._notification_charger_states)
 
+    def test_history_identity_uses_only_qualified_session_ownership(self):
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        executor = rt.executor
+        executor._sessions.update({
+            "drive": {"started_at": NOW, "asset_id": "car", "actual_energy_kwh": 0.5},
+            "other": {"started_at": NOW, "asset_id": None},
+        })
+        executor._control_gaps["other"] = NOW
+        expected = tuple(sorted((uid, row.get("started_at"), row.get("asset_id"))
+                                for uid, row in executor.session_snapshot().items()))
+        self.assertEqual(expected, (("drive", NOW.isoformat(), "car"),))
+        with patch.object(executor, "session_snapshot", side_effect=AssertionError("unused full session projection")):
+            before = rt._current_session_cost_identity()
+            self.assertEqual(before[2], expected)
+            executor._sessions["drive"]["actual_energy_kwh"] = 1.0
+            self.assertEqual(rt._current_session_cost_identity(), before)
+            executor._control_gaps["drive"] = NOW
+            self.assertEqual(rt._current_session_cost_identity()[2], ())
+            executor._control_gaps.pop("drive")
+            executor.session_history_revision += 1
+            self.assertNotEqual(rt._current_session_cost_identity(), before)
+
     def test_exact_binding_receipt_never_relabels_an_existing_plan(self):
         from multicharge_runtime_test.configuration import configuration_revision
 

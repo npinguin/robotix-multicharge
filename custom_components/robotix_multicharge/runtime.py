@@ -272,10 +272,9 @@ class MultiChargeRuntime:
     def _current_session_cost_identity(self):
         """Identify coherent history and finance evidence across awaited reads."""
         return (
-            configuration_revision(self.configuration),
+            self.projected_configuration_revision(),
             getattr(getattr(self.hass, "config", None), "time_zone", "UTC"),
-            tuple(sorted((uid, row.get("started_at"), row.get("asset_id"))
-                         for uid, row in self.executor.session_snapshot().items())),
+            self.executor.active_session_history_identity(),
             self.executor.session_history_revision,
         )
 

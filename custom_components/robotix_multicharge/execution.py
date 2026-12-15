@@ -913,6 +913,18 @@ class NativeSwitchExecutor:
             if include_unqualified or uid not in self._control_gaps
         }
 
+    def active_session_history_identity(self):
+        """Stable qualified ownership for history coherence, without serializing sessions."""
+        identities = []
+        for uid, record in self._sessions.items():
+            if uid in self._control_gaps:
+                continue
+            started = record.get("started_at")
+            if isinstance(started, datetime):
+                started = started.isoformat()
+            identities.append((uid, started, record.get("asset_id")))
+        return tuple(sorted(identities))
+
     def completed_sessions(self, *, limit=None, charger_id=None, asset_id=None,
                            start=None, end=None):
         """Filter before copying; only presentation callers limit the view."""
