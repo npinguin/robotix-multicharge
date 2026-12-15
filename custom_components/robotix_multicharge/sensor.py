@@ -356,8 +356,8 @@ class _LogicalReadinessSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        outcomes = self.runtime.executor.snapshot(
-            charger_id=None if self.kind == "controller" else self.data["id"])
+        # All native listeners share the existing synchronous live projection.
+        outcomes = self.runtime.live_state()["command_outcomes"]
         projection = {}
         if self.kind == "controller":
             active = any(cap["start_allowed"] or cap["stop_allowed"]
@@ -387,7 +387,8 @@ class _LogicalReadinessSensor(_NativeMultiChargeSensor):
             "planning_status": (
                 assessment.plan.status if assessment is not None else "unavailable"
             ),
-            "command_outcome": outcomes.get(self.data["id"]),
+            "command_outcome": (dict(outcomes[self.data["id"]])
+                                if self.data["id"] in outcomes else None),
             **projection,
         }
 
@@ -460,17 +461,13 @@ class _LogicalEvidenceSensor(_NativeMultiChargeSensor):
         if self.kind == "controller":
             # Only report a site total when every configured Charger is
             # independently measured with qualified fresh power.
-            raw = list(self.runtime.observations.get("chargers", {}).values())
-            if raw and len(raw) == len(self.runtime.configuration["chargers"]):
-                values = [row.get("power_kw") for row in raw]
-                if all(e is not None and e.quality == "ok" for e in values):
-                    self._attr_native_value = round(
-                        sum(e.value for e in values), 6
-                    )
-                    self._attr_extra_state_attributes = {
-                        "quality": "ok", "coverage": "all_configured_chargers"
-                    }
-                    return
+            live = self.runtime.live_state()
+            if live["configured_chargers"] and live["power_quality"] == "ok":
+                self._attr_native_value = live["actual_power_kw"]
+                self._attr_extra_state_attributes = {
+                    "quality": "ok", "coverage": "all_configured_chargers"
+                }
+                return
             self._attr_native_value = None
             self._attr_extra_state_attributes = {
                 "quality": "unknown", "coverage": "incomplete"
@@ -599,7 +596,7 @@ class _CommandStatusSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        result = self.runtime.executor.snapshot(charger_id=self.data["id"]).get(self.data["id"])
+        result = self.runtime.live_state()["command_outcomes"].get(self.data["id"])
         self._attr_native_value = result.get("status") if result else "not_requested"
         self._attr_extra_state_attributes = {
             "reason": result.get("reason") if result else None,
