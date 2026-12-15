@@ -901,9 +901,12 @@ class NativeSwitchExecutor:
 
     def session_snapshot(self, *, include_unqualified=False, charger_id=None):
         """Publish observed sessions; only the durable checkpoint retains a gap."""
-        sessions = (self._sessions.items() if charger_id is None else
-                    ((charger_id, self._sessions[charger_id]),)
-                    if charger_id in self._sessions else ())
+        if charger_id is None:
+            sessions = self._sessions.items()
+        elif charger_id in self._sessions:
+            sessions = ((charger_id, self._sessions[charger_id]),)
+        else:
+            sessions = ()
         return {
             uid: {
                 key: value.isoformat() if isinstance(value, datetime) else value
@@ -1666,9 +1669,6 @@ class NativeSwitchExecutor:
         else:
             if asset is None:
                 return "ASSET_NOT_ASSIGNED"
-            if (asset.get("temporary")
-                    and datetime.fromisoformat(asset["expires_at"]) <= at):
-                return "TEMPORARY_ASSET_EXPIRED"
             amount = asset.get("requested_kwh")
             duration = asset.get("requested_duration_minutes")
             money = asset.get("requested_budget_amount")

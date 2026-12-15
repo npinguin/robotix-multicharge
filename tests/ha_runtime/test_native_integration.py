@@ -4066,6 +4066,8 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
     hass.states.async_set("sensor.real_status", "Preparing")
     hass.states.async_set("sensor.real_power", "0",
                           {"unit_of_measurement": "W"})
+    hass.states.async_set("binary_sensor.peer_cable", "off")
+    hass.states.async_set("sensor.peer_power", "0", {"unit_of_measurement": "W"})
     config = validate_configuration({
         "controller": {
             "id": "site", "name": "Independent site", "mode": "Automatic",
@@ -4084,6 +4086,11 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
             "connected_states": ["preparing", "charging"],
             "disconnected_states": ["available"],
             "power_entity": "sensor.real_power",
+        }, {
+            "id": "peer", "name": "Independent peer", "kind": "on_off",
+            "rated_power_kw": 3.6, "control_owner": "external",
+            "control_entity": "switch.peer_control", "connected_entity": "binary_sensor.peer_cable",
+            "power_entity": "sensor.peer_power",
         }],
     })
     entry = MockConfigEntry(
@@ -4123,6 +4130,10 @@ async def test_native_state_events_invalidate_identity_on_fast_replug(hass: Home
         await hass.async_block_till_done()
         assert observe.call_count == 1
         assert observe.call_args.args[0] is runtime.configuration["chargers"][0]
+        hass.states.async_set("binary_sensor.peer_cable", "on")
+        await hass.async_block_till_done()
+        assert observe.call_count == 2
+        assert observe.call_args.args[0] is runtime.configuration["chargers"][1]
     current = runtime.executor.connection_confirmation(charger, datetime.now(timezone.utc))
     assert current is not None
     assert current["connected_at"] == original_epoch
@@ -4831,7 +4842,12 @@ async def test_native_discovery_activation_and_reload_through_websocket(
         assert reply["success"], reply
         return reply["result"]
 
-    initial = await read(discover_charger={"control_entity": switch, "kind": "variable_current"})
+    from unittest.mock import patch
+    from custom_components.robotix_multicharge import plan_query
+    with patch.object(plan_query, "_bound_charger_sources",
+                      wraps=plan_query._bound_charger_sources) as source_index:
+        initial = await read(discover_charger={"control_entity": switch, "kind": "variable_current"})
+        source_index.assert_called_once()
     proposal = initial["charger_setup"]["native"]["proposed_missing"]
     assert proposal["power_entity"] == power
     assert proposal["connected_entity"] == plug
