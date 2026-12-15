@@ -3259,6 +3259,10 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
     owner_ids = [registry.async_get_entity_id("sensor", DOMAIN,
                  f"{DOMAIN}:charger:drive_{i}:power") for i in range(count)]
     assert all(owner_ids)
+    static_number = registry.async_get_entity_id(
+        "number", DOMAIN, f"{DOMAIN}:controller:site:max_parallel")
+    assert static_number
+    static_reported = None
     samples = []
     for cycle in range(6):
         watts = 1000 if cycle % 2 == 0 else 0
@@ -3270,6 +3274,13 @@ async def test_installed_scale_source_publication_and_reload(hass: HomeAssistant
                               {"unit_of_measurement": "W"})
         await hass.async_block_till_done()
         samples.append((perf_counter()-started)*1000)
+        # The first notification synchronizes newly subscribed preferences.
+        # Later source-only events must not republish a saved static input.
+        current_reported = hass.states.get(static_number).last_reported
+        if static_reported is None:
+            static_reported = current_reported
+        else:
+            assert current_reported == static_reported
         if count:
             assert float(hass.states.get(aggregate).state) == pytest.approx(count*watts/1000)
         else:

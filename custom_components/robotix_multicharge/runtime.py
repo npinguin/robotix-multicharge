@@ -933,9 +933,21 @@ class MultiChargeRuntime:
     def set_unsubscribe(self, unsubscribe):
         self._unsubscribers.append(unsubscribe)
 
-    def subscribe(self, callback):
-        self._listeners.add(callback)
-        return lambda: self._listeners.discard(callback)
+    def subscribe(self, callback, *, configuration_only=False):
+        """Use one notification owner; static preferences need only config changes."""
+        listener = callback
+        if configuration_only:
+            previous = None
+
+            def listener():
+                nonlocal previous
+                identity = self._notification_configuration_identity
+                if identity != previous:
+                    callback()
+                    previous = identity
+
+        self._listeners.add(listener)
+        return lambda: self._listeners.discard(listener)
 
     def _invalidate_current_finance(self):
         """Discard current-session/day valuations, not proven closed-day evidence."""
@@ -968,6 +980,11 @@ class MultiChargeRuntime:
         try:
             self._notification_capabilities = self.executor.capabilities() if self._listeners else None
             self._notification_live = self.live_state() if self._listeners else None
+            self._notification_configuration_identity = (
+                (self._notification_live["configuration_revision"], zone)
+                if self._notification_live is not None else None
+            )
+            self._notification_sessions = None
             self._notification_charger_states = self.charger_states(self._notification_capabilities) if self._listeners else None
             for listener in tuple(self._listeners):
                 listener()
@@ -975,12 +992,25 @@ class MultiChargeRuntime:
             self._notification_capabilities = None
             self._notification_live = None
             self._notification_charger_states = None
+            self._notification_configuration_identity = None
+            self._notification_sessions = None
 
     def projected_configuration_revision(self):
         """Reuse only the current synchronous native notification revision."""
         live = getattr(self, "_notification_live", None)
         return (live["configuration_revision"] if live is not None
                 else configuration_revision(self.configuration))
+
+    def projected_sessions(self, *, charger_id=None):
+        """Share native read-only session projections only during notification."""
+        if getattr(self, "_notification_live", None) is None:
+            return self.executor.session_snapshot(charger_id=charger_id)
+        if self._notification_sessions is None:
+            self._notification_sessions = self.executor.session_snapshot()
+        sessions = self._notification_sessions
+        if charger_id is None:
+            return sessions
+        return {charger_id: sessions[charger_id]} if charger_id in sessions else {}
 
     def projected_capabilities(self):
         cached = getattr(self, "_notification_capabilities", None)

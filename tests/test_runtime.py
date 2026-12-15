@@ -96,6 +96,56 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNone(rt._notification_live)
         self.assertIsNone(rt._notification_charger_states)
 
+    def test_configuration_only_notifications_preserve_live_and_timezone_updates(self):
+        hass = SimpleNamespace(states=SimpleNamespace(get={}.get),
+                               config=SimpleNamespace(time_zone="UTC"))
+        rt = MultiChargeRuntime(hass, sample())
+        rt.refresh(NOW)
+        static, live = [], []
+        remove_static = rt.subscribe(lambda: static.append(rt.projected_configuration_revision()),
+                                     configuration_only=True)
+        remove_live = rt.subscribe(lambda: live.append(True))
+        rt.notify()
+        rt.notify()
+        self.assertEqual(len(static), 1)
+        self.assertEqual(len(live), 2)
+        rt.configuration["controller"]["name"] = "Changed"
+        rt.notify()
+        self.assertEqual(len(static), 2)
+        self.assertNotEqual(static[0], static[1])
+        hass.config.time_zone = "Europe/Brussels"
+        rt.notify()
+        self.assertEqual(len(static), 3)
+        self.assertEqual(static[1], static[2])
+        remove_static()
+        rt.configuration["controller"]["name"] = "Changed again"
+        rt.notify()
+        self.assertEqual(len(static), 3)
+        self.assertEqual(len(live), 5)
+        remove_live()
+        self.assertEqual(rt._listeners, set())
+
+    def test_native_session_projection_is_shared_only_inside_notification(self):
+        rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
+        rt.refresh(NOW)
+        seen = []
+        def read_sessions():
+            seen.append(rt.projected_sessions())
+            seen.append(rt.projected_sessions(charger_id="unknown"))
+        rt.subscribe(read_sessions)
+        with patch.object(rt.executor, "session_snapshot", wraps=rt.executor.session_snapshot) as snapshot:
+            rt.notify()
+            self.assertEqual(snapshot.call_count, 1)
+            self.assertEqual(seen, [{}, {}])
+            self.assertIsNone(rt._notification_sessions)
+            rt.projected_sessions(charger_id="unknown")
+            self.assertEqual(snapshot.call_count, 2)
+            with patch.object(rt, "charger_states", side_effect=RuntimeError("projection failed")):
+                with self.assertRaises(RuntimeError):
+                    rt.notify()
+            self.assertIsNone(rt._notification_sessions)
+            self.assertIsNone(rt._notification_configuration_identity)
+
     def test_history_identity_uses_only_qualified_session_ownership(self):
         rt = MultiChargeRuntime(SimpleNamespace(states=SimpleNamespace(get={}.get)), sample())
         executor = rt.executor

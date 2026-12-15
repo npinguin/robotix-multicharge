@@ -556,7 +556,7 @@ class _LogicalSessionEnergySensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        session = self.runtime.executor.session_snapshot(charger_id=self.data["id"]).get(self.data["id"])
+        session = self.runtime.projected_sessions(charger_id=self.data["id"]).get(self.data["id"])
         self._attr_native_value = (
             session["actual_energy_kwh"]
             if session is not None else None
@@ -763,7 +763,7 @@ class _ControllerLiveSensor(_NativeMultiChargeSensor):
                 },
                 "confirmed_current_a_by_charger": {
                     uid: session.get("target_current_a")
-                    for uid, session in self.runtime.executor.session_snapshot().items()
+                    for uid, session in self.runtime.projected_sessions().items()
                     if session.get("target_current_a") is not None
                 },
             })
@@ -900,7 +900,7 @@ class _ChargerCurrentSensor(_NativeMultiChargeSensor):
         self._update_value()
 
     def _update_value(self):
-        session = self.runtime.executor.session_snapshot(charger_id=self.data["id"]).get(self.data["id"])
+        session = self.runtime.projected_sessions(charger_id=self.data["id"]).get(self.data["id"])
         setpoint = session.get("target_current_a") if session else None
         current = next((row for row in self.runtime.configuration["chargers"]
                         if row["id"] == self.data["id"]), {})

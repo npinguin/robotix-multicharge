@@ -91,7 +91,7 @@ class _AssetNumber(NumberEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        self._unsubscribe = self.runtime.subscribe(self._refresh)
+        self._unsubscribe = self.runtime.subscribe(self._refresh, configuration_only=True)
 
     @callback
     def _refresh(self):
@@ -170,7 +170,7 @@ class _SiteNumber(NumberEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
-        self._unsubscribe = self.runtime.subscribe(self._refresh)
+        self._unsubscribe = self.runtime.subscribe(self._refresh, configuration_only=True)
 
     @callback
     def _refresh(self):
